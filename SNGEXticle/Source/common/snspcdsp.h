@@ -9,6 +9,8 @@
 #define SNSPCDSP_WRITEQUEUE (TRUE)
 #define SNSPCDSP_MAXMIXERS (2)
 #define SNSPCDSP_LOG_FLUSH (0xFFFF)	// write-log mark for a full Sync()
+#define SNSPCDSP_LOG_KEYON (0xFF00)	// write-log entry for a key-on, plus the voice (see SetWriteLog)
+#define SNSPCDSP_LOG_ISKEYON(uAddr) ((Uint32)((uAddr) - SNSPCDSP_LOG_KEYON) < SNSPCDSP_CHANNEL_NUM)
 
 #define SNSPCDSP_CHANNEL_NUM 8
 #define SNSPCDSP_ENVELOPE_BITS (23)
@@ -175,7 +177,12 @@ public:
 	// Write log: every EnqueueWrite is appended to pLog, and every full Sync() appends an element
 	// whose uAddr is SNSPCDSP_LOG_FLUSH. Replaying one frame's log on a second SNSpcDsp
 	// (EnqueueWrite for a write, Sync() for a flush mark except the frame-end one) gives it the
-	// same register writes at the same cycles. A NULL log turns logging off.
+	// same register writes at the same cycles. Each key-on also appends an element whose uAddr is
+	// SNSPCDSP_LOG_KEYON plus the voice and whose uCycle is the sample address the key-on read
+	// from the sample directory. A key-on made by a full Sync() during the frame reads the
+	// directory then, and the SPC may change it before the frame ends, so the replayer gives that
+	// address to its mixer after replaying the Sync(); the key-ons logged after the frame-end mark
+	// are replayed during the mix, as here, and read the same memory. A NULL log turns logging off.
 	void	SetWriteLog(SNQueueElementT *pLog, Int32 nLogMax) {m_pLog = pLog; m_nLogMax = pLog ? nLogMax : 0; ClearWriteLog();}
 	Int32	GetWriteLogCount() const {return m_nLog;}
 	Bool	GetWriteLogOverflow() const {return m_bLogOverflow;}

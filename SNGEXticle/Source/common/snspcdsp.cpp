@@ -165,6 +165,9 @@ void SNSpcDsp::KeyOn(Int32 iChannel)
 	// clear endx
 	m_Regs[SNSPCDSP_REG_ENDX] &=  ~(1 << iChannel);
 
+	// the sample address the mixers read now (see SetWriteLog)
+	if (m_pLog) LogWrite(GetSampleDir(GetVoiceRegs(iChannel)->srcn, 0), SNSPCDSP_LOG_KEYON + iChannel, 0);
+
 	// tell mixer(s) to key on
 	if (m_pMixer[0])
 		m_pMixer[0]->KeyOn(iChannel);

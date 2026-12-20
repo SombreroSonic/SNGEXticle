@@ -41,6 +41,10 @@ public:
 	virtual void	KeyOn(Int32 iChannel);
 	virtual void	KeyOff(Int32 iChannel);
 
+	// sets the sample address of a voice that was just keyed on, for a mixer whose DSP replays
+	// another DSP's write log (see SNSpcDsp::SetWriteLog)
+	void	SetKeyOnAddr(Int32 iChannel, Uint16 uAddr) {m_Channels[iChannel].uBlockAddr = uAddr;}
+
 	void	Reset();
 	void	SaveState(struct SNStateSPCDSPT *pState);
 	void	RestoreState(struct SNStateSPCDSPT *pState);

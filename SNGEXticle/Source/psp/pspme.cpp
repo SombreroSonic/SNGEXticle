@@ -164,6 +164,7 @@ static void _RunJob()
 {
 	SNSpcDsp *pDsp = &_Me.Dsp;
 	Int32 nWrites = _Job.nWrites;
+	Int32 nBeforeMix = nWrites;
 	Bool bFrameEnd = FALSE;
 	Int32 i;
 
@@ -178,18 +179,27 @@ static void _RunJob()
 		_Me.Mixer.RestoreState(&_Job.State);
 	}
 
-	// the frame's writes; its final Sync() mark comes after the mix, as in SnesSystem::ExecuteFrame
-	if (nWrites > 0 && _Job.pWrites[nWrites - 1].uAddr == SNSPCDSP_LOG_FLUSH)
+	// the frame's writes. Its final Sync() mark comes after the mix, as in SnesSystem::ExecuteFrame;
+	// the key-ons logged after that mark are the ones the mix itself replays (see
+	// SNSpcDsp::SetWriteLog), so they are skipped.
+	i = nWrites;
+	while (i > 0 && SNSPCDSP_LOG_ISKEYON(_Job.pWrites[i - 1].uAddr)) i--;
+	if (i > 0 && _Job.pWrites[i - 1].uAddr == SNSPCDSP_LOG_FLUSH)
 	{
 		bFrameEnd = TRUE;
-		nWrites--;
+		nBeforeMix = i - 1;
 	}
-	for (i = 0; i < nWrites; i++)
+	for (i = 0; i < nBeforeMix; i++)
 	{
 		const SNQueueElementT *pWrite = &_Job.pWrites[i];
 		if (pWrite->uAddr == SNSPCDSP_LOG_FLUSH)
 		{
 			pDsp->Sync();
+		} else
+		if (SNSPCDSP_LOG_ISKEYON(pWrite->uAddr))
+		{
+			// a key-on of the Sync() just replayed: use the sample address the main DSP read then
+			_Me.Mixer.SetKeyOnAddr(pWrite->uAddr - SNSPCDSP_LOG_KEYON, (Uint16)pWrite->uCycle);
 		} else
 		{
 			while (!pDsp->EnqueueWrite(pWrite->uCycle, pWrite->uAddr, pWrite->uData)) pDsp->Sync();
@@ -447,7 +457,8 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 	SNSpcDsp *pDsp = _pSnes->GetSpcDsp();
 
 	// SPC RAM pages written since the last job; pages 0, 1 and 0xFF are always sent (the I/O
-	// ports, the stack and the IPL ROM area change without going through the dirty flags)
+	// ports, the stack and the IPL ROM area change without going through the dirty flags). The
+	// mixer only reads its copy: its echo buffer is its own (SNSpcDspMixFull::FilterEcho).
 	pSpc->DirtyPages[0x00] = pSpc->DirtyPages[0x01] = pSpc->DirtyPages[0xFF] = 1;
 	for (Int32 iPage = 0; iPage < (SNSPC_MEM_SIZE >> 8); iPage++)
 	{
