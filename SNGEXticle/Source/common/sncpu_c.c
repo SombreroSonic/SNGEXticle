@@ -456,6 +456,14 @@ static Uint32 _SNCpuDecimalSBC16(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
 //
 
 
+#if defined(__GNUC__)
+#define SNCPU_LIKELY(_x)   __builtin_expect(!!(_x), 1)
+#define SNCPU_UNLIKELY(_x) __builtin_expect(!!(_x), 0)
+#else
+#define SNCPU_LIKELY(_x)   (_x)
+#define SNCPU_UNLIKELY(_x) (_x)
+#endif
+
 static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 iBank;
@@ -464,7 +472,7 @@ static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
-	if (pBankMem)
+	if (SNCPU_LIKELY(pBankMem))
 	{
 		return pBankMem[Addr];
 	}
@@ -505,7 +513,7 @@ static __inline Uint8 __SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
-	if (pBankMem)
+	if (SNCPU_LIKELY(pBankMem))
 	{
 		return pBankMem[Addr];
 	}
@@ -547,7 +555,7 @@ static __inline void  __SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 
-	if (pCpu->Bank[iBank].bRAM)
+	if (SNCPU_LIKELY(pCpu->Bank[iBank].bRAM))
 	{
 		pBankMem = pCpu->Bank[iBank].pMem;
 		// write directly to memory
@@ -568,7 +576,7 @@ static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 }
 
 
-static void _SNCPUPush8(SNCpuT *pCpu, Uint8 Data)
+static __inline void _SNCPUPush8(SNCpuT *pCpu, Uint8 Data)
 {
 	SNCPU_SUBCYCLESSLOW(1); 
 	__SNCPUWrite8(pCpu, pCpu->Regs.rS.w, Data);
@@ -583,7 +591,7 @@ static void _SNCPUPush8(SNCpuT *pCpu, Uint8 Data)
 	}
 }
 
-static void _SNCPUPush16(SNCpuT *pCpu, Uint16 Data)
+static __inline void _SNCPUPush16(SNCpuT *pCpu, Uint16 Data)
 {
 	_SNCPUPush8(pCpu, Data >> 8);
 	_SNCPUPush8(pCpu, Data & 0xFF);
@@ -596,7 +604,7 @@ static void _SNCPUPush24(SNCpuT *pCpu, Uint32 Data)
 	_SNCPUPush8(pCpu, Data & 0xFF);
 }
 
-static Uint8 _SNCPUPop8(SNCpuT *pCpu)
+static __inline Uint8 _SNCPUPop8(SNCpuT *pCpu)
 {
 	if (pCpu->Regs.rE)
 	{
@@ -611,7 +619,7 @@ static Uint8 _SNCPUPop8(SNCpuT *pCpu)
 	return __SNCPURead8(pCpu, pCpu->Regs.rS.w);
 }
 
-static Uint16 _SNCPUPop16(SNCpuT *pCpu)
+static __inline Uint16 _SNCPUPop16(SNCpuT *pCpu)
 {
 	Uint32 uData;
 	uData =  _SNCPUPop8(pCpu);
