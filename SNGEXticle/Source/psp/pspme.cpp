@@ -43,6 +43,8 @@ enum
 	MECMD_RESET   = 1,		// reset the DSP and mixer first
 	MECMD_RESTORE = 2,		// then load the DSP registers and voices from the job's state
 	MECMD_SAVE    = 4,		// afterwards, copy the voices into the result's state
+	MECMD_REGS    = 8,		// load DSP registers only (keep mixer voices on write-log overflow)
+	MECMD_FLUSH   = 16,		// writeback/invalidate _Me before halting the Media Engine
 };
 
 // written by the main CPU, read by whoever runs the job
@@ -52,6 +54,7 @@ struct MeJobT
 	Int32					nSamples;
 	Int32					nWrites;
 	const SNQueueElementT	*pWrites;
+	Uint32					uDirtyMask[8];	// 1 bit per 256-byte _Aram page updated this frame
 	SNStateSPCDSPT			State;
 } ME_ALIGN;
 
@@ -88,7 +91,9 @@ public:
 	}
 	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
 	{
+		if (nSamples <= 0) return;
 		if (_Result.nSamples + nSamples > ME_MAXSAMPLES) nSamples = ME_MAXSAMPLES - _Result.nSamples;
+		if (nSamples <= 0) return;
 		memcpy(&_Result.Left[_Result.nSamples], pLeft, nSamples * sizeof(Int16));
 		memcpy(&_Result.Right[_Result.nSamples], pRight, nSamples * sizeof(Int16));
 		_Result.nSamples += nSamples;
@@ -178,6 +183,10 @@ static void _RunJob()
 		pDsp->RestoreState(&_Job.State);
 		_Me.Mixer.RestoreState(&_Job.State);
 	}
+	if (_Job.uCmd & MECMD_REGS)
+	{
+		pDsp->RestoreState(&_Job.State);
+	}
 
 	// the frame's writes. Its final Sync() mark comes after the mix, as in SnesSystem::ExecuteFrame;
 	// the key-ons logged after that mark are the ones the mix itself replays (see
@@ -237,6 +246,7 @@ static __attribute__((noinline)) void _MeLoop()
 	Uint32 uLast = _uSubmitted;
 	Uint32 uBlendDone = _uBlendDone;
 
+	meLibDcacheWritebackInvalidateAll();
 	_uAlive = ME_ALIVE;
 	while (1)
 	{
@@ -250,6 +260,7 @@ static __attribute__((noinline)) void _MeLoop()
 			_RunBlendJob(pJob);
 			meLibDcacheWritebackInvalidateRange((u32)pJob->pOut, 256 * sizeof(Uint32));
 			uBlendDone++;
+			meLibSync();
 			_uBlendDone = uBlendDone;
 			continue;
 		}
@@ -257,9 +268,31 @@ static __attribute__((noinline)) void _MeLoop()
 		Uint32 uJob = _uSubmitted;
 		if (uJob != uLast)
 		{
-			meLibDcacheWritebackInvalidateAll();
+			// invalidate only inputs written by the main CPU so _Me.Dsp and _Me.Mixer stay hot in D-cache
+			meLibDcacheInvalidateRange((u32)&_Job, sizeof(_Job));
+			if (_Job.nWrites > 0)
+			{
+				meLibDcacheInvalidateRange((u32)_Job.pWrites, (_Job.nWrites * sizeof(SNQueueElementT) + 63) & ~63);
+			}
+			for (Int32 w = 0; w < 8; w++)
+			{
+				Uint32 uBits = _Job.uDirtyMask[w];
+				while (uBits)
+				{
+					Int32 iBit = __builtin_ctz(uBits);
+					Int32 iPage = (w << 5) + iBit;
+					meLibDcacheInvalidateRange((u32)&_Aram[iPage << 8], 256);
+					uBits &= uBits - 1;
+				}
+			}
+
 			_RunJob();
-			meLibDcacheWritebackInvalidateAll();
+
+			meLibDcacheWritebackInvalidateRange((u32)&_Result, sizeof(_Result));
+			if (_Job.uCmd & MECMD_FLUSH)
+			{
+				meLibDcacheWritebackInvalidateRange((u32)&_Me, sizeof(_Me));
+			}
 			uLast = uJob;
 			meLibSync();
 			_uDone = uJob;
@@ -460,12 +493,14 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 	// ports, the stack and the IPL ROM area change without going through the dirty flags). The
 	// mixer only reads its copy: its echo buffer is its own (SNSpcDspMixFull::FilterEcho).
 	pSpc->DirtyPages[0x00] = pSpc->DirtyPages[0x01] = pSpc->DirtyPages[0xFF] = 1;
+	memset(_Job.uDirtyMask, 0, sizeof(_Job.uDirtyMask));
 	for (Int32 iPage = 0; iPage < (SNSPC_MEM_SIZE >> 8); iPage++)
 	{
 		if (pSpc->DirtyPages[iPage])
 		{
 			pSpc->DirtyPages[iPage] = 0;
 			memcpy(&_Aram[iPage << 8], &pSpc->Mem[iPage << 8], 256);
+			_Job.uDirtyMask[iPage >> 5] |= 1u << (iPage & 31);
 			if (_bUseMe) sceKernelDcacheWritebackRange(&_Aram[iPage << 8], 256);
 		}
 	}
@@ -479,12 +514,9 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 	{
 		if (pDsp->GetWriteLogOverflow())
 		{
-			// cannot replay this frame exactly: take the registers as they are now
-			_Job.uCmd |= MECMD_RESTORE;
+			// cannot replay this frame exactly: take the registers as they are now, keeping ME voices
+			_Job.uCmd |= MECMD_REGS;
 			pDsp->SaveState(&_Job.State);
-			// keep the voices (the mixer is idle; drop any stale cached copy of it first)
-			if (_bUseMe) sceKernelDcacheInvalidateRange(&_Me, sizeof(_Me));
-			_Me.Mixer.SaveState(&_Job.State);
 		} else
 		{
 			_Job.nWrites = pDsp->GetWriteLogCount();
@@ -545,6 +577,12 @@ Bool PspMeAudioSetUseMe(Bool bUseMe)
 		_bUseMe = _bMeStarted;
 	} else
 	{
+		// flush the ME's cached _Me state to RAM before halting it
+		if (_bMeStarted)
+		{
+			_StartJob(0, MECMD_FLUSH, FALSE);
+			_WaitMe();
+		}
 		_MeHalt();
 		_TakeBackFromMe();
 		_bUseMe = FALSE;
@@ -607,6 +645,8 @@ void PspMeAudioPatchState(SnesStateT *pState)
 	}
 	SNStateSPCDSPT Keep = _Job.State;
 	Int32 nKeepSamples = _Result.nSamples;
+	if (nKeepSamples < 0) nKeepSamples = 0;
+	if (nKeepSamples > ME_MAXSAMPLES) nKeepSamples = ME_MAXSAMPLES;
 	Int16 KeepLeft[ME_MAXSAMPLES], KeepRight[ME_MAXSAMPLES];
 	memcpy(KeepLeft, _Result.Left, nKeepSamples * sizeof(Int16));
 	memcpy(KeepRight, _Result.Right, nKeepSamples * sizeof(Int16));
@@ -674,6 +714,8 @@ Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const
 	pJob->uIntensity  = uIntensity;
 	pJob->iPalette    = _nBlendPalettes - 1;
 	pJob->bNewPalette = bNewPalette;
+	// drop any dirty main-CPU cache lines for pOut so PspVideo's later writeback cannot clobber ME output
+	sceKernelDcacheInvalidateRange(pOut, 256 * sizeof(Uint32));
 	sceKernelDcacheWritebackRange(pJob, sizeof(*pJob));
 	asm volatile("sync" ::: "memory");
 	_uBlendSubmitted = uSubmitted + 1;

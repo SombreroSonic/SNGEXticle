@@ -1,41 +1,30 @@
-name: windowsci
+name: CI
 
-on: [push]
+on: [push, pull_request]
 
 jobs:
-  buildvsx86:
+  linux-cmake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+
+  windows-msbuild:
     runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v1
-    - name: Setup MSBuild.exe
-      uses: microsoft/setup-msbuild@v1.0.2
-    - name: main
-      working-directory: gep/Project/win32/
-      run: |
-           dir
-           msbuild gepwin32.vcxproj -m /property:Configuration=Release /property:Platform=x86 /verbosity:minimal
-    - name: main
-      working-directory: SNGEXticle/Project/win32/
-      run: |
-           dir
-           msbuild win32.vcxproj -m /property:Configuration=Release /property:Platform=x86 /verbosity:minimal
-    - name: main64
-      working-directory: gep/Project/win32/
-      run: |
-           dir
-           msbuild gepwin32.vcxproj -m /property:Configuration=Release /property:Platform=x64 /verbosity:minimal
-    - name: main64
-      working-directory: SNGEXticle/Project/win32/
-      run: |
-           dir
-           msbuild win32.vcxproj -m /property:Configuration=Release /property:Platform=x64 /verbosity:minimal           
-    - name: upload
-      uses: "marvinpinto/action-automatic-releases@latest"
-      with:
-          repo_token: "${{ secrets.GITHUB_TOKEN }}"
-          automatic_release_tag: "latest"
-          prerelease: true
-          title: "Development Build"
-          files: |
-            SNGEXticle/release/*.exe
-            SNGEXticle/x64/Release/*.exe
+      - uses: actions/checkout@v4
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+      - name: Build x86
+        run: |
+          msbuild Gep/Project/win32/gepwin32.vcxproj -m /p:Configuration=Release /p:Platform=x86 /verbosity:minimal
+          msbuild SNGEXticle/Project/win32/win32.vcxproj -m /p:Configuration=Release /p:Platform=x86 /verbosity:minimal
+      - name: Build x64
+        run: |
+          msbuild Gep/Project/win32/gepwin32.vcxproj -m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+          msbuild SNGEXticle/Project/win32/win32.vcxproj -m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal

@@ -77,7 +77,7 @@ if(MSVC)
 	target_compile_definitions(snescore PUBLIC _CRT_SECURE_NO_WARNINGS)
 	target_compile_options(snescore PRIVATE /W3)
 else()
-	target_compile_options(snescore PRIVATE -Wall -Wno-unused -Wno-misleading-indentation
+	target_compile_options(snescore PRIVATE -Wall -Wno-unused-parameter -Wno-missing-field-initializers
 		$<$<COMPILE_LANGUAGE:CXX>:-Wno-write-strings>)
 	if(SNGEXTICLE_NATIVE)
 		target_compile_options(snescore PUBLIC -march=native)
@@ -93,6 +93,10 @@ if(PSP)
 	# PSP homebrew (pspdev toolchain):
 	#   psp-cmake -S . -B build-psp && cmake --build build-psp
 	# produces build-psp/EBOOT.PBP
+	target_compile_options(snescore PRIVATE
+		-O3 -fomit-frame-pointer
+		$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
+	)
 	add_executable(sngexticle_psp
 		${SNS}/psp/pspmain.cpp
 		${SNS}/psp/pspvideo.cpp
@@ -101,7 +105,10 @@ if(PSP)
 	)
 	target_link_libraries(sngexticle_psp PRIVATE snescore
 		pspdebug pspgu pspge pspdisplay pspaudio pspctrl psppower psprtc)
-	target_compile_options(sngexticle_psp PRIVATE -Wall -Wno-unused -Wno-write-strings)
+	target_compile_options(sngexticle_psp PRIVATE
+		-O3 -fomit-frame-pointer -fno-exceptions -fno-rtti
+		-Wall -Wno-unused-parameter -Wno-write-strings
+	)
 
 	# Sound mixing and colour math on the Media Engine need mcidclan's
 	# libmecore (MIT): https://github.com/mcidclan/psp-media-engine-custom-core

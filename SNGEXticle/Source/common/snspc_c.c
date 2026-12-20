@@ -20,6 +20,14 @@ Read 16-bit value from dp does not wrap!
 #include "snspcdisasm.h"
 #include "sndebug.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SNSPC_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define SNSPC_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define SNSPC_LIKELY(x)   (x)
+#define SNSPC_UNLIKELY(x) (x)
+#endif
+
 
 #define SNSPC_STATEDEBUG (SNES_DEBUG && 1)
 #define SNSPC_HALFFLAG FALSE
@@ -31,11 +39,11 @@ Read 16-bit value from dp does not wrap!
 #define SNSPC_FETCH8(_Reg)  _Reg=_SNSPCFetch8(pCpu, rPC);  rPC++;  
 #define SNSPC_FETCH16(_Reg) _Reg=_SNSPCFetch16(pCpu, rPC); rPC+=2; 
 
-#define SNSPC_WRITE8(_Addr, _Data)  pCpu->Cycles = nCycles; _SNSPCWrite8(pCpu, _Addr, _Data);  
-#define SNSPC_WRITE16(_Addr, _Data) pCpu->Cycles = nCycles; _SNSPCWrite16(pCpu, _Addr, _Data); 
+#define SNSPC_WRITE8(_Addr, _Data)  _SNSPCWrite8(pCpu, _Addr, _Data, nCycles);
+#define SNSPC_WRITE16(_Addr, _Data) _SNSPCWrite16(pCpu, _Addr, _Data, nCycles);
 
-#define SNSPC_READ8(_Addr, _x)  pCpu->Cycles = nCycles; _x = _SNSPCRead8(pCpu, _Addr);  
-#define SNSPC_READ16(_Addr, _x) pCpu->Cycles = nCycles; _x = _SNSPCRead16(pCpu, _Addr); 
+#define SNSPC_READ8(_Addr, _x)  _x = _SNSPCRead8(pCpu, _Addr, nCycles);
+#define SNSPC_READ16(_Addr, _x) _x = _SNSPCRead16(pCpu, _Addr, nCycles);
 
 #define SNSPC_PUSH8(_Data)	_SNSPCPush8(pCpu, _Data);  
 #define SNSPC_PUSH16(_Data)	_SNSPCPush16(pCpu, _Data);  
@@ -287,12 +295,13 @@ static __inline Uint16 _SNSPCFetch16(SNSpcT *pCpu, Uint32 uAddr)
 }
 
 
-static __inline Uint8 __SNSPCRead8(SNSpcT *pCpu, Uint32 uAddr)
+static __inline Uint8 __SNSPCRead8(SNSpcT *pCpu, Uint32 uAddr, Int32 nCycles)
 {
 	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
 	uAddr &= 0xFFFF;
-	if (uAddr >= 0xF0 && uAddr < 0x100)
+	if (SNSPC_UNLIKELY((uAddr & 0xFFF0) == 0x00F0))
 	{
+		pCpu->Cycles = nCycles;
 		return pCpu->pReadTrapFunc(pCpu, uAddr);
 	} else
 	{
@@ -300,27 +309,25 @@ static __inline Uint8 __SNSPCRead8(SNSpcT *pCpu, Uint32 uAddr)
 	}
 }
 
-static Uint8 _SNSPCRead8(SNSpcT *pCpu, Uint32 Addr)
+static __inline Uint8 _SNSPCRead8(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 {
-	Uint32 uData;
-	uData =  __SNSPCRead8(pCpu, Addr);
-	return  uData;
+	return __SNSPCRead8(pCpu, Addr, nCycles);
 }
 
-static Uint16 _SNSPCRead16(SNSpcT *pCpu, Uint32 Addr)
+static __inline Uint16 _SNSPCRead16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 {
 	Uint32 uData;
-	uData =  __SNSPCRead8(pCpu, Addr);
-	uData|= (__SNSPCRead8(pCpu, Addr+1)<<8);
-	return  uData;
+	uData =  __SNSPCRead8(pCpu, Addr, nCycles);
+	uData|= (__SNSPCRead8(pCpu, Addr + 1, nCycles) << 8);
+	return  (Uint16)uData;
 }
 
-static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData)
+static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData, Int32 nCycles)
 {
 	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
 	uAddr &= 0xFFFF;
 	// don't write to rom area
-	if (uAddr < SNSPC_ROM_ADDR)
+	if (SNSPC_LIKELY(uAddr < SNSPC_ROM_ADDR))
 	{
 		pCpu->Mem[uAddr] = uData;
 		pCpu->DirtyPages[uAddr >> 8] = 1;
@@ -330,38 +337,37 @@ static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData)
 	{
 		// rom is disabled
 		pCpu->Mem[uAddr] = uData;
-//		pCpu->pWriteTrapFunc(pCpu, uAddr, uData);
 	} else
 	{
 		// rom is enabled
 		pCpu->ShadowMem[uAddr & (SNSPC_ROM_SIZE -1)] = uData;
 	}
 
-	if (uAddr >= 0xF0 && uAddr < 0x100)
+	if (SNSPC_UNLIKELY((uAddr & 0xFFF0) == 0x00F0))
 	{
+		pCpu->Cycles = nCycles;
 		pCpu->pWriteTrapFunc(pCpu, uAddr, uData);
 	}
 }
 
-static void  _SNSPCWrite8(SNSpcT *pCpu, Uint32 Addr, Uint8 Data)
+static __inline void  _SNSPCWrite8(SNSpcT *pCpu, Uint32 Addr, Uint8 Data, Int32 nCycles)
 {
-	__SNSPCWrite8(pCpu, Addr + 0, Data >> 0);
+	__SNSPCWrite8(pCpu, Addr, Data, nCycles);
 }
 
-static void  _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data)
+static __inline void  _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
 {
-	__SNSPCWrite8(pCpu, Addr + 0, Data >> 0);
-	__SNSPCWrite8(pCpu, Addr + 1, Data >> 8);
+	__SNSPCWrite8(pCpu, Addr + 0, (Uint8)(Data >> 0), nCycles);
+	__SNSPCWrite8(pCpu, Addr + 1, (Uint8)(Data >> 8), nCycles);
 }
 
-
-static void _SNSPCPush8(SNSpcT *pCpu, Uint8 Data)
+static __inline void _SNSPCPush8(SNSpcT *pCpu, Uint8 Data)
 {
 	pCpu->Mem[r_SP + 0x100] = Data;
 	r_SP--;
 }
 
-static void _SNSPCPush16(SNSpcT *pCpu, Uint16 Data)
+static __inline void _SNSPCPush16(SNSpcT *pCpu, Uint16 Data)
 {
 	pCpu->Mem[r_SP + 0x100] = (Uint8)(Data >> 8);
 	r_SP--;
@@ -369,20 +375,20 @@ static void _SNSPCPush16(SNSpcT *pCpu, Uint16 Data)
 	r_SP--;
 }
 
-static Uint8 _SNSPCPop8(SNSpcT *pCpu)
+static __inline Uint8 _SNSPCPop8(SNSpcT *pCpu)
 {
 	r_SP++;
 	return pCpu->Mem[r_SP + 0x100];
 }
 
-static Uint16 _SNSPCPop16(SNSpcT *pCpu)
+static __inline Uint16 _SNSPCPop16(SNSpcT *pCpu)
 {
 	Uint32 uData;
 	r_SP++;
 	uData = pCpu->Mem[r_SP + 0x100];
 	r_SP++;
 	uData|= pCpu->Mem[r_SP + 0x100] << 8;
-	return uData;
+	return (Uint16)uData;
 }
 
 

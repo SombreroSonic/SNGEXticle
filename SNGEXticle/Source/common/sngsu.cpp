@@ -61,6 +61,7 @@ void SNGsu::RestoreState(const Uint8 *pState)
 {
 	memcpy(m_R, pState, GetStateSize());
 	UpdateFetch();
+	UpdatePlot();
 }
 
 void SNGsu::Reset()
@@ -88,6 +89,7 @@ void SNGsu::Reset()
 	m_nStopCycles = 0;
 	m_iStopOffset = 0;
 	UpdateFetch();
+	UpdatePlot();
 }
 
 //
@@ -126,28 +128,6 @@ Uint8 SNGsu::ReadBus(Uint32 uBank, Uint32 uAddr)
 		return ReadRam(((uBank & 1) << 16) | (uAddr & 0xFFFF));
 	}
 	return 0;
-}
-
-Uint8 SNGsu::ReadRam(Uint32 uAddr)
-{
-	return m_pRam ? m_pRam[uAddr & m_uRamMask] : 0;
-}
-
-void SNGsu::WriteRam(Uint32 uAddr, Uint8 uData)
-{
-	if (m_pRam) m_pRam[uAddr & m_uRamMask] = uData;
-}
-
-// words at odd addresses access the even address with the bytes swapped
-Uint16 SNGsu::ReadRamWord(Uint32 uAddr)
-{
-	return (Uint16)(ReadRam(uAddr) | (ReadRam(uAddr ^ 1) << 8));
-}
-
-void SNGsu::WriteRamWord(Uint32 uAddr, Uint16 uData)
-{
-	WriteRam(uAddr, (Uint8)uData);
-	WriteRam(uAddr ^ 1, (Uint8)(uData >> 8));
 }
 
 //
@@ -293,46 +273,48 @@ void SNGsu::EndOp()
 // bitmap
 //
 
+void SNGsu::UpdatePlot()
+{
+	switch (m_uSCMR & 3)
+	{
+	case 0:  m_uPlotBpp = 2; break;
+	case 3:  m_uPlotBpp = 8; break;
+	default: m_uPlotBpp = 4; break;
+	}
+	m_uPlotHeight = ((m_uSCMR >> 2) & 1) | ((m_uSCMR >> 4) & 2);
+	if (m_uPOR & 0x10) m_uPlotHeight = 3;
+	m_uPlotBase = (Uint32)m_uSCBR << 10;
+}
+
 // returns the ram address of the plane 0/1 byte pair for the row containing pixel x,y
 Uint32 SNGsu::PixelRowAddr(Uint32 x, Uint32 y, Uint32 *pBpp)
 {
-	Uint32 uBpp, uTile;
-	Uint32 uHeight;
+	Uint32 uBpp = m_uPlotBpp;
+	Uint32 uTile;
 
-	switch (m_uSCMR & 3)
-	{
-	case 0:  uBpp = 2; break;
-	case 3:  uBpp = 8; break;
-	default: uBpp = 4; break;
-	}
 	*pBpp = uBpp;
 
-	uHeight = ((m_uSCMR >> 2) & 1) | ((m_uSCMR >> 4) & 2);
-	if (m_uPOR & 0x10) uHeight = 3;
-
-	switch (uHeight)
+	switch (m_uPlotHeight)
 	{
-	case 0:  uTile = (x >> 3) * 0x10 + (y >> 3); break;
+	case 0:  uTile = ((x >> 3) << 4) + (y >> 3); break;
 	case 1:  uTile = (x >> 3) * 0x14 + (y >> 3); break;
 	case 2:  uTile = (x >> 3) * 0x18 + (y >> 3); break;
-	default: uTile = ((y >> 7) << 9) + ((x >> 7) << 8) + (((y >> 3) & 0xF) << 4) + ((x >> 3) & 0xF); break;
+	default: uTile = ((y & 0x80) << 2) + ((x & 0x80) << 1) + ((y & 0x78) << 1) + ((x >> 3) & 0xF); break;
 	}
 
-	return m_uSCBR * 0x400 + uTile * (uBpp * 8) + (y & 7) * 2;
+	return m_uPlotBase + uTile * (uBpp << 3) + ((y & 7) << 1);
 }
 
 void SNGsu::Plot()
 {
 	Uint32 x = m_R[1] & 0xFF;
 	Uint32 y = m_R[2] & 0xFF;
-	Uint32 uBpp;
+	Uint32 uBpp = m_uPlotBpp;
 	Uint32 uColor = m_uCOLR;
 	Uint32 uTest;
 
 	m_R[1]++;
 	m_nCycles += 1;
-
-	Uint32 uAddr = PixelRowAddr(x, y, &uBpp);
 
 	if (uBpp != 8)
 	{
@@ -351,16 +333,54 @@ void SNGsu::Plot()
 		return;
 	}
 
-	Uint32 uBit = 0x80 >> (x & 7);
+	if (!m_pRam) return;
+
+	Uint32 uTile;
+	switch (m_uPlotHeight)
+	{
+	case 0:  uTile = ((x >> 3) << 4) + (y >> 3); break;
+	case 1:  uTile = (x >> 3) * 0x14 + (y >> 3); break;
+	case 2:  uTile = (x >> 3) * 0x18 + (y >> 3); break;
+	default: uTile = ((y & 0x80) << 2) + ((x & 0x80) << 1) + ((y & 0x78) << 1) + ((x >> 3) & 0xF); break;
+	}
+
+	Uint32 uAddr = (m_uPlotBase + uTile * (uBpp << 3) + ((y & 7) << 1)) & m_uRamMask;
+	Uint8 uBit = (Uint8)(0x80u >> (x & 7));
+	Uint8 uInv = (Uint8)~uBit;
+
+	if (m_uRamMask >= 0x3F)
+	{
+		Uint8 *p = m_pRam + uAddr;
+		if (uBpp == 4)
+		{
+			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
+			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
+			p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04) ? uBit : 0));
+			p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08) ? uBit : 0));
+		} else
+		if (uBpp == 8)
+		{
+			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
+			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
+			p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04) ? uBit : 0));
+			p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08) ? uBit : 0));
+			p[0x20] = (Uint8)((p[0x20] & uInv) | ((uColor & 0x10) ? uBit : 0));
+			p[0x21] = (Uint8)((p[0x21] & uInv) | ((uColor & 0x20) ? uBit : 0));
+			p[0x30] = (Uint8)((p[0x30] & uInv) | ((uColor & 0x40) ? uBit : 0));
+			p[0x31] = (Uint8)((p[0x31] & uInv) | ((uColor & 0x80) ? uBit : 0));
+		} else
+		{
+			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
+			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
+		}
+		return;
+	}
+
 	for (Uint32 uPlane = 0; uPlane < uBpp; uPlane++)
 	{
 		Uint32 uByteAddr = uAddr + (uPlane >> 1) * 0x10 + (uPlane & 1);
 		Uint8 uByte = ReadRam(uByteAddr);
-		if (uColor & (1u << uPlane))
-			uByte |= uBit;
-		else
-			uByte &= ~uBit;
-		WriteRam(uByteAddr, uByte);
+		WriteRam(uByteAddr, (Uint8)((uByte & uInv) | ((uColor & (1u << uPlane)) ? uBit : 0)));
 	}
 }
 
@@ -608,7 +628,10 @@ void SNGsu::Step()
 			break;
 		case 0xE:
 			if (uAlt & 1)
+			{
 				m_uPOR = Rs & 0x1F;				// CMODE
+				UpdatePlot();
+			}
 			else
 				SetColor((Uint8)Rs);			// COLOR
 			break;
@@ -1000,9 +1023,9 @@ void SNGsu::WriteIO(Uint32 uAddr, Uint8 uData)
 	case 0x33: m_uBRAMR = uData; break;
 	case 0x34: m_uPBR = uData & 0x7F; FlushCache(m_uCBR); UpdateFetch(); break;
 	case 0x37: m_uCFGR = uData; break;
-	case 0x38: m_uSCBR = uData; break;
+	case 0x38: m_uSCBR = uData; UpdatePlot(); break;
 	case 0x39: m_uCLSR = uData; UpdateFetch(); break;
-	case 0x3A: m_uSCMR = uData; break;
+	case 0x3A: m_uSCMR = uData; UpdatePlot(); break;
 	default: break;
 	}
 }

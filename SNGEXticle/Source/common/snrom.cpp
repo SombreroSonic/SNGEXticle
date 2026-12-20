@@ -311,6 +311,7 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 	{
 		pCountry = _SNRomGetCountry(pCartInfo->Country);
 		pLicense = _SNRomGetLicense(pCartInfo->License);
+		(void)pLicense;
 
 		m_eVideoType = pCountry ? pCountry->eVideoType : SNROM_VIDEO_NTSC;
 		// guard against out of range shift counts from corrupt headers

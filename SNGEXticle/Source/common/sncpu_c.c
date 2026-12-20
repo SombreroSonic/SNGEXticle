@@ -22,6 +22,14 @@
 #include "sncpu.h"
 #include "sncpu_c.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SNCPU_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define SNCPU_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define SNCPU_LIKELY(x)   (x)
+#define SNCPU_UNLIKELY(x) (x)
+#endif
+
 #define SNCPU_PROFILE (CODE_DEBUG && FALSE)
 #define SNCPU_TRACE (CODE_DEBUG && FALSE)
 #define SNCPU_TRACE_NUM 256
@@ -93,13 +101,13 @@
 	{ \
 		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		_Reg = _pB->pMem ? _pB->pMem[rPC] : _pB->pReadTrapFunc(pCpu, rPC); \
+		_Reg = SNCPU_LIKELY(_pB->pMem != NULL) ? _pB->pMem[rPC] : _pB->pReadTrapFunc(pCpu, rPC); \
 		rPC++; \
 	}
 #define SNCPU_FETCH16(_Reg) \
 	{ \
 		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
-		if (_pB->pMem && (rPC & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		if (SNCPU_LIKELY(_pB->pMem && (rPC & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
 			_Reg = _pB->pMem[rPC] | (_pB->pMem[rPC + 1] << 8); \
@@ -116,7 +124,7 @@
 		Uint32 _uA = (_Addr); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		if (_pB->bRAM) _pB->pMem[_uA] = (Uint8)(_Data); \
+		if (SNCPU_LIKELY(_pB->bRAM)) _pB->pMem[_uA] = (Uint8)(_Data); \
 		else _pB->pWriteTrapFunc(pCpu, _uA, (Uint8)(_Data)); \
 	}
 #define SNCPU_WRITE16(_Addr, _Data) \
@@ -124,7 +132,7 @@
 		Uint32 _uA = (_Addr); \
 		Uint32 _uD = (_Data); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
-		if (_pB->bRAM && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		if (SNCPU_LIKELY(_pB->bRAM && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
 			_pB->pMem[_uA]     = (Uint8)_uD; \
@@ -140,14 +148,14 @@
 		Uint32 _uA = (_Addr); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		if (_pB->pMem) _x = _pB->pMem[_uA]; \
+		if (SNCPU_LIKELY(_pB->pMem != NULL)) _x = _pB->pMem[_uA]; \
 		else {pCpu->Regs.rPC = rPC; _x = _pB->pReadTrapFunc(pCpu, _uA);} \
 	}
 #define SNCPU_READ16(_Addr, _x) \
 	{ \
 		Uint32 _uA = (_Addr); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
-		if (_pB->pMem && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		if (SNCPU_LIKELY(_pB->pMem && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
 			_x = _pB->pMem[_uA] | (_pB->pMem[_uA + 1] << 8); \
@@ -474,14 +482,6 @@ static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	}
 }
 
-static Uint8 _SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
-{
-	Uint32 uData;
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	uData =  __SNCPURead8(pCpu, Addr);
-	return  uData;
-}
-
 static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uData;
@@ -523,14 +523,6 @@ static __inline Uint8 __SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
 		return pCpu->Bank[iBank].pReadTrapFunc(pCpu, Addr);
 
 	}
-}
-
-static Uint8 _SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
-{
-	Uint32 uData;
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	uData =  __SNCPUFetch8(pCpu, Addr);
-	return  uData;
 }
 
 static Uint16 _SNCPUFetch16(SNCpuT *pCpu, Uint32 Addr)
@@ -576,12 +568,6 @@ static __inline void  __SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 	}
 }
 
-static void  _SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
-{
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	__SNCPUWrite8(pCpu, Addr + 0, Data >> 0);
-}
-
 static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 {
 	SNCPU_SUBMEMCYCLES(Addr,2); 
@@ -590,37 +576,55 @@ static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 }
 
 
-static void _SNCPUPush8(SNCpuT *pCpu, Uint8 Data)
+static __inline void _SNCPUPush8(SNCpuT *pCpu, Uint8 Data)
 {
-	SNCPU_SUBCYCLESSLOW(1); 
-	__SNCPUWrite8(pCpu, pCpu->Regs.rS.w, Data);
-	if (pCpu->Regs.rE)
+	Uint32 uS = pCpu->Regs.rS.w;
+	SNCPU_SUBCYCLESSLOW(1);
+	if (SNCPU_LIKELY((uS >> SNCPU_BANK_SHIFT) == 0 && pCpu->Bank[0].bRAM))
+	{
+		pCpu->Bank[0].pMem[uS] = Data;
+	} else
+	{
+		__SNCPUWrite8(pCpu, uS, Data);
+	}
+	if (SNCPU_UNLIKELY(pCpu->Regs.rE))
 	{
 		// decrement 8-bit S
 		pCpu->Regs.rS.b.l--;
 	} else
 	{
 		// decrement 16-bit S
-		pCpu->Regs.rS.w--;
+		pCpu->Regs.rS.w = (Uint16)(uS - 1);
 	}
 }
 
-static void _SNCPUPush16(SNCpuT *pCpu, Uint16 Data)
+static __inline void _SNCPUPush16(SNCpuT *pCpu, Uint16 Data)
 {
-	_SNCPUPush8(pCpu, Data >> 8);
-	_SNCPUPush8(pCpu, Data & 0xFF);
+	Uint32 uS = pCpu->Regs.rS.w;
+	if (SNCPU_LIKELY(!pCpu->Regs.rE && uS >= 1 && (uS >> SNCPU_BANK_SHIFT) == 0 && pCpu->Bank[0].bRAM))
+	{
+		Uint8 *pMem = pCpu->Bank[0].pMem;
+		SNCPU_SUBCYCLESSLOW(2);
+		pMem[uS]     = (Uint8)(Data >> 8);
+		pMem[uS - 1] = (Uint8)(Data & 0xFF);
+		pCpu->Regs.rS.w = (Uint16)(uS - 2);
+		return;
+	}
+	_SNCPUPush8(pCpu, (Uint8)(Data >> 8));
+	_SNCPUPush8(pCpu, (Uint8)(Data & 0xFF));
 }
 
-static void _SNCPUPush24(SNCpuT *pCpu, Uint32 Data)
+static __inline void _SNCPUPush24(SNCpuT *pCpu, Uint32 Data)
 {
-	_SNCPUPush8(pCpu, Data >> 16);
-	_SNCPUPush8(pCpu, Data >> 8);
-	_SNCPUPush8(pCpu, Data & 0xFF);
+	_SNCPUPush8(pCpu, (Uint8)(Data >> 16));
+	_SNCPUPush8(pCpu, (Uint8)(Data >> 8));
+	_SNCPUPush8(pCpu, (Uint8)(Data & 0xFF));
 }
 
-static Uint8 _SNCPUPop8(SNCpuT *pCpu)
+static __inline Uint8 _SNCPUPop8(SNCpuT *pCpu)
 {
-	if (pCpu->Regs.rE)
+	Uint32 uS;
+	if (SNCPU_UNLIKELY(pCpu->Regs.rE))
 	{
 		// inc 8-bit S
 		pCpu->Regs.rS.b.l++;
@@ -629,20 +633,32 @@ static Uint8 _SNCPUPop8(SNCpuT *pCpu)
 		// inc 16-bit S
 		pCpu->Regs.rS.w++;
 	}
-	SNCPU_SUBCYCLESSLOW(1); 
-	return __SNCPURead8(pCpu, pCpu->Regs.rS.w);
+	uS = pCpu->Regs.rS.w;
+	SNCPU_SUBCYCLESSLOW(1);
+	if (SNCPU_LIKELY((uS >> SNCPU_BANK_SHIFT) == 0 && pCpu->Bank[0].pMem))
+	{
+		return pCpu->Bank[0].pMem[uS];
+	}
+	return __SNCPURead8(pCpu, uS);
 }
 
-static Uint16 _SNCPUPop16(SNCpuT *pCpu)
+static __inline Uint16 _SNCPUPop16(SNCpuT *pCpu)
 {
+	Uint32 uS = pCpu->Regs.rS.w;
+	if (SNCPU_LIKELY(!pCpu->Regs.rE && ((uS + 2) >> SNCPU_BANK_SHIFT) == 0 && pCpu->Bank[0].pMem))
+	{
+		const Uint8 *pMem = pCpu->Bank[0].pMem;
+		SNCPU_SUBCYCLESSLOW(2);
+		pCpu->Regs.rS.w = (Uint16)(uS + 2);
+		return (Uint16)(pMem[uS + 1] | (pMem[uS + 2] << 8));
+	}
 	Uint32 uData;
 	uData =  _SNCPUPop8(pCpu);
 	uData|= (_SNCPUPop8(pCpu)<<8);
-	return uData;
+	return (Uint16)uData;
 }
 
-
-static Uint32 _SNCPUPop24(SNCpuT *pCpu)
+static __inline Uint32 _SNCPUPop24(SNCpuT *pCpu)
 {
 	Uint32 uData;
 	uData =  _SNCPUPop8(pCpu);
@@ -971,6 +987,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 			// WDM: two-byte no-op
 			Uint32 uDestBank;
 			SNCPU_FETCH8(uDestBank);
+			(void)uDestBank;
 		}
 		SNCPU_SUBCYCLES(2);
 		break;

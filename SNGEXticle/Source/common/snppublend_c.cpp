@@ -295,8 +295,9 @@ void SNPPUBlendMathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, c
 #else
 
 // one pass, adding with plain integer arithmetic (SWAR); bSub is a constant once inlined
-static _INLINE void _MathLineSwar(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bSimple, Bool bSub)
+static _INLINE void _MathLineSwar(Uint32 * __restrict pOut, const Uint8 * __restrict pMain8, const Uint8 * __restrict pSub8,
+	const Uint32 * __restrict pFull, const Uint32 * __restrict pHalf,
+	const SNMaskT * __restrict pColorMask, Uint32 uFixed32, Bool bSimple, Bool bSub)
 {
 	Int32 i, j;
 
@@ -305,21 +306,45 @@ static _INLINE void _MathLineSwar(Uint32 *pOut, const Uint8 *pMain8, const Uint8
 		Uint32 uMain = pColorMask[0].uMask8[i >> 3];
 		Uint32 uMath = pColorMask[1].uMask8[i >> 3];
 		Uint32 uHalf = pColorMask[2].uMask8[i >> 3];
+
+		if (bSimple)
+		{
+			if (uMath == 0)
+			{
+				for (j = 0; j < 8; j++) pOut[i + j] = pFull[pMain8[i + j]];
+				continue;
+			}
+			if (uMath == 0xFF)
+			{
+				for (j = 0; j < 8; j++)
+				{
+					Uint32 uSub8 = pSub8[i + j];
+					Uint32 uMain32 = pFull[pMain8[i + j]];
+					Uint32 uSub32  = uSub8 ? pFull[uSub8] : uFixed32;
+					pOut[i + j] = bSub ? _SwarSubSat(uMain32, uSub32) : _SwarAddSat(uMain32, uSub32);
+				}
+				continue;
+			}
+			for (j = 0; j < 8; j++)
+			{
+				Uint32 uMain32 = pFull[pMain8[i + j]];
+				if ((uMath >> j) & 1)
+				{
+					Uint32 uSub8 = pSub8[i + j];
+					Uint32 uSub32 = uSub8 ? pFull[uSub8] : uFixed32;
+					pOut[i + j] = bSub ? _SwarSubSat(uMain32, uSub32) : _SwarAddSat(uMain32, uSub32);
+				} else
+				{
+					pOut[i + j] = uMain32;
+				}
+			}
+			continue;
+		}
+
 		for (j = 0; j < 8; j++)
 		{
-			Uint32 uMain32, uSub32;
-			if (bSimple)
-			{
-				// every main pixel shown and none halved (nearly every line)
-				Uint32 uSub8 = pSub8[i + j];
-				uMain32 = pFull[pMain8[i + j]];
-				uSub32  = uSub8 ? pFull[uSub8] : uFixed32;
-				if (!((uMath >> j) & 1)) uSub32 = 0;
-			} else
-			{
-				uMain32 = _MathMainPixel(pMain8[i + j], (uMain >> j) & 1, (uHalf >> j) & 1, pFull, pHalf);
-				uSub32  = _MathSubPixel(pSub8[i + j], (uMath >> j) & 1, (uHalf >> j) & 1, pFull, pHalf, uFixed32);
-			}
+			Uint32 uMain32 = _MathMainPixel(pMain8[i + j], (uMain >> j) & 1, (uHalf >> j) & 1, pFull, pHalf);
+			Uint32 uSub32  = _MathSubPixel(pSub8[i + j], (uMath >> j) & 1, (uHalf >> j) & 1, pFull, pHalf, uFixed32);
 			pOut[i + j] = bSub ? _SwarSubSat(uMain32, uSub32) : _SwarAddSat(uMain32, uSub32);
 		}
 	}

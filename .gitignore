@@ -1,32 +1,37 @@
-﻿################################################################################
-# This .gitignore file was automatically created by Microsoft(R) Visual Studio.
-################################################################################
+# Build outputs
+/build/
+/build-psp/
+/SNGEXticle/Debug/
+/SNGEXticle/Release/
+/SNGEXticle/x64/
+/Gep/Project/win32/Debug/
+/Gep/Project/win32/Release/
+/Gep/Project/win32/x64/
+/SNGEXticle/Project/win32/Debug/
+/SNGEXticle/Project/win32/Release/
+/SNGEXticle/Project/win32/x64/
 
-/.vs
-.vscode
-/projectfiles/visualstudio-2019/enc_temp_folder
-.DS_Store
-obj/
-._*
-fbneo
-roms
-nvram
-*.nvr
+# IDE & compiler artifacts
+/.vs/
+.vscode/
+*.vcxproj.user
 *.pdb
 *.obj
 *.o
-/Gep/Project/win32/Debug
-/Gep/Project/win32/Release
-/SNGEXticle/.vs/SNGEXticle/v16
-/SNGEXticle/Backup
-/SNGEXticle/Project/win32/Debug
-/SNGEXticle/Project/win32/Release
-/SNGEXticle/Project/win32/win32.vcxproj.user
-*.pdb
 *.ncb
-/Gep/Project/win32/x64/Debug
-/SNGEXticle/Project/win32/x64/Debug
-/Gep/Project/win32/x64/Release
-/SNGEXticle/Project/win32/x64/Release
-/build/
-/build-psp/
+*.aps
+*.suo
+*.sdf
+*.opensdf
+obj/
+
+# OS & emulator runtime files
+.DS_Store
+._*
+roms/
+nvram/
+*.nvr
+*.srm
+*.sst
+*.ppm
+*.wav

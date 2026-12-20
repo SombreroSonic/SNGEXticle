@@ -94,17 +94,17 @@ static Uint8 *_LoadFile(const char *pFileName, Uint32 *pSize)
 	Uint8 *pData;
 	long nBytes;
 	if (!pFile) return NULL;
-	fseek(pFile, 0, SEEK_END);
+	if (fseek(pFile, 0, SEEK_END) != 0) { fclose(pFile); return NULL; }
 	nBytes = ftell(pFile);
-	fseek(pFile, 0, SEEK_SET);
-	pData = (Uint8 *)malloc(nBytes > 0 ? nBytes : 1);
-	if (pData && fread(pData, 1, nBytes, pFile) != (size_t)nBytes)
+	if (nBytes < 0 || fseek(pFile, 0, SEEK_SET) != 0) { fclose(pFile); return NULL; }
+	pData = (Uint8 *)malloc(nBytes > 0 ? (size_t)nBytes : 1);
+	if (pData && nBytes > 0 && fread(pData, 1, (size_t)nBytes, pFile) != (size_t)nBytes)
 	{
 		free(pData);
 		pData = NULL;
 	}
 	fclose(pFile);
-	*pSize = (Uint32)nBytes;
+	if (pData) *pSize = (Uint32)nBytes;
 	return pData;
 }
 
@@ -276,9 +276,19 @@ int main(int argc, char **argv)
 	}
 	SDL_Renderer *pRenderer = SDL_CreateRenderer(pWindow, -1, SDL_RENDERER_ACCELERATED);
 	if (!pRenderer) pRenderer = SDL_CreateRenderer(pWindow, -1, 0);
+	if (!pRenderer)
+	{
+		fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
+		SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
+	}
 	SDL_RenderSetLogicalSize(pRenderer, SCREEN_WIDTH, SCREEN_HEIGHT);
 	// the emulator writes B,G,R,A bytes: ARGB8888 on a little-endian cpu
 	SDL_Texture *pTexture = SDL_CreateTexture(pRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
+	if (!pTexture)
+	{
+		fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
+		SDL_DestroyRenderer(pRenderer); SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
+	}
 
 	Surface.Alloc(SCREEN_WIDTH, 240, PixelFormatGetByEnum(PIXELFORMAT_BGRA8));
 
@@ -340,9 +350,13 @@ int main(int argc, char **argv)
 				case SDL_SCANCODE_F1:     Snes.SoftReset(); break;
 				case SDL_SCANCODE_F2:
 					{
-						std::vector<Uint8> State(Snes.GetStateSize());
-						Snes.SaveState(&State[0], (Int32)State.size());
-						printf(_SaveFile(StateFile, &State[0], (Uint32)State.size()) ? "state saved\n" : "cannot save state\n");
+						Int32 nStateSize = Snes.GetStateSize();
+						if (nStateSize > 0)
+						{
+							std::vector<Uint8> State((size_t)nStateSize);
+							Snes.SaveState(&State[0], nStateSize);
+							printf(_SaveFile(StateFile, &State[0], (Uint32)State.size()) ? "state saved\n" : "cannot save state\n");
+						}
 					}
 					break;
 				case SDL_SCANCODE_F4:

@@ -1612,13 +1612,11 @@ Int32 SNSpcDspMixSilent::OutputSample(Int32 iChannel, Int32 nSamples, Int32 nSam
 void SNSpcDspMixSilent::Mix(CMixBuffer *pMixBuf)
 {
 	Int32 nTotalSamples;
-	Uint32 nSampleRate, nSampleChannels, nSampleBits;
+	Uint32 nSampleRate;
 	Uint8 Envelope[SNSPCDSP_SAMPLERATE / 60];
 	Int32 iChannel;
 
 	nSampleRate = SNSPCDSP_SAMPLERATE;
-	nSampleBits = 16;
-	nSampleChannels = 0;
 	nTotalSamples = SNSPCDSP_SAMPLERATE / 60;
 
 	// build envelope lookup tables based on sample rate
