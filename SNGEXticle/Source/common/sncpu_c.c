@@ -474,14 +474,6 @@ static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	}
 }
 
-static Uint8 _SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
-{
-	Uint32 uData;
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	uData =  __SNCPURead8(pCpu, Addr);
-	return  uData;
-}
-
 static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uData;
@@ -525,14 +517,6 @@ static __inline Uint8 __SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
 	}
 }
 
-static Uint8 _SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
-{
-	Uint32 uData;
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	uData =  __SNCPUFetch8(pCpu, Addr);
-	return  uData;
-}
-
 static Uint16 _SNCPUFetch16(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uData;
@@ -574,12 +558,6 @@ static __inline void  __SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 		//call trap function
 		pCpu->Bank[iBank].pWriteTrapFunc(pCpu, Addr, Data);
 	}
-}
-
-static void  _SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
-{
-	SNCPU_SUBMEMCYCLES(Addr,1); 
-	__SNCPUWrite8(pCpu, Addr + 0, Data >> 0);
 }
 
 static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
@@ -971,6 +949,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 			// WDM: two-byte no-op
 			Uint32 uDestBank;
 			SNCPU_FETCH8(uDestBank);
+			(void)uDestBank;
 		}
 		SNCPU_SUBCYCLES(2);
 		break;

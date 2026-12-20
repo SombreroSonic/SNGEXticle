@@ -193,22 +193,6 @@ static Uint32 _SnesPPU_Obj4PalLookup[8]=
 
 
 
-struct SNPPUBg8FlipT
-{
-	Uint32  uFlipXOR;
-	Uint8   *pFlipLookup;
-	SnesChrLookupT *pLookup;
-	Uint32	pad;
-};
-
-static SNPPUBg8FlipT _FlipTable8[4]=
-{
-	{0, _SnesPPU_HFlipLookup[1], &_SnesPPU_PlaneLookup[0]},
-	{0, _SnesPPU_HFlipLookup[0], &_SnesPPU_PlaneLookup[1]},
-	{7, _SnesPPU_HFlipLookup[1], &_SnesPPU_PlaneLookup[0]},
-	{7, _SnesPPU_HFlipLookup[0], &_SnesPPU_PlaneLookup[1]}
-};
-
 //////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////
 
@@ -1847,11 +1831,9 @@ static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque)
 {
 	const SnesPPURegsT *pRegs = pPPU->GetRegs();
-	Int32 nPixels;
 	Int32 x1, y1,x,y;
 	Int32 m7a,m7b,m7c,m7d,m7x,m7y;
 	Uint8 *pVram;
-	nPixels=256;
 
 	pVram = (Uint8 *)pPPU->GetVramPtr(0);
 

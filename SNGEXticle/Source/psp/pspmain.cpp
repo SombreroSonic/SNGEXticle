@@ -115,17 +115,17 @@ static Uint8 *_LoadFile(const char *pFileName, Uint32 *pSize)
 	Uint8 *pData;
 	long nBytes;
 	if (!pFile) return NULL;
-	fseek(pFile, 0, SEEK_END);
+	if (fseek(pFile, 0, SEEK_END) != 0) {fclose(pFile); return NULL;}
 	nBytes = ftell(pFile);
-	fseek(pFile, 0, SEEK_SET);
-	pData = (Uint8 *)malloc(nBytes > 0 ? nBytes : 1);
-	if (pData && fread(pData, 1, nBytes, pFile) != (size_t)nBytes)
+	if (nBytes < 0 || fseek(pFile, 0, SEEK_SET) != 0) {fclose(pFile); return NULL;}
+	pData = (Uint8 *)malloc(nBytes > 0 ? (size_t)nBytes : 1);
+	if (pData && nBytes > 0 && fread(pData, 1, (size_t)nBytes, pFile) != (size_t)nBytes)
 	{
 		free(pData);
 		pData = NULL;
 	}
 	fclose(pFile);
-	*pSize = (Uint32)nBytes;
+	if (pData) *pSize = (Uint32)nBytes;
 	return pData;
 }
 
