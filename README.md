@@ -62,7 +62,8 @@ build/snheadless game.sfc 3000 --hash --shot 1000,2000 --input 400-405:S --wav
 Runs a number of frames without a window and can print a hash of every frame, save PPM screenshots,
 script joypad input and save the audio as WAV. It is useful for regression tests and for measuring speed.
 `--hash` also prints a hash of all the audio, and `--detmode` emulates in the deterministic mode the
-PSP build uses.
+PSP build uses. `--softreset N` presses the reset button before frame N; `--savestate N` and
+`--loadstate N` save a state before frame N and load it before a later frame.
 
 ## PSP build
 
@@ -95,6 +96,8 @@ The menu has save states (10 slots), screen size (1x, fit, 4:3, full screen), sm
 Media Engine (sound mixing and colour math; on or off), palette lookup (GPU or CPU) and
 reset / load ROM / exit.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
+Save states include the state of the cartridge's coprocessor (DSP-1, Super FX, SA-1 or S-DD1), on
+every platform; states saved by earlier versions still load.
 
 Video is drawn with the GPU from a texture the emulator renders into directly, and sound is played
 at the SNES's native 32 kHz on a hardware channel, so no resampling is needed.
@@ -109,9 +112,10 @@ identical either way.
 **Sound mixing on the Media Engine.** The PSP's second CPU, the Media Engine, runs the SNES sound
 mixer. The main CPU emulates in the core's deterministic mode, where the game only sees the
 envelope-only mixer, and each frame hands the Media Engine the frame's DSP register writes (with
-their cycle times) and the SPC RAM pages that changed. The Media Engine replays them on its own
-copy of the DSP and mixes the frame while the main CPU emulates the next one, so sound is one
-frame (17 ms) later; the samples are identical to mixing on the main CPU. The Media Engine is
+their cycle times), the sample address each key-on read, and the SPC RAM pages that changed. The
+Media Engine replays them on its own copy of the DSP and mixes the frame while the main CPU
+emulates the next one, so sound is one frame (17 ms) later; the samples are identical to mixing on
+the main CPU. The Media Engine is
 started with libmecore by mcidclan (MIT licence, see `licenses/libmecore-MIT.txt`), whose kernel
 helper needs custom firmware; on first start it writes `kcall.prx` next to `EBOOT.PBP`. If the
 Media Engine cannot be started, or stops answering, its work moves to the main CPU. In PPSSPP, turn
@@ -138,11 +142,16 @@ PPSSPP at 333 MHz, drawing every frame, with no frame skip:
 
 | Game | Estimated fps | Before the Media Engine and GPU work |
 |---|---|---|
+| EarthBound | 124 | - |
 | The Legend of Zelda: A Link to the Past | 118 | 69 |
+| ACME Animation Factory | 118 | - |
 | Super Mario World | 111 | 67 |
 | Final Fantasy III | 110 | 83 |
 | Shin Megami Tensei if | 109 | 84 |
+| ActRaiser | 107 | - |
+| F-Zero | 103 | - |
 | Super Mario Kart | 95 | 79 |
+| Bubsy II | 87 | - |
 | Super Mario RPG | 85 | 58 |
 | Star Fox | 54 | 48 |
 
