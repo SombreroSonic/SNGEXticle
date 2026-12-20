@@ -504,14 +504,19 @@ static Bool _IsRomFile(const char *pName)
 	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin");
 }
 
+// the root of a device (e.g. "ms0:/") has no parent folder
+static Bool _IsDeviceRoot(const std::string &Dir)
+{
+	return Dir.size() < 2 || Dir[Dir.size() - 2] == ':';
+}
+
 static void _ReadDir(const std::string &Dir, std::vector<DirEntryT> *pEntries)
 {
 	SceUID Fd;
 	SceIoDirent Entry;
 
 	pEntries->clear();
-	// ".." unless at the root of the device (e.g. "ms0:/")
-	if (Dir.size() > 0 && Dir[Dir.size() - 2] != ':')
+	if (!_IsDeviceRoot(Dir))
 	{
 		DirEntryT Up = {"..", TRUE};
 		pEntries->push_back(Up);
@@ -550,7 +555,7 @@ static std::string _BrowseForRom()
 	int iSel = 0, iTop = 0;
 	const int nVisible = 22;
 
-	if (Dir[Dir.size() - 1] != '/') Dir += '/';
+	if (Dir.empty() || Dir[Dir.size() - 1] != '/') Dir += '/';
 	_ReadDir(Dir, &Entries);
 	if (Entries.empty() || (Entries.size() == 1 && Entries[0].Name == ".."))
 	{
@@ -596,7 +601,7 @@ static std::string _BrowseForRom()
 			}
 			continue;
 		}
-		if ((uPressed & PSP_CTRL_TRIANGLE) && Dir.size() > 0 && Dir[Dir.size() - 2] != ':')
+		if ((uPressed & PSP_CTRL_TRIANGLE) && !_IsDeviceRoot(Dir))
 		{
 			Dir = _ParentDir(Dir);
 			_ReadDir(Dir, &Entries);
@@ -852,10 +857,8 @@ done:
 
 static void _RunGame()
 {
-	const Bool bPal = (_Rom.m_eVideoType == SNROM_VIDEO_PAL);
-	const Uint32 uFrameRate = bPal ? 50 : 60;
-	// one frame in microseconds (NTSC SNES: 60.099 Hz, PAL: 50.007 Hz)
-	const Uint32 uFrameUs = bPal ? 19997 : 16639;
+	Bool bPal = FALSE;
+	Uint32 uFrameRate = 0, uFrameUs = 0;
 	const Int32 iTargetQueue = PSPSOUND_RATE / 10;		// ~100ms of audio queued
 	Uint64 uNextFrame = _TimeUs();
 	Uint64 uFpsStart = uNextFrame;
@@ -863,6 +866,7 @@ static void _RunGame()
 	Int32 nSkipped = 0, nFpsFrames = 0, nFpsDrawn = 0;
 	char FpsText[48] = "";
 	Uint32 uFrame = 0;
+	Bool bComboHeld = TRUE;		// the menu opens when the combination is pressed, not while held
 
 	_SetCpuClock(_Settings.iCpuMhz);
 	PspSoundFlush();
@@ -876,12 +880,26 @@ static void _RunGame()
 		Bool bDraw;
 		int i;
 
-		if ((uButtons & MENU_COMBO) == MENU_COMBO)
+		// (leaving the menu with SELECT while still holding L and R must not open it again)
+		Bool bCombo = (uButtons & MENU_COMBO) == MENU_COMBO;
+		if (bCombo && !bComboHeld)
 		{
+			bComboHeld = TRUE;
 			if (!_RunMenu()) break;
 			uNextFrame = uFpsStart = _TimeUs();
 			nFpsFrames = nFpsDrawn = 0;
 			continue;
+		}
+		bComboHeld = bCombo;
+
+		// the frame rate of the game (the menu can load a game from the other region)
+		if (!uFrameRate || bPal != (_Rom.m_eVideoType == SNROM_VIDEO_PAL))
+		{
+			bPal = (_Rom.m_eVideoType == SNROM_VIDEO_PAL);
+			uFrameRate = bPal ? 50 : 60;
+			// one frame in microseconds (NTSC SNES: 60.099 Hz, PAL: 50.007 Hz)
+			uFrameUs = bPal ? 19997 : 16639;
+			uSampleFrac = 0;
 		}
 
 		Input.uPad[0] = _MapToSnes(uButtons, Data);

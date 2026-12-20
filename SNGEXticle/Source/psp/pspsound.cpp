@@ -30,8 +30,12 @@ static int _SoundThread(SceSize args, void *argp)
 	while (_bRunning)
 	{
 		Uint32 *pOut = Chunk[iBuffer];
-		Uint32 uAvail = _uWrite - _uRead;
-		Uint32 i;
+		Uint32 uAvail, i;
+
+		// the reader must never pass the writer (a flush that raced with this thread): start
+		// again from the writer's position
+		if ((Int32)(_uWrite - _uRead) < 0) _uRead = _uWrite;
+		uAvail = _uWrite - _uRead;
 
 		if (!_bEnabled) uAvail = 0;
 		if (uAvail > CHUNK_FRAMES) uAvail = CHUNK_FRAMES;
