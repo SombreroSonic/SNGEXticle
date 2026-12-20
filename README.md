@@ -7,10 +7,11 @@ modern Windows.
 
 Compared with SNESticle, SNGEXticle adds:
 
-- the DSP-1, Super FX (GSU-1) and SA-1 cartridge coprocessors, so Super Mario Kart, Star Fox and
-  Super Mario RPG run (see [Cartridge coprocessors](#cartridge-coprocessors));
+- the DSP-1, Super FX (GSU-1), SA-1, S-DD1 and OBC1 cartridge chips, so Super Mario Kart, Star Fox
+  and Super Mario RPG run (see [Cartridge coprocessors](#cartridge-coprocessors));
 - the master brightness (screen fades) and sound pitch modulation;
-- faster 65816 memory access, tile decoding and colour math (with SSE2 or NEON where available);
+- faster 65816 memory access, colour math (with SSE2 or NEON where available) and DMA to VRAM, and
+  a cache of decoded tiles, so tiles are decoded once instead of on every scanline;
 - fixes for ROM over-reads, ROM header checks and undefined behaviour in the CPU and sound code;
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine.
@@ -80,6 +81,7 @@ mcidclan's [libmecore](https://github.com/mcidclan/psp-media-engine-custom-core)
 as its README describes. `psp-cmake` finds it automatically; without it both run on the main CPU.
 
 Copy `build-psp/EBOOT.PBP` to `ms0:/PSP/GAME/SNGEXticle/` and put ROMs anywhere on the memory stick.
+The XMB icon and background are in `SNGEXticle/Data/psp`.
 On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` files.
 
 | PSP | SNES | | |
@@ -136,18 +138,19 @@ PPSSPP at 333 MHz, drawing every frame, with no frame skip:
 
 | Game | Estimated fps | Before the Media Engine and GPU work |
 |---|---|---|
-| The Legend of Zelda: A Link to the Past | 104 | 69 |
-| Shin Megami Tensei if | 102 | 84 |
-| Final Fantasy III | 100 | 83 |
-| Super Mario World | 100 | 67 |
-| Super Mario Kart | 90 | 79 |
-| Super Mario RPG | 78 | 58 |
-| Star Fox | 52 | 48 |
+| The Legend of Zelda: A Link to the Past | 118 | 69 |
+| Super Mario World | 111 | 67 |
+| Final Fantasy III | 110 | 83 |
+| Shin Megami Tensei if | 109 | 84 |
+| Super Mario Kart | 95 | 79 |
+| Super Mario RPG | 85 | 58 |
+| Star Fox | 54 | 48 |
 
 Part of the gain is in the core and helps every platform: lines where colour math is on but the
 sub screen is empty and the fixed colour is black are now treated as plain lines (most of Zelda's
 lines, and many of Super Mario RPG's). On CPUs without SSE2 or NEON, such as the PSP's, the colour
-math is also done in one pass over the line.
+math is also done in one pass over the line. The decoded tile cache helps most where decoding bit
+planes is expensive: on the PSP it adds 5-14%, on a 64-bit PC it breaks even.
 
 PPSSPP counts roughly one cycle per instruction and does not model the PSP's cache misses, so real
 hardware will be slower than these figures. Without drawing, the same games run at 150-290 fps
@@ -161,6 +164,8 @@ Run the benchmark mode on a real PSP to measure it.
 | DSP-1 | Super Mario Kart | Other DSP-1 games are untested |
 | Super FX (GSU-1) | Star Fox | GSU-2 games (Yoshi's Island, Doom) are untested |
 | SA-1 | Super Mario RPG | Character conversion type 1 is not emulated |
+| S-DD1 | Not yet tested | Star Ocean, Street Fighter Alpha 2 |
+| OBC1 | Not yet tested | Metal Combat: Falcon's Revenge |
 
 The coprocessor implementations are original code written from public hardware documentation.
 
