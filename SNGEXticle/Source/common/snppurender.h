@@ -207,12 +207,4 @@ extern Uint8 _tmw;
 extern Uint8 _ts;
 extern Uint8 _tsw;
 
-// Fast rendering: a speed option in the style of the fast renderers of the 1990s and 2000s (ZSNES
-// among them), not a copy of any. The sub screen is not drawn, so there is no transparency: its
-// layers are drawn as solid layers of the main screen instead, in the usual priority order, and
-// only the backdrop still gets color math with the sub screen, which is then empty (the fixed
-// color: sky gradients and similar backdrop effects remain). Color math with the fixed color alone
-// (fades, tints) and the color window work as usual. Mosaic is ignored. Only the picture changes: the emulation and the sound are the same either way.
-extern Bool _SnesPPU_bFastRender;
-
 #endif

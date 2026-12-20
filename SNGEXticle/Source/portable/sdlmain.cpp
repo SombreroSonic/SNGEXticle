@@ -1,7 +1,7 @@
 //
 // SNGEXticle SDL2 frontend (Linux, macOS, Windows, ...)
 //
-//   sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--fastrender]
+//   sngexticle <rom> [--scale N] [--fullscreen] [--mute]
 //
 // Keyboard:
 //   Arrows        D-pad              Z / X       B / A
@@ -9,8 +9,7 @@
 //   Enter         Start              RShift      Select
 //   Tab (hold)    Fast forward       P           Pause
 //   F1            Reset              F2          Save state
-//   F4            Load state         F6          Fast rendering on/off
-//   Esc           Quit
+//   F4            Load state         Esc         Quit
 // The first game controller is also mapped to pad 1.
 //
 // Battery RAM is loaded from and saved to "<rom name>.srm" next to the ROM.
@@ -190,7 +189,6 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "--scale") && i + 1 < argc) iScale = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--fullscreen")) bFullscreen = TRUE;
 		else if (!strcmp(argv[i], "--mute")) bMute = TRUE;
-		else if (!strcmp(argv[i], "--fastrender")) _SnesPPU_bFastRender = TRUE;
 		else if (argv[i][0] != '-') pRomFile = argv[i];
 		else
 		{
@@ -200,7 +198,7 @@ int main(int argc, char **argv)
 	}
 	if (!pRomFile)
 	{
-		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--fastrender]\n");
+		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute]\n");
 		return 1;
 	}
 	if (iScale < 1) iScale = 1;
@@ -340,10 +338,6 @@ int main(int argc, char **argv)
 				case SDL_SCANCODE_ESCAPE: bQuit = TRUE; break;
 				case SDL_SCANCODE_P:      bPaused = !bPaused; break;
 				case SDL_SCANCODE_F1:     Snes.SoftReset(); break;
-				case SDL_SCANCODE_F6:
-					Snes.SetFastRender(!Snes.GetFastRender());
-					printf("fast rendering %s\n", Snes.GetFastRender() ? "on" : "off");
-					break;
 				case SDL_SCANCODE_F2:
 					{
 						std::vector<Uint8> State(Snes.GetStateSize());

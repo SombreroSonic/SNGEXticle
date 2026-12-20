@@ -39,7 +39,7 @@ on Debian/Ubuntu or `brew install sdl2` on macOS.
 ### sngexticle (SDL2)
 
 ```bash
-build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute] [--fastrender]
+build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute]
 ```
 
 | Key | SNES | Key | Function |
@@ -49,7 +49,7 @@ build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute] [--fastrender]
 | A / S | Y / X | F1 | Reset |
 | Q / W | L / R | F2 / F4 | Save / load state |
 | Enter | Start | Esc | Quit |
-| Right Shift | Select | F6 | Fast rendering on / off |
+| Right Shift | Select | | |
 
 The first game controller is mapped to pad 1. Battery RAM is saved to `<rom name>.srm` next to the ROM.
 
@@ -63,8 +63,7 @@ Runs a number of frames without a window and can print a hash of every frame, sa
 script joypad input and save the audio as WAV. It is useful for regression tests and for measuring speed.
 `--hash` also prints a hash of all the audio, and `--detmode` emulates in the deterministic mode the
 PSP build uses. `--softreset N` presses the reset button before frame N; `--savestate N` and
-`--loadstate N` save a state before frame N and load it before a later frame. `--fastrender`
-turns on fast rendering (see below).
+`--loadstate N` save a state before frame N and load it before a later frame.
 
 ## PSP build
 
@@ -94,8 +93,8 @@ On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` f
 
 The menu has save states (10 slots), screen size (1x, fit, 4:3, full screen), smoothing, frame skip
 (auto or 0-5), CPU clock (222-333 MHz), sound, an FPS counter, VSync, analog stick as D-pad, the
-Media Engine (sound mixing and colour math; on or off), palette lookup (GPU or CPU), rendering
-(accurate or fast) and reset / load ROM / exit.
+Media Engine (sound mixing and colour math; on or off), palette lookup (GPU or CPU) and
+reset / load ROM / exit.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
 Save states include the state of the cartridge's coprocessor (DSP-1, Super FX, SA-1 or S-DD1), on
 every platform; states saved by earlier versions still load.
@@ -166,25 +165,6 @@ PPSSPP counts roughly one cycle per instruction and does not model the PSP's cac
 hardware will be slower than these figures. Without drawing, the same games run at 150-290 fps
 (Star Fox: 57), so the default automatic frame skip should keep most games at full speed.
 Run the benchmark mode on a real PSP to measure it.
-
-## Fast rendering
-
-Fast rendering is an option for slow machines, in the style of the fast SNES renderers of the
-1990s such as ZSNES's (written from scratch; no ZSNES code is used). It drops sub screen
-transparency, the costliest part of drawing a line:
-
-- The sub screen is not drawn. Its layers are drawn as solid layers of the main screen instead, in
-  the usual priority order, so backgrounds that games put on the sub screen still appear.
-- Colour math with an empty sub screen still works: the backdrop's colour math (sky gradients),
-  fades, tints and the colour window are unchanged.
-- Transparent overlays (water, fog, shadows, translucent window frames) are lost, and mosaic is
-  ignored.
-
-Only the picture changes; the emulation, save states and sound are identical. It is off by default:
-`--fastrender` on the desktop (F6 toggles it while playing), the Rendering item in the PSP menu, or
-`fastrender=1` in the PSP's `SETTINGS.TXT`. The gain is small, because lines without real
-transparency already take a fast path: in PPSSPP, Final Fantasy III gains 5%, Super Mario World 3%,
-Star Fox 2% and Super Mario RPG 2%, and the other test games 0-0.5%.
 
 ## Cartridge coprocessors
 

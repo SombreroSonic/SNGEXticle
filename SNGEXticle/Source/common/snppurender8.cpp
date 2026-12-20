@@ -1364,11 +1364,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
 	Uint8 tm = pRegs->tm & _tm;
 	Uint8 tmw = pRegs->tmw & _tmw;
-	// fast rendering skips the sub screen (see _SnesPPU_bFastRender): of the color math with it, only
-	// the backdrop's is kept, against an empty sub screen (the fixed color)
-	// (a sub screen with no layers on is the fixed color anyway: that color math is done as usual)
-	Bool bFastNoSub = _SnesPPU_bFastRender && (pRegs->cgwsel & 0x02) && (pRegs->ts & _ts & 0x1F);
-	Uint32 cgadsub =  (pRegs->cgadsub & (bFastNoSub ? 0x20 : 0x3F));
+	Uint32 cgadsub =  (pRegs->cgadsub & 0x3F);
 	Uint8 ts = (pRegs->ts & _ts);
 	Uint8 tsw = pRegs->tsw & _tsw;
 	Bool bRendered;
@@ -1380,15 +1376,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask; 
     Uint8  *pMain8 = pRenderInfo->BlendInfo.uMain8;
     Uint8  *pSub8 = pRenderInfo->BlendInfo.uSub8;
-
-	if (bFastNoSub)
-	{
-		// fast rendering: the sub screen's layers are drawn as layers of the main screen, in the
-		// usual priority order and without blending, so layers that games put only on the sub
-		// screen (often backgrounds) are still seen
-		tmw |= tsw & ts & ~tm;
-		tm |= ts;
-	}
 
 	PROF_ENTER("DecodeBGInfo");
 	DecodeBGInfo(BGInfo);
@@ -1453,7 +1440,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 				SNMaskSHL(&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_OPAQUE], TempMask[0], (BGInfo[iBG].uScrollX & 7));
 				SNMaskSHL(&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_PRI], TempMask[1], (BGInfo[iBG].uScrollX & 7));
 
-				if (BGInfo[iBG].uMosaic > 0 && !_SnesPPU_bFastRender)
+				if (BGInfo[iBG].uMosaic > 0)
 				{
 					_MosaicBGPlanar((Uint8 *)&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_OPAQUE], 256, BGInfo[iBG].uMosaic + 1);
 					_MosaicBGPlanar((Uint8 *)&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_PRI], 256, BGInfo[iBG].uMosaic + 1);
@@ -1515,16 +1502,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	{
 		_RenderOBJ8(pMain8, pMain, ObjLine, nObjLine,  (tmw&SNESPPU_MASK_OBJ) ? &pBGWindow[4] : NULL, bBG3Pri ? &BG3Pri : NULL, 
 			pMainAddSubMask, (cgadsub & 0x10) ? 1 : 0);
-	}
-
-	if (bFastNoSub)
-	{
-		// fast rendering: an empty sub screen, which is the fixed color where color math applies
-		// and is never halved
-		SNMaskClear(pSubAddSubMask);
-		_ClearLinePlanar((SNMaskT *)pSub8, 8);
-		PROF_LEAVE("RenderBG");
-		return;
 	}
 
 	if (pRegs->cgwsel & 0x02)

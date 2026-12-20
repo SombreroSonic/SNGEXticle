@@ -187,7 +187,7 @@ int main(int argc, char **argv)
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--fastrender]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
@@ -203,7 +203,6 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--wav")) bWav = TRUE;
 		else if (!strcmp(argv[i], "--nodraw")) bDraw = FALSE;
 		else if (!strcmp(argv[i], "--detmode")) eMode = Emu::System::MODE_ACCURATEDETERMINISTIC;
-		else if (!strcmp(argv[i], "--fastrender")) _SnesPPU_bFastRender = TRUE;
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
 		else if (!strcmp(argv[i], "--softreset") && i + 1 < argc) SoftResets.push_back(atoi(argv[++i]));
 		else if (!strcmp(argv[i], "--savestate") && i + 1 < argc) iSaveFrame = atoi(argv[++i]);
