@@ -1,5 +1,6 @@
 
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include "types.h"
 #include "console.h"
@@ -99,6 +100,7 @@ void SnesPPU::WriteVMDATAL(Uint8 uData)
 
 	// write to vram
 	pVram[uVramAddr].b.l = uData;
+	StaleTiles(uVramAddr);
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[0];
@@ -119,6 +121,7 @@ void SnesPPU::WriteVMDATAH(Uint8 uData)
 
 	// write to vram
 	pVram[uVramAddr].b.h = uData;
+	StaleTiles(uVramAddr);
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
@@ -138,6 +141,7 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 
 	// write to vram
 	pVram[uVramAddr].b.l = uDataL;
+	StaleTiles(uVramAddr);
 
 	if (m_Regs.vminc[0])
 	{
@@ -150,6 +154,7 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 
 	// write to vram
 	pVram[uVramAddr].b.h = uDataH;
+	StaleTiles(uVramAddr);
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
@@ -158,6 +163,39 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 }
 
 
+
+// nWords low/high byte pairs to VMDATAL/VMDATAH, as a DMA in transfer mode 1 does.
+// The usual setup (address increment after the high byte, no address remapping)
+// writes whole words; anything else goes through WriteVMDATALH.
+void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nWords)
+{
+	if (m_Regs.vminc[0] == 0 && ((m_Regs.vmain >> 2) & 3) == 0)
+	{
+		Uint32 uInc = m_Regs.vminc[1];
+		Uint16 uAddr = m_Regs.vmaddr.w;
+
+		while (nWords > 0)
+		{
+			Uint32 uVramAddr = uAddr & 0x7FFF;
+			m_VRAM[uVramAddr] = (Uint16)(pData[0] | (pData[1] << 8));
+			StaleTiles(uVramAddr);
+			m_pRender->UpdateVRAM(uVramAddr);
+			uAddr = (Uint16)(uAddr + uInc);
+			pData += 2;
+			nWords--;
+		}
+		m_Regs.vmaddr.w = uAddr;
+	}
+	else
+	{
+		while (nWords > 0)
+		{
+			WriteVMDATALH(pData[0], pData[1]);
+			pData += 2;
+			nWords--;
+		}
+	}
+}
 
 Uint8 SnesPPU::ReadVMDATAL()
 {
@@ -684,6 +722,7 @@ void SnesPPU::Reset()
 	memset(&m_Regs, 0, sizeof(m_Regs));
 	memset(&m_CGRAM, 0, sizeof(m_CGRAM));
 	memset(&m_VRAM, 0, sizeof(m_VRAM));
+	StaleAllTiles();
 	memset(&m_OAM, 0, sizeof(m_OAM));
 
 	// confirmed:
@@ -693,7 +732,33 @@ void SnesPPU::Reset()
 
 SnesPPU::SnesPPU()
 {
+	static const Uint32 _nTiles[SNPPU_TILEFMT_NUM] = {4096, 2048, 1024};
+
 	m_pRender = NULL;
+	for (Uint32 uFmt = 0; uFmt < SNPPU_TILEFMT_NUM; uFmt++)
+	{
+		m_TileCache.pStale[uFmt]  = (Uint8 *)malloc(_nTiles[uFmt]);
+		m_TileCache.pPixels[uFmt] = (Uint32 *)malloc(_nTiles[uFmt] * 8 * 2 * sizeof(Uint32));
+		m_TileCache.pOpaque[uFmt] = (Uint8 *)malloc(_nTiles[uFmt] * 8);
+		memset(m_TileCache.pStale[uFmt], 1, _nTiles[uFmt]);
+	}
+}
+
+SnesPPU::~SnesPPU()
+{
+	for (Uint32 uFmt = 0; uFmt < SNPPU_TILEFMT_NUM; uFmt++)
+	{
+		free(m_TileCache.pStale[uFmt]);
+		free(m_TileCache.pPixels[uFmt]);
+		free(m_TileCache.pOpaque[uFmt]);
+	}
+}
+
+void SnesPPU::StaleAllTiles()
+{
+	memset(m_TileCache.pStale[SNPPU_TILEFMT_2BPP], 1, 4096);
+	memset(m_TileCache.pStale[SNPPU_TILEFMT_4BPP], 1, 2048);
+	memset(m_TileCache.pStale[SNPPU_TILEFMT_8BPP], 1, 1024);
 }
 
 #if SNES_DEBUG

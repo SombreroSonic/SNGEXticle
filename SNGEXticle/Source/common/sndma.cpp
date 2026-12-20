@@ -356,17 +356,9 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes)
 	} else
 	if ((pChan->dmapx & 7)==1 && pChan->bbadx==0x18)
 	{
-		while (nBytes >= 2)
-		{
-			Uint8 uData0, uData1;
-
-			// fetch data byte
-			uData0 = *pData++;
-			uData1 = *pData++;
-
-			m_pPPU->WriteVMDATALH(uData0, uData1);
-			nBytes-=2;
-		}
+		m_pPPU->WriteVMDATABlock(pData, nBytes >> 1);
+		pData += nBytes & ~1;
+		nBytes &= 1;
 
 		while (nBytes > 0)
 		{

@@ -528,242 +528,120 @@ static void _FetchCHR(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct 
 //
 
 
-static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask, Uint64 *pPalLookup)
+static _INLINE Uint32 _ByteSwap32(Uint32 uVal)
 {
-	SNPPUBg8FlipT *pFlip;
-
-	PROF_ENTER("_FetchCHR2_64");
-	while (nTiles > 0)
-	{
-		SnesPPUTile2T *pTile2;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1;
-		Uint64 uTile0;
-		Uint32 uMask;
-		SnesChrLookup64T *pLookup;
-		Uint8 *pHFlip;
-
-		pFlip = &_FlipTable8[pTiles->uFlip];
-
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 8) & 0x7FFF;
-
-		// get pointer to tile data (y flipped)
-		pTile2 = (SnesPPUTile2T *)(pVram + uTileAddr + ((uScrollY+pTiles->uOffsetY) ^ pFlip->uFlipXOR));
-
-		// get tile plane bits
-		uPlane0 = pTile2->uPlane01[0][0];
-		uPlane1 = pTile2->uPlane01[0][1];
-
-		pLookup = (SnesChrLookup64T *)pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-		uMask = uPlane0 | uPlane1;
-		uMask = pHFlip[uMask];
-
-#if SNPPURENDER_NATIVE64
-		// get palette bits
-		uTile0  =  pPalLookup[pTiles->uPal];
-
-		// decode tile
-		uTile0 |= (*pLookup)[uPlane0] << 0;
-		uTile0 |= (*pLookup)[uPlane1] << 1;
-#endif
-
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
-
-		// store tile data
-#if SNPPURENDER_NATIVE64
-		((Uint64 *)pDest)[0] = uTile0;
+#if defined(__GNUC__)
+	return __builtin_bswap32(uVal);
 #else
-		{
-			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
-			Uint32 uPal = (Uint32)pPalLookup[pTiles->uPal];	// the same byte in every pixel
-			((Uint32 *)pDest)[0] = uPal | (*pLookup32)[uPlane0][0] | ((*pLookup32)[uPlane1][0] << 1);
-			((Uint32 *)pDest)[1] = uPal | (*pLookup32)[uPlane0][1] | ((*pLookup32)[uPlane1][1] << 1);
-		}
+	return (uVal >> 24) | ((uVal >> 8) & 0xFF00) | ((uVal << 8) & 0xFF0000) | (uVal << 24);
 #endif
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
-	}
-	PROF_LEAVE("_FetchCHR2_64");
-
 }
 
-
-
-
-
-
-
-
-
-static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
+// decodes all 8 rows of one tile into the tile cache (unflipped pixels and the
+// OR of the planes, which the caller turns into the opacity mask)
+static void _DecodeTile(const Uint16 *pVram, SnesTileCacheT *pCache, Uint32 uFmt, Uint32 uTile)
 {
-	const SNPPUBg8FlipT *pFlip;
+	static const Uint32 _nPlanePairs[SNPPU_TILEFMT_NUM] = {1, 2, 4};
+	Uint32 nPairs = _nPlanePairs[uFmt];
+	const Uint8 *pTile = (const Uint8 *)(pVram + uTile * 8 * nPairs);
+	Uint32 *pPixels = pCache->pPixels[uFmt] + uTile * 16;
+	Uint8 *pOpaque = pCache->pOpaque[uFmt] + uTile * 8;
 
-	PROF_ENTER("_FetchCHR4_64");
-
-	while (nTiles > 0)
+	for (Uint32 uRow = 0; uRow < 8; uRow++)
 	{
-		const SnesPPUTile4T *pTile4;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1, uPlane2, uPlane3;
-		Uint64 uTile0;
-		Uint32 uMask;
-		const SnesChrLookup64T *pLookup;
-		Uint8 *pHFlip;
+		Uint32 uLo = 0, uHi = 0, uOr = 0;
+		for (Uint32 uPair = 0; uPair < nPairs; uPair++)
+		{
+			Uint32 uPlane0 = pTile[(uPair * 8 + uRow) * 2 + 0];
+			Uint32 uPlane1 = pTile[(uPair * 8 + uRow) * 2 + 1];
+			Uint32 uShift = uPair * 2;
+			uLo |= (_SnesPPU_PlaneLookup[0][uPlane0][0] << uShift) | (_SnesPPU_PlaneLookup[0][uPlane1][0] << (uShift + 1));
+			uHi |= (_SnesPPU_PlaneLookup[0][uPlane0][1] << uShift) | (_SnesPPU_PlaneLookup[0][uPlane1][1] << (uShift + 1));
+			uOr |= uPlane0 | uPlane1;
+		}
+		pPixels[uRow * 2 + 0] = uLo;
+		pPixels[uRow * 2 + 1] = uHi;
+		pOpaque[uRow] = (Uint8)uOr;
+	}
+	pCache->pStale[uFmt][uTile] = 0;
+}
 
-		pFlip = &_FlipTable8[pTiles->uFlip];
+// fetches one row of nTiles background tiles through the tile cache. FMT is the
+// format, SHIFT the tile size in words as a power of two (3, 4, 5 for 2, 4, 8 bits
+// per pixel), and PAL whether palette bits are added
+template <Uint32 FMT, Uint32 SHIFT, Bool PAL>
+static void _FetchCHRCached(const Uint16 *pVram, SnesTileCacheT *pCache,
+	Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask,
+	const Uint64 *pPalLookup)
+{
+	const Uint8 *pStale = pCache->pStale[FMT];
+	const Uint32 *pPixels = pCache->pPixels[FMT];
+	const Uint8 *pOpaque = pCache->pOpaque[FMT];
+	Uint32 uBaseTile = uBaseAddr >> SHIFT;	// the character base is a multiple of 4K words
 
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 16) & 0x7FFF;
+	for (; nTiles > 0; nTiles--, pTiles++, pDest += 8, pMask++)
+	{
+		Uint32 uFlip = pTiles->uFlip;
+		Uint32 uTile = (uBaseTile + pTiles->uTile) & (0x7FFF >> SHIFT);
+		// the row is always 0..7: with offset-per-tile uScrollY is 0, otherwise uOffsetY is 0
+		Uint32 uRow = ((uScrollY + pTiles->uOffsetY) & 7) ^ ((uFlip & 2) ? 7 : 0);
+		Uint32 uIndex = uTile * 8 + uRow;
+		Uint32 uPix0, uPix1, uMask;
 
-		// get pointer to tile data (y flipped)
-		pTile4 = (SnesPPUTile4T *)(pVram + uTileAddr + ((uScrollY+pTiles->uOffsetY) ^ pFlip->uFlipXOR));
+		if (pStale[uTile])
+		{
+			_DecodeTile(pVram, pCache, FMT, uTile);
+		}
 
-		// get tile plane bits
-		uPlane0 = pTile4->uPlane01[0][0];
-		uPlane1 = pTile4->uPlane01[0][1];
-		uPlane2 = pTile4->uPlane23[0][0];
-		uPlane3 = pTile4->uPlane23[0][1];
+		// pixels and the mask of opaque pixels, in screen order
+		if (uFlip & 1)
+		{
+			uPix0 = _ByteSwap32(pPixels[uIndex * 2 + 1]);
+			uPix1 = _ByteSwap32(pPixels[uIndex * 2 + 0]);
+			uMask = _SnesPPU_HFlipLookup[0][pOpaque[uIndex]];
+		}
+		else
+		{
+			uPix0 = pPixels[uIndex * 2 + 0];
+			uPix1 = pPixels[uIndex * 2 + 1];
+			uMask = _SnesPPU_HFlipLookup[1][pOpaque[uIndex]];
+		}
 
-		pLookup = (SnesChrLookup64T *)pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-
-		// create mask
-		uMask = uPlane0 | uPlane1 | uPlane2 | uPlane3;
-		uMask = pHFlip[uMask];
-
-
-#if SNPPURENDER_NATIVE64
-		// get palette bits
-		uTile0  = _SnesPPU_Tile4PalLookup64[pTiles->uPal];
-
-		// decode tile
-		uTile0 |= (*pLookup)[uPlane0] << 0;
-		uTile0 |= (*pLookup)[uPlane1] << 1;
-		uTile0 |= (*pLookup)[uPlane2] << 2;
-		uTile0 |= (*pLookup)[uPlane3] << 3;
-#endif
-
-		// store mask
 		pMask[ 0] = uMask;
 		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
 
-		// store tile data
-#if SNPPURENDER_NATIVE64
-		((Uint64 *)pDest)[0] = uTile0;
-#else
+		if (PAL)
 		{
-			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
-			Uint32 uPal = (Uint32)_SnesPPU_Tile4PalLookup64[pTiles->uPal];
-			((Uint32 *)pDest)[0] = uPal | (*pLookup32)[uPlane0][0] | ((*pLookup32)[uPlane1][0] << 1)
-				| ((*pLookup32)[uPlane2][0] << 2) | ((*pLookup32)[uPlane3][0] << 3);
-			((Uint32 *)pDest)[1] = uPal | (*pLookup32)[uPlane0][1] | ((*pLookup32)[uPlane1][1] << 1)
-				| ((*pLookup32)[uPlane2][1] << 2) | ((*pLookup32)[uPlane3][1] << 3);
+			// palette bits (the same byte in every pixel)
+			Uint32 uPal = (Uint32)pPalLookup[pTiles->uPal];
+			uPix0 |= uPal;
+			uPix1 |= uPal;
 		}
-#endif
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
+		((Uint32 *)pDest)[0] = uPix0;
+		((Uint32 *)pDest)[1] = uPix1;
 	}
+}
+
+static void _FetchCHR2_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask, const Uint64 *pPalLookup)
+{
+	PROF_ENTER("_FetchCHR2_64");
+	_FetchCHRCached<SNPPU_TILEFMT_2BPP, 3, TRUE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, pPalLookup);
+	PROF_LEAVE("_FetchCHR2_64");
+}
+
+static void _FetchCHR4_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
+{
+	PROF_ENTER("_FetchCHR4_64");
+	_FetchCHRCached<SNPPU_TILEFMT_4BPP, 4, TRUE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, _SnesPPU_Tile4PalLookup64);
 	PROF_LEAVE("_FetchCHR4_64");
 }
 
-
-static void _FetchCHR8_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
+static void _FetchCHR8_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
 {
-	SNPPUBg8FlipT *pFlip;
-
 	PROF_ENTER("_FetchCHR8_64");
-
-	while (nTiles > 0)
-	{
-		SnesPPUTile8T *pTile8;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1, uPlane2, uPlane3;
-		Uint32 uPlane4, uPlane5, uPlane6, uPlane7;
-		Uint64 uTile0;
-		Uint32 uMask;
-		SnesChrLookup64T *pLookup;
-		Uint8 *pHFlip;
-
-		pFlip = &_FlipTable8[pTiles->uFlip];
-
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 32) & 0x7FFF;
-
-		// get pointer to tile data (y flipped)
-		pTile8 = (SnesPPUTile8T *)(pVram + uTileAddr + ((uScrollY+pTiles->uOffsetY) ^ pFlip->uFlipXOR));
-
-		// get tile plane bits
-		uPlane0 = pTile8->uPlane01[0][0];
-		uPlane1 = pTile8->uPlane01[0][1];
-		uPlane2 = pTile8->uPlane23[0][0];
-		uPlane3 = pTile8->uPlane23[0][1];
-		uPlane4 = pTile8->uPlane45[0][0];
-		uPlane5 = pTile8->uPlane45[0][1];
-		uPlane6 = pTile8->uPlane67[0][0];
-		uPlane7 = pTile8->uPlane67[0][1];
-
-		pLookup = (SnesChrLookup64T *)pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-		// create mask
-		uMask = uPlane0 | uPlane1 | uPlane2 | uPlane3 | uPlane4 | uPlane5 | uPlane6 | uPlane7;
-		uMask = pHFlip[uMask];
-
-#if SNPPURENDER_NATIVE64
-		// decode tile
-		uTile0  = (*pLookup)[uPlane0] << 0;
-		uTile0 |= (*pLookup)[uPlane1] << 1;
-		uTile0 |= (*pLookup)[uPlane2] << 2;
-		uTile0 |= (*pLookup)[uPlane3] << 3;
-		uTile0 |= (*pLookup)[uPlane4] << 4;
-		uTile0 |= (*pLookup)[uPlane5] << 5;
-		uTile0 |= (*pLookup)[uPlane6] << 6;
-		uTile0 |= (*pLookup)[uPlane7] << 7;
-#endif
-
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
-
-		// store tile data
-#if SNPPURENDER_NATIVE64
-		((Uint64 *)pDest)[0] = uTile0;
-#else
-		{
-			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
-			for (Int32 iHalf = 0; iHalf < 2; iHalf++)
-			{
-				((Uint32 *)pDest)[iHalf] =
-					  ((*pLookup32)[uPlane0][iHalf] << 0) | ((*pLookup32)[uPlane1][iHalf] << 1)
-					| ((*pLookup32)[uPlane2][iHalf] << 2) | ((*pLookup32)[uPlane3][iHalf] << 3)
-					| ((*pLookup32)[uPlane4][iHalf] << 4) | ((*pLookup32)[uPlane5][iHalf] << 5)
-					| ((*pLookup32)[uPlane6][iHalf] << 6) | ((*pLookup32)[uPlane7][iHalf] << 7);
-			}
-		}
-#endif
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
-	}
+	_FetchCHRCached<SNPPU_TILEFMT_8BPP, 5, FALSE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, NULL);
 	PROF_LEAVE("_FetchCHR8_64");
 }
-
-
-
-
 
 
 static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,Uint8 *pMask, Bool bOffset)
@@ -785,15 +663,15 @@ static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, stru
 	{
 	case 2:
 		// fetch chr (2-bit)
-		_FetchCHR2_64(pPPU->GetVramPtr(0), pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask, _SnesPPU_Tile2PalLookup64[pBGInfo->uPalBase]);
+		_FetchCHR2_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask, _SnesPPU_Tile2PalLookup64[pBGInfo->uPalBase]);
 		break;
 	case 4:
 		// fetch chr (4-bit)
-		_FetchCHR4_64(pPPU->GetVramPtr(0), pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
+		_FetchCHR4_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
 		break;
 	case 8:
 		// fetch chr (8-bit)
-		_FetchCHR8_64(pPPU->GetVramPtr(0), pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
+		_FetchCHR8_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
 		break;
 	}
 
@@ -1199,9 +1077,12 @@ static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT
 
 
 
-static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList, SnesRenderObj8T *pObjLine, Int32 MaxObj8Line, Int32 iLine, Uint32 uBaseAddr, Uint32 uNameSelect, Uint16 *pVram)
+static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList, SnesRenderObj8T *pObjLine, Int32 MaxObj8Line, Int32 iLine, Uint32 uBaseAddr, Uint32 uNameSelect, Uint16 *pVram, SnesTileCacheT *pCache)
 {
 	Int32 nObjLine = 0;
+	Uint8 *pStale = pCache->pStale[SNPPU_TILEFMT_4BPP];
+	const Uint32 *pPixels = pCache->pPixels[SNPPU_TILEFMT_4BPP];
+	const Uint8 *pOpaque = pCache->pOpaque[SNPPU_TILEFMT_4BPP];
 
 	while (--nObjList >= 0)
 	{
@@ -1223,24 +1104,20 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 		ObjY^= pObj->uVXOR;
 		ObjY&= pObj->uSize - 1;
 
-		SnesPPUTile4T *pTile4;
 		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1, uPlane2, uPlane3;
 		Uint32 uTile0, uTile1;
-		SnesChrLookupT *pLookup;
 		Uint8 *pHFlip;
 		Uint32 uTile;
+		Bool bHFlip = pObj->bHFlip;
 
-		if (pObj->bHFlip)
+		if (bHFlip)
 		{
-			pLookup = &_SnesPPU_PlaneLookup[1];
 			pHFlip  = _SnesPPU_HFlipLookup[0];
 
 			ObjX += uSize - 8;
 			iDeltaX = -8;
 		} else
 		{
-			pLookup = &_SnesPPU_PlaneLookup[0];
 			pHFlip  = _SnesPPU_HFlipLookup[1];
 			iDeltaX = 8;
 		}
@@ -1256,40 +1133,38 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 			uTileAddr += uNameSelect;
 		}
 
-		// get pointer to tile data (y flipped)
-		pTile4 = (SnesPPUTile4T *)(pVram + (uTileAddr & 0x7FFF) + (ObjY & 7));
+		// first tile of the row in the decoded tile cache, and the row within it
+		Uint32 uCacheTile = (uTileAddr & 0x7FFF) >> 4;
+		Uint32 uRow = ObjY & 7;
 
 		while (uSize > 0)
 		{
 			if (ObjX >= -8 && ObjX < 256)
 			{
-				// get palette bits
-				uTile0  = 
-					uTile1  = _SnesPPU_Obj4PalLookup[pObj->uPal];
+				Uint32 uIndex = (uCacheTile & 0x7FF) * 8 + uRow;
+				Uint32 uPal = _SnesPPU_Obj4PalLookup[pObj->uPal];
 
-				// get tile plane bits
-				uPlane0 = pTile4->uPlane01[0][0];
-				uPlane1 = pTile4->uPlane01[0][1];
-				uPlane2 = pTile4->uPlane23[0][0];
-				uPlane3 = pTile4->uPlane23[0][1];
+				if (pStale[uCacheTile & 0x7FF])
+				{
+					_DecodeTile(pVram, pCache, SNPPU_TILEFMT_4BPP, uCacheTile & 0x7FF);
+				}
 
-				// decode tile
-				uTile0 |= (*pLookup)[uPlane0][0] << 0;
-				uTile1 |= (*pLookup)[uPlane0][1] << 0;
-
-				uTile0 |= (*pLookup)[uPlane1][0] << 1;
-				uTile1 |= (*pLookup)[uPlane1][1] << 1;
-
-				uTile0 |= (*pLookup)[uPlane2][0] << 2;
-				uTile1 |= (*pLookup)[uPlane2][1] << 2;
-
-				uTile0 |= (*pLookup)[uPlane3][0] << 3;
-				uTile1 |= (*pLookup)[uPlane3][1] << 3;
+				// pixels with palette bits, reversed for a horizontally flipped sprite
+				if (bHFlip)
+				{
+					uTile0 = uPal | _ByteSwap32(pPixels[uIndex * 2 + 1]);
+					uTile1 = uPal | _ByteSwap32(pPixels[uIndex * 2 + 0]);
+				}
+				else
+				{
+					uTile0 = uPal | pPixels[uIndex * 2 + 0];
+					uTile1 = uPal | pPixels[uIndex * 2 + 1];
+				}
 
 				// store tile data
 				((Uint32 *)pObjLine->uData)[0] = uTile0;
 				((Uint32 *)pObjLine->uData)[1] = uTile1;
-				pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = pHFlip[uPlane0 | uPlane1 | uPlane2 | uPlane3];
+				pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = pHFlip[pOpaque[uIndex]];
 
 				// store objline
 				pObjLine->uPri  = pObj->uPri;
@@ -1303,7 +1178,7 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 			ObjX += iDeltaX;
 			uSize -= 8;
 
-			pTile4++;
+			uCacheTile++;
 		}
 
 		// next obj
@@ -1508,7 +1383,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 
 	// fetch obj chr for visible objs
 	PROF_ENTER("FetchOBJ");
-	nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine], ObjLine, SNPPU_MAXOBJCHR, iLine, (pRegs->obsel & 3) << 13, ((pRegs->obsel>>3) & 3) << 12, m_pPPU->GetVramPtr(0));
+	nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine], ObjLine, SNPPU_MAXOBJCHR, iLine, (pRegs->obsel & 3) << 13, ((pRegs->obsel>>3) & 3) << 12, m_pPPU->GetVramPtr(0), m_pPPU->GetTileCache());
 	PROF_LEAVE("FetchOBJ");
 
 	if ((pRegs->bgmode&7)!=7)

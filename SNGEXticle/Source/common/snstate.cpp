@@ -178,6 +178,7 @@ void SnesPPU::RestoreState(struct SNStatePPUT *pState)
 	m_Regs = pState->Regs;
 	memcpy(m_CGRAM,   pState->m_CGRAM, sizeof(m_CGRAM));
 	memcpy(m_VRAM,    pState->m_VRAM,  sizeof(m_VRAM));
+	StaleAllTiles();
 	m_OAM = pState->m_OAM;
 }
 

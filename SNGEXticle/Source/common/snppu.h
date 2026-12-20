@@ -152,10 +152,40 @@ struct SnesPPURegsT
 	SnesReg8T		        stat78;
 };
 
+// Decoded tile cache. Background tiles are stored in VRAM as bit planes; decoding
+// a row of 8 pixels takes a table lookup per plane. The cache keeps every tile row
+// already decoded (one byte per pixel, not flipped) for each of the three formats
+// (2, 4 and 8 bits per pixel). A VRAM write marks the tiles it touches as stale in
+// every format, and the renderer decodes a stale tile the next time it draws it.
+enum
+{
+	SNPPU_TILEFMT_2BPP,
+	SNPPU_TILEFMT_4BPP,
+	SNPPU_TILEFMT_8BPP,
+	SNPPU_TILEFMT_NUM
+};
+
+struct SnesTileCacheT
+{
+	Uint8 *		pStale[SNPPU_TILEFMT_NUM];		// per tile: nonzero = decode again
+	Uint32 *	pPixels[SNPPU_TILEFMT_NUM];		// per tile row: 8 pixels in 2 words
+	Uint8 *		pOpaque[SNPPU_TILEFMT_NUM];		// per tile row: OR of the bit planes
+};
+
 class SnesPPU
 {
 public:
 	SnesPPU();
+	~SnesPPU();
+
+	SnesTileCacheT *        GetTileCache()                              {return &m_TileCache;}
+	void                    StaleTiles(Uint32 uVramAddr)
+	{
+		m_TileCache.pStale[SNPPU_TILEFMT_2BPP][(uVramAddr >> 3) & 0xFFF] = 1;
+		m_TileCache.pStale[SNPPU_TILEFMT_4BPP][(uVramAddr >> 4) & 0x7FF] = 1;
+		m_TileCache.pStale[SNPPU_TILEFMT_8BPP][(uVramAddr >> 5) & 0x3FF] = 1;
+	}
+	void                    StaleAllTiles();
 
 	void                    Reset();
 	void                    BeginFrame();
@@ -179,6 +209,7 @@ public:
 	void                    WriteVMDATAL(Uint8 uData);
 	void                    WriteVMDATAH(Uint8 uData);
 	void                    WriteVMDATALH(Uint8 uDataL, Uint8 uDataH);
+	void                    WriteVMDATABlock(const Uint8 *pData, Int32 nWords);
 	void                    Write8(Uint32 uAddr, Uint8 uData);
 	Uint8                   Read8(Uint32 uAddr);
 	Uint8                   ReadOAMDATA();
@@ -207,6 +238,7 @@ private:
     SnesOAMT		        m_OAM;
 
     ISnesPPURender *        m_pRender;
+    SnesTileCacheT          m_TileCache;
 
 #if SNPPU_WRITEQUEUE
     SNQueue			        m_Queue;	// write queue
