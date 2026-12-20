@@ -88,7 +88,9 @@ public:
 	}
 	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
 	{
+		if (nSamples <= 0) return;
 		if (_Result.nSamples + nSamples > ME_MAXSAMPLES) nSamples = ME_MAXSAMPLES - _Result.nSamples;
+		if (nSamples <= 0) return;
 		memcpy(&_Result.Left[_Result.nSamples], pLeft, nSamples * sizeof(Int16));
 		memcpy(&_Result.Right[_Result.nSamples], pRight, nSamples * sizeof(Int16));
 		_Result.nSamples += nSamples;
@@ -607,6 +609,8 @@ void PspMeAudioPatchState(SnesStateT *pState)
 	}
 	SNStateSPCDSPT Keep = _Job.State;
 	Int32 nKeepSamples = _Result.nSamples;
+	if (nKeepSamples < 0) nKeepSamples = 0;
+	if (nKeepSamples > ME_MAXSAMPLES) nKeepSamples = ME_MAXSAMPLES;
 	Int16 KeepLeft[ME_MAXSAMPLES], KeepRight[ME_MAXSAMPLES];
 	memcpy(KeepLeft, _Result.Left, nKeepSamples * sizeof(Int16));
 	memcpy(KeepRight, _Result.Right, nKeepSamples * sizeof(Int16));
