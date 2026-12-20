@@ -125,6 +125,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
+		if (uAddr == 0x3030 && pSnes->m_pCoproc == &pSnes->m_Gsu)
+		{
+			pSnes->SkipGsuWait();
+		}
 		pSnes->SyncCoproc();
 		Uint8 uData = pSnes->m_pCoproc->ReadIO(uAddr);
 		pSnes->UpdateIRQ();
@@ -736,6 +740,9 @@ SnesSystem::SnesSystem()
 	m_pRom			= NULL;
 	m_pCoproc		= NULL;
 	m_iCoprocTime	= 0;
+	m_uGsuWaitPC	= 0xFFFFFFFF;
+	m_iGsuWaitTime	= 0;
+	m_iGsuWaitPeriod = 0;
 
 	// setup cpu
 	SNCPUNew(&m_Cpu);
@@ -896,6 +903,110 @@ void SnesSystem::SyncCoproc()
 		m_iCoprocTime = iNow;
 	}
 	UpdateIRQ();
+}
+
+//
+// Super FX wait loops
+//
+// Games start the GSU and then spin on its status register until GO clears:
+//     LDA $3030 / AND #$20 / BNE loop      or      BIT $3030 / BNE loop (A = $20)
+// Emulating every pass costs a cpu instruction, a trap and a coprocessor sync for
+// a few GSU instructions. Once two passes from the same pc have taken the same
+// time, the passes that still fit in this cpu slice are skipped in one step: the
+// GSU is run forward, and the cpu clock moves on by whole passes to the first read
+// that sees GO clear (or to the last pass in the slice). Every value the cpu reads,
+// and the time it reads it at, is the same as without skipping; the skipped reads
+// would only have returned GO set.
+//
+
+// is the instruction ending at uPC (the one reading $3030) part of a wait loop
+// whose only exit is GO clearing?
+Bool SnesSystem::IsGsuWaitLoop(Uint32 uPC)
+{
+	SNCpuT *pCpu = &m_Cpu;
+	Uint32 uBank = uPC & 0xFF0000;
+	Uint32 uLoop = uBank | ((uPC - 3) & 0xFFFF);
+	Bool b16 = !pCpu->Regs.rE && !(pCpu->Regs.rP & SNCPU_FLAG_M);
+	Uint32 uBranch;
+	Uint8 uOp = SNCPUPeek8(pCpu, uLoop);
+
+	if (SNCPUPeek8(pCpu, uBank | ((uLoop + 1) & 0xFFFF)) != 0x30 ||
+		SNCPUPeek8(pCpu, uBank | ((uLoop + 2) & 0xFFFF)) != 0x30)
+	{
+		return FALSE;
+	}
+
+	if (uOp == 0xAD)
+	{
+		// LDA $3030 / AND #$20 / BNE
+		Uint32 uMask;
+		if (SNCPUPeek8(pCpu, uPC) != 0x29) return FALSE;
+		uMask = SNCPUPeek8(pCpu, uBank | ((uPC + 1) & 0xFFFF));
+		if (b16) uMask |= SNCPUPeek8(pCpu, uBank | ((uPC + 2) & 0xFFFF)) << 8;
+		if (uMask != 0x20) return FALSE;
+		uBranch = uPC + (b16 ? 3 : 2);
+	} else
+	if (uOp == 0x2C)
+	{
+		// BIT $3030 / BNE, with only the GO bit set in A
+		Uint32 uMask = b16 ? pCpu->Regs.rA.w : pCpu->Regs.rA.b.l;
+		if (uMask != 0x20) return FALSE;
+		uBranch = uPC;
+	} else
+	{
+		return FALSE;
+	}
+
+	// BNE back to the read
+	uBranch = uBank | (uBranch & 0xFFFF);
+	if (SNCPUPeek8(pCpu, uBranch) != 0xD0) return FALSE;
+	return ((uBranch + 2 + (Int8)SNCPUPeek8(pCpu, uBank | ((uBranch + 1) & 0xFFFF))) & 0xFFFF) == (uLoop & 0xFFFF);
+}
+
+// called on a read of $3030, before the coprocessor is synced
+void SnesSystem::SkipGsuWait()
+{
+	SNCpuT *pCpu  = &m_Cpu;
+	Uint32 uPC    = pCpu->Regs.rPC;
+	Int32 iNow    = SNCPUGetCounter(pCpu, SNCPU_COUNTER_FRAME);
+	Int32 iPeriod = iNow - m_iGsuWaitTime;
+
+	if (uPC != m_uGsuWaitPC)
+	{
+		m_uGsuWaitPC     = uPC;
+		m_iGsuWaitTime   = iNow;
+		m_iGsuWaitPeriod = 0;
+		return;
+	}
+
+	m_iGsuWaitTime = iNow;
+	if (iPeriod != m_iGsuWaitPeriod || iPeriod <= 0)
+	{
+		m_iGsuWaitPeriod = iPeriod;
+		return;
+	}
+
+	// passes that can be skipped while staying inside this cpu slice
+	Int32 nPasses = (pCpu->Cycles - 1) / iPeriod;
+	if (nPasses <= 0 || !m_Gsu.IsRunning() || iNow < m_iCoprocTime || !IsGsuWaitLoop(uPC))
+	{
+		return;
+	}
+
+	// run the GSU up to the last of those reads
+	Int32 iStart = m_iCoprocTime;
+	m_Gsu.Run(iNow + nPasses * iPeriod - iStart);
+	if (!m_Gsu.IsRunning())
+	{
+		// stopped: the first read after the stop sees GO clear
+		Int32 iStop = iStart + m_Gsu.GetStopOffset();
+		nPasses = (iNow > iStop) ? 0 : (iStop - iNow) / iPeriod + 1;
+	}
+
+	SNCPUConsumeCycles(pCpu, nPasses * iPeriod);
+	iNow += nPasses * iPeriod;
+	m_iCoprocTime  = iNow;
+	m_iGsuWaitTime = iNow;
 }
 
 // the cpu irq line is the OR of the timer irq and the coprocessor irq
@@ -1094,6 +1205,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
     SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	m_uGsuWaitPC = 0xFFFFFFFF;
 	SNSPCResetCounter(&m_Spc, SNCPU_COUNTER_FRAME);
 
 #if SNES_DEBUG

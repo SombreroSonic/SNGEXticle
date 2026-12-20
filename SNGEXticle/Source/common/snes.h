@@ -98,6 +98,11 @@ private:
 	SNGsu		m_Gsu;
 	SNSa1		m_Sa1;
 
+	// super fx wait loop skipping (see SkipGsuWait; not saved, reset every frame)
+	Uint32		m_uGsuWaitPC;		// pc of the last SFR read
+	Int32		m_iGsuWaitTime;		// frame cycle of that read
+	Int32		m_iGsuWaitPeriod;	// cycles between the last two reads from that pc
+
 	// cartridge chips without their own clock
 	Bool		m_bSdd1;
 	SNSdd1		m_Sdd1;
@@ -152,6 +157,8 @@ private:
 	void	SyncSPC(Int32 uExtra = 0);
 	void	SyncPPU();
 	void	SyncCoproc();
+	void	SkipGsuWait();
+	Bool	IsGsuWaitLoop(Uint32 uPC);
 	void	UpdateIRQ();
 	void	ExecuteLine();
     void    ExecuteWithIRQ(Int32 nCycles, Int32 &nIRQCycles);

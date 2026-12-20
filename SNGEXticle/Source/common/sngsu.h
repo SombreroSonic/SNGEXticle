@@ -32,6 +32,11 @@ public:
 
 	Bool	IsRunning() const {return m_bGo;}
 
+	// after a Run call in which the GSU stopped: how many of that call's master
+	// cycles must pass before a read of SFR sees it stopped (a read at offset x
+	// from the start of the call sees GO clear exactly when x > this value)
+	Int32	GetStopOffset() const {return m_iStopOffset;}
+
 private:
 	// memory
 	Uint8	ReadBus(Uint32 uBank, Uint32 uAddr);
@@ -41,20 +46,31 @@ private:
 	Uint16	ReadRamWord(Uint32 uAddr);
 	void	WriteRamWord(Uint32 uAddr, Uint16 uData);
 
-	// instruction fetch: a code cache hit is inlined, everything else goes to FetchByteSlow
+	// instruction fetch: a code cache hit or a read from the program bank outside
+	// the cache is inlined, everything else goes to FetchByteSlow
 	Uint8	FetchByte()
 	{
 		Uint16 uAddr = m_R[15];
 		Uint32 uIndex = uAddr & (SNGSU_CACHE_SIZE - 1);
-		if ((Uint16)(uAddr - m_uCBR) < SNGSU_CACHE_SIZE && (m_uCacheValid & (1u << (uIndex >> 4))))
+		if ((Uint16)(uAddr - m_uCBR) < SNGSU_CACHE_SIZE)
+		{
+			if (m_uCacheValid & (1u << (uIndex >> 4)))
+			{
+				m_R[15] = (Uint16)(uAddr + 1);
+				m_nCycles += 1;
+				return m_Cache[uIndex];
+			}
+		} else
+		if (m_pFetch)
 		{
 			m_R[15] = (Uint16)(uAddr + 1);
-			m_nCycles += 1;
-			return m_Cache[uIndex];
+			m_nCycles += m_nMemCycles;
+			return m_pFetch[uAddr & m_uFetchMask];
 		}
 		return FetchByteSlow();
 	}
 	Uint8	FetchByteSlow();
+	void	UpdateFetch();
 	void	FetchPipe();
 	void	Start();
 	void	Stop();
@@ -80,9 +96,13 @@ private:
 	// flags
 	Bool	m_bZ, m_bCY, m_bS, m_bOV;
 	Bool	m_bGo;
-	Bool	m_bAlt1, m_bAlt2, m_bB;
-	Bool	m_bIRQ;
+	// prefix state, cleared after every instruction (kept together so that
+	// clearing it is a single 32-bit store)
+	Uint8	m_uAlt;			// bit 0 = ALT1, bit 1 = ALT2
+	Bool	m_bB;
 	Uint8	m_uSreg, m_uDreg;
+	Bool	m_bIRQ;
+	Uint8	m_uPad;
 
 	Uint8	m_uPipe;			// prefetched opcode byte
 	Uint8	m_uLatch;			// low byte latch for snes writes to R0-R15
@@ -103,6 +123,14 @@ private:
 	Uint32		m_uRomBytes;
 	Uint8		*m_pRam;
 	Uint32		m_uRamMask;
+
+	// derived from PBR, CLSR and the memory map (not saved; see UpdateFetch)
+	const Uint8	*m_pFetch;		// program bank base, or NULL when it needs ReadBus
+	Uint32		m_uFetchMask;
+	Int32		m_nMemCycles;	// gsu cycles for a rom/ram access at the current clock
+
+	Int32		m_nStopCycles;	// m_nCycles when STOP ran (within the current Run call)
+	Int32		m_iStopOffset;	// see GetStopOffset
 };
 
 #endif

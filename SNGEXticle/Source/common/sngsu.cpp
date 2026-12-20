@@ -21,6 +21,9 @@
 #define SNGSU_MEMCYCLES_SLOW	3
 #define SNGSU_MEMCYCLES_FAST	5
 
+// m_nCycles value that ends the Run loop after STOP
+#define SNGSU_CYCLES_STOPPED	0x40000000
+
 SNGsu::SNGsu()
 {
 	m_pRom = NULL;
@@ -40,6 +43,7 @@ void SNGsu::SetMemory(const Uint8 *pRom, Uint32 uRomBytes, Uint8 *pRam, Uint32 u
 	Uint32 uSize = 1;
 	while (uSize < uRamBytes) uSize <<= 1;
 	m_uRamMask = uSize - 1;
+	UpdateFetch();
 }
 
 // save states: the members from m_R to m_nCycles (plain values, declared together)
@@ -56,6 +60,7 @@ void SNGsu::SaveState(Uint8 *pState)
 void SNGsu::RestoreState(const Uint8 *pState)
 {
 	memcpy(m_R, pState, GetStateSize());
+	UpdateFetch();
 }
 
 void SNGsu::Reset()
@@ -65,7 +70,8 @@ void SNGsu::Reset()
 	m_bJump = FALSE;
 	m_bZ = m_bCY = m_bS = m_bOV = FALSE;
 	m_bGo = FALSE;
-	m_bAlt1 = m_bAlt2 = m_bB = FALSE;
+	m_uAlt = m_uPad = 0;
+	m_bB = FALSE;
 	m_bIRQ = FALSE;
 	m_uSreg = m_uDreg = 0;
 	m_uPipe = 0x01;
@@ -79,6 +85,9 @@ void SNGsu::Reset()
 	m_uCacheValid = 0;
 	m_iBudget = 0;
 	m_nCycles = 0;
+	m_nStopCycles = 0;
+	m_iStopOffset = 0;
+	UpdateFetch();
 }
 
 //
@@ -151,6 +160,41 @@ void SNGsu::FlushCache(Uint16 uBase)
 	m_uCacheValid = 0;
 }
 
+// works out a direct pointer for program fetches outside the cache: the same
+// mapping as ReadBus, for a program bank that lies wholly in rom or ram
+void SNGsu::UpdateFetch()
+{
+	Uint32 uBank = m_uPBR & 0x7F;
+
+	m_nMemCycles = (m_uCLSR & 1) ? SNGSU_MEMCYCLES_FAST : SNGSU_MEMCYCLES_SLOW;
+	m_pFetch = NULL;
+	m_uFetchMask = 0;
+
+	if (uBank < 0x60)
+	{
+		Uint32 uBase, uSpan;
+		if (uBank < 0x40)
+		{
+			uBase = (uBank & 0x3F) << 15;
+			uSpan = 0x8000;
+		} else
+		{
+			uBase = (uBank & 0x1F) << 16;
+			uSpan = 0x10000;
+		}
+		if (m_pRom && uBase + uSpan <= m_uRomBytes)
+		{
+			m_pFetch = m_pRom + uBase;
+			m_uFetchMask = uSpan - 1;
+		}
+	} else
+	if (uBank >= 0x70 && m_pRam)
+	{
+		m_pFetch = m_pRam + (((uBank & 1) << 16) & m_uRamMask);
+		m_uFetchMask = m_uRamMask & 0xFFFF;
+	}
+}
+
 Uint8 SNGsu::FetchByteSlow()
 {
 	Uint16 uAddr = m_R[15];
@@ -173,9 +217,16 @@ Uint8 SNGsu::FetchByteSlow()
 		// load the whole line
 		Uint16 uLineAddr = (Uint16)(uAddr & 0xFFF0);
 		Uint32 uLineIndex = uIndex & ~15u;
-		for (Uint32 i = 0; i < 16; i++)
+		if (m_pFetch && m_uFetchMask >= 15)
 		{
-			m_Cache[uLineIndex + i] = ReadBus(m_uPBR, (Uint16)(uLineAddr + i));
+			// a line never crosses the end of the (16-byte aligned) mirror
+			memcpy(&m_Cache[uLineIndex], m_pFetch + (uLineAddr & m_uFetchMask), 16);
+		} else
+		{
+			for (Uint32 i = 0; i < 16; i++)
+			{
+				m_Cache[uLineIndex + i] = ReadBus(m_uPBR, (Uint16)(uLineAddr + i));
+			}
 		}
 		m_uCacheValid |= 1u << uLine;
 		uData = m_Cache[uIndex];
@@ -184,7 +235,7 @@ Uint8 SNGsu::FetchByteSlow()
 		uData = ReadBus(m_uPBR, uAddr);
 	}
 
-	m_nCycles += (m_uCLSR & 1) ? SNGSU_MEMCYCLES_FAST : SNGSU_MEMCYCLES_SLOW;
+	m_nCycles += m_nMemCycles;
 	return uData;
 }
 
@@ -196,7 +247,8 @@ void SNGsu::FetchPipe()
 void SNGsu::Start()
 {
 	m_bGo = TRUE;
-	m_bAlt1 = m_bAlt2 = m_bB = FALSE;
+	m_uAlt = 0;
+	m_bB = FALSE;
 	m_uSreg = m_uDreg = 0;
 	m_bJump = FALSE;
 	FetchPipe();
@@ -232,7 +284,8 @@ void SNGsu::SetSZ(Uint16 uValue)
 
 void SNGsu::EndOp()
 {
-	m_bAlt1 = m_bAlt2 = m_bB = FALSE;
+	m_uAlt = 0;
+	m_bB = FALSE;
 	m_uSreg = m_uDreg = 0;
 }
 
@@ -358,20 +411,34 @@ void SNGsu::Run(Int32 nCycles)
 		return;
 	}
 
+	Int32 iCarry = m_iBudget;		// budget left over from the previous call
 	m_iBudget += nCycles;
 
 	Int32 iClockShift = (m_uCLSR & 1) ? 0 : 1;	// master clocks per gsu cycle: 2 at 10.7MHz
 
-	// the budget is kept in a local so it can stay in a register (Step never touches it)
-	Int32 iBudget = m_iBudget;
-	while (m_bGo && iBudget > 0)
-	{
-		m_nCycles = 0;
-		Step();
-		iBudget -= (m_nCycles ? m_nCycles : 1) << iClockShift;
-	}
+	if (m_iBudget <= 0) return;
 
-	m_iBudget = m_bGo ? iBudget : 0;
+	// m_nCycles counts gsu cycles across the whole slice; stop once they cover the
+	// budget (rounded up to a whole gsu cycle). Every instruction that leaves the
+	// gsu running fetches the next opcode, so each one adds at least one cycle.
+	Int32 nTarget = (m_iBudget + (1 << iClockShift) - 1) >> iClockShift;
+	m_nCycles = 0;
+	do
+	{
+		Step();
+	} while (m_nCycles < nTarget);		// STOP sets SNGSU_CYCLES_STOPPED
+
+	if (m_bGo)
+	{
+		m_iBudget -= m_nCycles << iClockShift;
+	} else
+	{
+		// STOP ran once the cycles before it were less than the target, i.e. once
+		// the budget exceeded them: carry + x > stop cycles in master clocks
+		m_iStopOffset = (m_nStopCycles << iClockShift) - iCarry;
+		m_iBudget = 0;
+	}
+	m_nCycles = 0;
 }
 
 // Step is only called from the Run loop; inlining it there saves a call and the
@@ -388,12 +455,10 @@ void SNGsu::Step()
 	Uint32 s  = m_uSreg;
 	Uint32 d  = m_uDreg;
 	Uint16 Rs = m_R[s];
-	Uint32 uAlt = m_bAlt1 | (m_bAlt2 << 1);	// the flags are always 0 or 1
-	Uint8 uNewPBR = m_uPBR;
-	Bool bNewPBR = FALSE;
+	Uint32 uAlt = m_uAlt;
 	Bool bPrefix = FALSE;		// prefix and branch opcodes keep the prefix state
 
-	m_bJump = FALSE;
+	// m_bJump is always FALSE here: only SetReg(15) sets it and the end of Step clears it
 
 	switch (uOp >> 4)
 	{
@@ -402,7 +467,14 @@ void SNGsu::Step()
 		{
 		case 0x0: // STOP
 			Stop();
-			break;
+			EndOp();
+			// STOP still prefetches the following byte (without taking cycles)
+			m_uPipe = ReadBus(m_uPBR, m_R[15]);
+			m_R[15]++;
+			// end the Run loop (the cycle count is not used once stopped)
+			m_nStopCycles = m_nCycles;
+			m_nCycles = SNGSU_CYCLES_STOPPED;
+			return;
 		case 0x1: // NOP
 			break;
 		case 0x2: // CACHE
@@ -493,8 +565,7 @@ void SNGsu::Step()
 		} else
 		{
 			// ALT1 / ALT2 / ALT3
-			m_bAlt1 = (n == 0xD || n == 0xF);
-			m_bAlt2 = (n == 0xE || n == 0xF);
+			m_uAlt = (Uint8)(n - 0xC);
 			bPrefix = TRUE;
 		}
 		break;
@@ -647,10 +718,16 @@ void SNGsu::Step()
 		case 0x8: case 0x9: case 0xA: case 0xB: case 0xC: case 0xD:
 			if (uAlt & 1)
 			{
-				// LJMP: bank from Rn, address from Rs
-				uNewPBR = (Uint8)(m_R[n] & 0x7F);
-				bNewPBR = TRUE;
-				SetReg(15, Rs);
+				// LJMP: bank from Rn, address from Rs. The next byte is still
+				// fetched from the old bank, then the cache restarts at the target.
+				Uint8 uBank = (Uint8)(m_R[n] & 0x7F);
+				EndOp();
+				FetchPipe();
+				m_uPBR = uBank;
+				FlushCache(Rs);
+				UpdateFetch();
+				m_R[15] = Rs;
+				return;
 			} else
 			{
 				SetReg(15, m_R[n]);			// JMP
@@ -807,21 +884,8 @@ void SNGsu::Step()
 	}
 
 	// fetch the next opcode byte; a jump takes effect after this fetch
-	if (m_bGo)
-	{
-		FetchPipe();
-	} else
-	{
-		// STOP still prefetches the following byte
-		m_uPipe = ReadBus(m_uPBR, m_R[15]);
-		m_R[15]++;
-	}
+	FetchPipe();
 
-	if (bNewPBR)
-	{
-		m_uPBR = uNewPBR;
-		FlushCache(m_uJumpTarget);
-	}
 	if (m_bJump)
 	{
 		m_R[15] = m_uJumpTarget;
@@ -862,7 +926,7 @@ Uint8 SNGsu::ReadIO(Uint32 uAddr)
 		               (m_bOV ? 0x10 : 0) | (m_bGo ? 0x20 : 0));
 	case 0x31:	// SFR high: reading clears the irq flag
 		{
-			Uint8 uData = (Uint8)((m_bAlt1 ? 0x01 : 0) | (m_bAlt2 ? 0x02 : 0) |
+			Uint8 uData = (Uint8)(m_uAlt |
 			                      (m_bB ? 0x10 : 0) | (m_bIRQ ? 0x80 : 0));
 			m_bIRQ = FALSE;
 			return uData;
@@ -930,15 +994,14 @@ void SNGsu::WriteIO(Uint32 uAddr, Uint8 uData)
 		}
 		break;
 	case 0x31:	// SFR high
-		m_bAlt1 = (uData & 0x01) != 0;
-		m_bAlt2 = (uData & 0x02) != 0;
+		m_uAlt = uData & 0x03;
 		m_bB    = (uData & 0x10) != 0;
 		break;
 	case 0x33: m_uBRAMR = uData; break;
-	case 0x34: m_uPBR = uData & 0x7F; FlushCache(m_uCBR); break;
+	case 0x34: m_uPBR = uData & 0x7F; FlushCache(m_uCBR); UpdateFetch(); break;
 	case 0x37: m_uCFGR = uData; break;
 	case 0x38: m_uSCBR = uData; break;
-	case 0x39: m_uCLSR = uData; break;
+	case 0x39: m_uCLSR = uData; UpdateFetch(); break;
 	case 0x3A: m_uSCMR = uData; break;
 	default: break;
 	}

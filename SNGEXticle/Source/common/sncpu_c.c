@@ -84,6 +84,9 @@
 // (and, for 16-bit accesses, both bytes are in the same page); everything else
 // goes through the out-of-line helpers. The cycle cost is always charged before
 // a trap handler runs, since handlers such as the H/V counter read the time.
+// Data reads that may reach a trap handler also store the current PC (the
+// address after the instruction's operand) in Regs.rPC first, so a handler can
+// tell which instruction is reading (see SnesSystem::SkipGsuWait).
 //
 
 #define SNCPU_FETCH8(_Reg)  \
@@ -137,7 +140,8 @@
 		Uint32 _uA = (_Addr); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		_x = _pB->pMem ? _pB->pMem[_uA] : _pB->pReadTrapFunc(pCpu, _uA); \
+		if (_pB->pMem) _x = _pB->pMem[_uA]; \
+		else {pCpu->Regs.rPC = rPC; _x = _pB->pReadTrapFunc(pCpu, _uA);} \
 	}
 #define SNCPU_READ16(_Addr, _x) \
 	{ \
@@ -149,6 +153,7 @@
 			_x = _pB->pMem[_uA] | (_pB->pMem[_uA + 1] << 8); \
 		} else \
 		{ \
+			pCpu->Regs.rPC = rPC; \
 			_x = _SNCPURead16(pCpu, _uA); \
 		} \
 	}

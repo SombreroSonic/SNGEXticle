@@ -7,8 +7,8 @@ modern Windows.
 
 Compared with SNESticle, SNGEXticle adds:
 
-- the DSP-1, Super FX (GSU-1), SA-1, S-DD1 and OBC1 cartridge chips, so Super Mario Kart, Star Fox
-  and Super Mario RPG run (see [Cartridge coprocessors](#cartridge-coprocessors));
+- the DSP-1, Super FX (GSU-1 and GSU-2), SA-1, S-DD1 and OBC1 cartridge chips, so Super Mario Kart,
+  Star Fox, Yoshi's Island and Super Mario RPG run (see [Cartridge coprocessors](#cartridge-coprocessors));
 - the master brightness (screen fades) and sound pitch modulation;
 - faster 65816 memory access, colour math (with SSE2 or NEON where available) and DMA to VRAM, and
   a cache of decoded tiles, so tiles are decoded once instead of on every scanline;
@@ -152,8 +152,11 @@ PPSSPP at 333 MHz, drawing every frame, with no frame skip:
 | F-Zero | 103 | - |
 | Super Mario Kart | 95 | 79 |
 | Bubsy II | 87 | - |
-| Super Mario RPG | 85 | 58 |
-| Star Fox | 54 | 48 |
+| Super Mario RPG | 84 | 58 |
+| Super Mario World 2: Yoshi's Island | 65 | - |
+| Star Fox | 65 | 48 |
+
+Yoshi's Island was measured over 5000 frames, into the first level.
 
 Part of the gain is in the core and helps every platform: lines where colour math is on but the
 sub screen is empty and the fixed colour is black are now treated as plain lines (most of Zelda's
@@ -163,7 +166,7 @@ planes is expensive: on the PSP it adds 5-14%, on a 64-bit PC it breaks even.
 
 PPSSPP counts roughly one cycle per instruction and does not model the PSP's cache misses, so real
 hardware will be slower than these figures. Without drawing, the same games run at 150-290 fps
-(Star Fox: 57), so the default automatic frame skip should keep most games at full speed.
+(Star Fox: 90, Yoshi's Island: 110), so the default automatic frame skip should keep most games at full speed.
 Run the benchmark mode on a real PSP to measure it.
 
 ## Cartridge coprocessors
@@ -171,12 +174,19 @@ Run the benchmark mode on a real PSP to measure it.
 | Chip | Tested with | Notes |
 |---|---|---|
 | DSP-1 | Super Mario Kart | Other DSP-1 games are untested |
-| Super FX (GSU-1) | Star Fox | GSU-2 games (Yoshi's Island, Doom) are untested |
+| Super FX (GSU-1, GSU-2) | Star Fox, Yoshi's Island | Other Super FX games (Stunt Race FX, Doom) are untested |
 | SA-1 | Super Mario RPG | Character conversion type 1 is not emulated |
 | S-DD1 | Not yet tested | Star Ocean, Street Fighter Alpha 2 |
 | OBC1 | Not yet tested | Metal Combat: Falcon's Revenge |
 
 The coprocessor implementations are original code written from public hardware documentation.
+
+Super FX games start the GSU and then spin on its status register until it stops. Once the CPU has
+made two identical passes through such a loop, the passes left in the current slice are skipped:
+the GSU is run forward, and the CPU clock moves on by whole passes to the first read that would see
+the GSU stopped. The CPU reads the same values at the same times as without skipping, so the output
+is unchanged; on the PSP this, together with a cheaper instruction fetch and less work per GSU
+instruction, takes Star Fox from 54 to 65 fps.
 
 ## Credits
 
