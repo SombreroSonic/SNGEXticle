@@ -119,6 +119,8 @@ if(PSP)
 	create_pbp_file(
 		TARGET sngexticle_psp
 		TITLE "SNGEXticle"
+		ICON_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/ICON0.PNG
+		BACKGROUND_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/PIC1.PNG
 		BUILD_PRX
 	)
 	return()
