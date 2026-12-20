@@ -28,6 +28,8 @@ extern "C" {
 #include "sndsp1.h"
 #include "sngsu.h"
 #include "snsa1.h"
+#include "snsdd1.h"
+#include "snobc1.h"
 
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
@@ -92,6 +94,12 @@ private:
 	SNGsu		m_Gsu;
 	SNSa1		m_Sa1;
 
+	// cartridge chips without their own clock
+	Bool		m_bSdd1;
+	SNSdd1		m_Sdd1;
+	Bool		m_bObc1;
+	SNObc1		m_Obc1;
+
 	SnesRom		*m_pRom;
 
 	SnesPPURender	m_PPURender;
@@ -111,6 +119,8 @@ private:
 	static Uint8 SNCPU_TRAPFUNC Read4000(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadSRAM(SNCpuT *pCpu, Uint32 uAddr);
+	static Uint8 SNCPU_TRAPFUNC ReadOBC1(SNCpuT *pCpu, Uint32 uAddr);
+	static void SNCPU_TRAPFUNC  WriteOBC1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static void SNCPU_TRAPFUNC  WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 #ifdef SNES_DSP1
 	static Uint8 SNCPU_TRAPFUNC ReadDSP1(SNCpuT *pCpu, Uint32 uAddr);

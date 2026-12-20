@@ -357,6 +357,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
 		// read from DMA controller
 		return pSnes->m_DMAC.Read8((uAddr>>4) & 7, uAddr & 0xF);
 	} else
+	if (pSnes->m_bSdd1 && pSnes->m_Sdd1.IsIO(uAddr))
+	{
+		return pSnes->m_Sdd1.ReadIO(uAddr);
+	} else
 	switch (uAddr)
 	{
     //
@@ -471,6 +475,10 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	{
 		// write to DMA controller
 		pSnes->m_DMAC.Write8((uAddr>>4) & 7, uAddr & 0xF, uData);
+	} else
+	if (pSnes->m_bSdd1 && pSnes->m_Sdd1.IsIO(uAddr))
+	{
+		pSnes->m_Sdd1.WriteIO(uAddr, uData);
 	} else
 	{
 		SnesIO *pIO = &pSnes->m_IO;
@@ -652,6 +660,18 @@ void SNCPU_TRAPFUNC SnesSystem::WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	pSRAM[uAddr & (pSnes->m_uSramSize-1)] = uData;
 }
 
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadOBC1(SNCpuT *pCpu, Uint32 uAddr)
+{
+	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+	return pSnes->m_Obc1.Read(uAddr & 0xFFFF);
+}
+
+void SNCPU_TRAPFUNC SnesSystem::WriteOBC1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
+{
+	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+	pSnes->m_Obc1.Write(uAddr & 0xFFFF, uData);
+}
+
 #ifdef SNES_DSP1
 
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadDSP1(SNCpuT *pCpu, Uint32 uAddr)
@@ -740,6 +760,9 @@ SnesSystem::SnesSystem()
 	// setup dma controller
 	m_DMAC.SetCPU(&m_Cpu);
 	m_DMAC.SetPPU(&m_PPU);
+	m_DMAC.SetSdd1(NULL);
+	m_bSdd1 = FALSE;
+	m_bObc1 = FALSE;
 
 	// setup ppu
 	m_PPURender.SetPPU(&m_PPU);
@@ -786,6 +809,11 @@ void SnesSystem::Reset()
 	}
 	m_iCoprocTime = 0;
 
+	if (m_bSdd1)
+	{
+		m_Sdd1.Reset();
+	}
+
 #if CODE_DEBUG
 	memset(_CPUHackMem, 0, sizeof(_CPUHackMem));
 #endif
@@ -825,6 +853,9 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	m_pDsp = NULL;
 #endif 
 	m_pCoproc = NULL;
+	m_bSdd1 = FALSE;
+	m_bObc1 = FALSE;
+	m_DMAC.SetSdd1(NULL);
 	// set rom
 	m_pRom = pRom;
 

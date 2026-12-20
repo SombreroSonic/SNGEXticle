@@ -38,6 +38,8 @@ enum SNRomMappingE
 #define SNROM_FLAG_GAMEBOY	0x20
 #define SNROM_FLAG_DSP2		0x40
 #define SNROM_FLAG_SA1		0x80
+#define SNROM_FLAG_OBC1		0x100
+#define SNROM_FLAG_SDD1		0x200
 
 struct SNRomInfoT
 {

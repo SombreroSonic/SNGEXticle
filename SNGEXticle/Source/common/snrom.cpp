@@ -354,6 +354,14 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SA1;
 			if (pCartInfo->RomType == 0x35) m_Flags |= SNROM_FLAG_SAVERAM;
 			break;
+		case 0x25:
+			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_OBC1;
+			if (m_uSRAMSize < 0x2000) m_uSRAMSize = 0x2000;	// the chip's 8K sram
+			break;
+		case 0x43: case 0x45:
+			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SDD1;
+			if (pCartInfo->RomType == 0x45) m_Flags |= SNROM_FLAG_SAVERAM;
+			break;
 		case 227:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_RAM | SNROM_FLAG_GAMEBOY;
 			break;

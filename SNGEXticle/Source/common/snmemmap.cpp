@@ -355,6 +355,27 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 				m_pDsp = &m_DSP1;
 			}
 #endif
+			if (uFlags & SNROM_FLAG_OBC1)
+			{
+				// 00-3f/80-bf:6000-7fff go through the OBC1 to its 8K sram
+				m_Obc1.SetSram(m_SRam);
+				for (Uint32 uBank = 0; uBank < 0x100; uBank++)
+				{
+					if ((uBank & 0x7F) < 0x40)
+					{
+						SNCPUSetBank(&m_Cpu, (uBank << 16) | 0x6000, 0x2000, NULL, FALSE);
+						SNCPUSetTrap(&m_Cpu, (uBank << 16) | 0x6000, 0x2000, ReadOBC1, WriteOBC1);
+					}
+				}
+				m_bObc1 = TRUE;
+			}
+			if (uFlags & SNROM_FLAG_SDD1)
+			{
+				// banks c0-ff are four switchable 1MB windows of the rom
+				m_Sdd1.SetMemory(m_pRom->GetData(), m_pRom->GetBytes(), &m_Cpu);
+				m_DMAC.SetSdd1(&m_Sdd1);
+				m_bSdd1 = TRUE;
+			}
 			break;
 
 		// mode 21h

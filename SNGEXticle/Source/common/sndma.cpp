@@ -11,6 +11,7 @@ extern "C" {
 };
 #include "sndma.h"
 #include "snppu.h"
+#include "snsdd1.h"
 
 #define SNESDMA_DEBUG 0
 
@@ -461,6 +462,21 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
         if (nBytes > nMaxBytes)
             nBytes = nMaxBytes;
 
+        if (nBytes > 0 && m_pSdd1 && m_pSdd1->IsDecompressing(uChan))
+        {
+            // S-DD1: the channel transfers data decompressed from its source address
+            if (!(m_uSdd1Active & (1 << uChan)))
+            {
+                m_pSdd1->Begin(pChan->a1tx | (pChan->a1bx << 16));
+                m_uSdd1Active = (Uint8)(1 << uChan);
+            }
+            m_pSdd1->Decompress(DmaBuffer, nBytes);
+            pChan->a1tx += nBytes;
+
+            TransferData(pChan, DmaBuffer, nBytes);
+            pChan->dasx -= nBytes;
+        }
+        else
         // any bytes to transfer?
         if (nBytes > 0)
         {
@@ -513,6 +529,12 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
     // are we done?
     if (pChan->dasx == 0)
     {
+        if (m_uSdd1Active & (1 << uChan))
+        {
+            m_pSdd1->End(uChan);
+            m_uSdd1Active = 0;
+        }
+
         // clear channel enable bit
         m_MDMAEnable &= ~(1 << uChan);
     }
@@ -752,6 +774,7 @@ void SnesDMAC::Reset()
 	memset(m_Channels, 0xFF, sizeof(m_Channels));
 	m_MDMAEnable = 0;
 	m_HDMAEnable = 0;
+	m_uSdd1Active = 0;
 }
 
 
