@@ -42,6 +42,22 @@ void SNGsu::SetMemory(const Uint8 *pRom, Uint32 uRomBytes, Uint8 *pRam, Uint32 u
 	m_uRamMask = uSize - 1;
 }
 
+// save states: the members from m_R to m_nCycles (plain values, declared together)
+Uint32 SNGsu::GetStateSize()
+{
+	return (Uint32)((const Uint8 *)(&m_nCycles + 1) - (const Uint8 *)m_R);
+}
+
+void SNGsu::SaveState(Uint8 *pState)
+{
+	memcpy(pState, m_R, GetStateSize());
+}
+
+void SNGsu::RestoreState(const Uint8 *pState)
+{
+	memcpy(m_R, pState, GetStateSize());
+}
+
 void SNGsu::Reset()
 {
 	memset(m_R, 0, sizeof(m_R));

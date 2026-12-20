@@ -955,13 +955,21 @@ void CSnesWin::SaveState()
 
 	if (m_Rom.IsLoaded())
 	{
+		// the whole state, with the cartridge chips' state
+		Int32 nBytes = m_Snes.GetStateSize();
+		Uint8 *pState = (Uint8 *)malloc(nBytes);
+
 		PathResolve(Path, m_Name, m_DirState, ".sns");
 
-		m_Snes.SaveState(&m_State);
-
-		if (FileWriteMem(Path, &m_State, sizeof(m_State)))
+		if (pState)
 		{
-			ConPrint("State saved to %s\n", Path);
+			m_Snes.SaveState(pState, nBytes);
+
+			if (FileWriteMem(Path, pState, nBytes))
+			{
+				ConPrint("State saved to %s\n", Path);
+			}
+			free(pState);
 		}
 	}
 }
@@ -972,13 +980,26 @@ void CSnesWin::RestoreState()
 
 	if (m_Rom.IsLoaded())
 	{
+		// the whole state, or a state saved before the chips' state was added
+		Int32 nBytes = m_Snes.GetStateSize();
+		Uint8 *pState = (Uint8 *)malloc(nBytes);
+
 		PathResolve(Path, m_Name, m_DirState, ".sns");
 
-		if (FileReadMem(Path, &m_State, sizeof(m_State)))
+		if (pState)
 		{
-			m_Snes.RestoreState(&m_State);
+			if (!FileReadMem(Path, pState, nBytes))
+			{
+				nBytes = sizeof(SnesStateT);
+				if (!FileReadMem(Path, pState, nBytes)) nBytes = 0;
+			}
+			if (nBytes > 0)
+			{
+				m_Snes.RestoreState(pState, nBytes);
 
-			ConPrint("State loaded from %s\n", Path);
+				ConPrint("State loaded from %s\n", Path);
+			}
+			free(pState);
 		}
 	}
 }

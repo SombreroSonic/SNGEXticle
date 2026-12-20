@@ -6,25 +6,85 @@
 #include "snes.h"
 #include "snstate.h"
 
+//
+// A save state is a SnesStateT followed by the state of the cartridge's chips that keep state of
+// their own (DSP-1, Super FX, SA-1, S-DD1), in that order, for the cartridges that have them.
+// States saved before the chips' state was added are only a SnesStateT; they still load, and the
+// chips keep their current state, as they did then.
+//
+
+Int32 SnesSystem::GetChipStateSize()
+{
+	Int32 nBytes = 0;
+#if SNES_DSP1
+	if (m_pDsp) nBytes += m_pDsp->GetStateSize();
+#endif
+	if (m_pCoproc) nBytes += m_pCoproc->GetStateSize();
+	if (m_bSdd1) nBytes += m_Sdd1.GetStateSize();
+	return nBytes;
+}
+
 void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
 {
-    if (nStateBytes == sizeof(SnesStateT))
-    {
-        SaveState((SnesStateT *)pState);
-    }
+	if (nStateBytes == GetStateSize())
+	{
+		Uint8 *pChip = (Uint8 *)pState + sizeof(SnesStateT);
+
+		SaveState((SnesStateT *)pState);
+#if SNES_DSP1
+		if (m_pDsp)
+		{
+			m_pDsp->SaveState(pChip);
+			pChip += m_pDsp->GetStateSize();
+		}
+#endif
+		if (m_pCoproc)
+		{
+			m_pCoproc->SaveState(pChip);
+			pChip += m_pCoproc->GetStateSize();
+		}
+		if (m_bSdd1)
+		{
+			m_Sdd1.SaveState(pChip);
+			pChip += m_Sdd1.GetStateSize();
+		}
+	}
 }
 
 void SnesSystem::RestoreState(void *pState, Int32 nStateBytes)
 {
-    if (nStateBytes == sizeof(SnesStateT))
-    {
-        RestoreState((SnesStateT *)pState);
-    }
+	if (IsStateSizeValid(nStateBytes) && RestoreState((SnesStateT *)pState) && nStateBytes == GetStateSize())
+	{
+		const Uint8 *pChip = (const Uint8 *)pState + sizeof(SnesStateT);
+#if SNES_DSP1
+		if (m_pDsp)
+		{
+			m_pDsp->RestoreState(pChip);
+			pChip += m_pDsp->GetStateSize();
+		}
+#endif
+		if (m_pCoproc)
+		{
+			m_pCoproc->RestoreState(pChip);
+			pChip += m_pCoproc->GetStateSize();
+			UpdateIRQ();
+		}
+		if (m_bSdd1)
+		{
+			m_Sdd1.RestoreState(pChip);
+			pChip += m_Sdd1.GetStateSize();
+		}
+	}
 }
 
 Int32 SnesSystem::GetStateSize()
 {
-    return sizeof(SnesStateT);
+	return sizeof(SnesStateT) + GetChipStateSize();
+}
+
+Bool SnesSystem::IsStateSizeValid(Int32 nStateBytes)
+{
+	return nStateBytes == GetStateSize() || nStateBytes == (Int32)sizeof(SnesStateT);
 }
 
 
@@ -64,7 +124,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 	// save memory state
 	memcpy(pState->Ram, m_Ram, sizeof(pState->Ram));
-	memcpy(pState->SRam, m_SRam, sizeof(pState->Ram));
+	memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
 
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;

@@ -49,6 +49,49 @@ SNSa1::SNSa1()
 	Reset();
 }
 
+// save states: the SA-1 cpu, then the members from m_IRam to m_uVDP (plain values, declared
+// together); the memory maps are rebuilt from the restored registers
+struct Sa1CpuStateT
+{
+	SNCpuRegsT	Regs;
+	Int32		Cycles;
+	Int32		Counter[SNCPU_COUNTER_NUM];
+	Uint8		uSignal;
+};
+
+#define SA1_STATE_BYTES	((Uint32)((const Uint8 *)(&m_uVDP + 1) - (const Uint8 *)m_IRam))
+
+Uint32 SNSa1::GetStateSize()
+{
+	return sizeof(Sa1CpuStateT) + SA1_STATE_BYTES;
+}
+
+void SNSa1::SaveState(Uint8 *pState)
+{
+	Sa1CpuStateT Cpu;
+	memset(&Cpu, 0, sizeof(Cpu));
+	Cpu.Regs = m_Cpu.Regs;
+	Cpu.Cycles = m_Cpu.Cycles;
+	memcpy(Cpu.Counter, m_Cpu.Counter, sizeof(Cpu.Counter));
+	Cpu.uSignal = m_Cpu.uSignal;
+	memcpy(pState, &Cpu, sizeof(Cpu));
+	memcpy(pState + sizeof(Cpu), m_IRam, SA1_STATE_BYTES);
+}
+
+void SNSa1::RestoreState(const Uint8 *pState)
+{
+	Sa1CpuStateT Cpu;
+	memcpy(&Cpu, pState, sizeof(Cpu));
+	m_Cpu.Regs = Cpu.Regs;
+	m_Cpu.Cycles = Cpu.Cycles;
+	memcpy(m_Cpu.Counter, Cpu.Counter, sizeof(Cpu.Counter));
+	m_Cpu.uSignal = Cpu.uSignal;
+	m_Cpu.nAbortCycles = 0;
+	memcpy(m_IRam, pState + sizeof(Cpu), SA1_STATE_BYTES);
+	MapSnes();
+	MapSa1();
+}
+
 void SNSa1::SetMemory(const Uint8 *pRom, Uint32 uRomBytes, Uint8 *pBwRam, Uint32 uBwRamBytes, SNCpuT *pSnesCpu)
 {
 	Uint32 uSize = 0x2000;

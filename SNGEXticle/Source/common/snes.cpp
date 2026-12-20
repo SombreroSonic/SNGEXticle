@@ -784,7 +784,24 @@ SnesSystem::~SnesSystem()
 #endif 
 }
 
+// power on: every chip is reset and the memory is cleared
 void SnesSystem::Reset()
+{
+	memset(m_Ram, 0, sizeof(m_Ram));
+	memset(m_SRam, 0, sizeof(m_SRam));
+	ResetChips();
+}
+
+// The console's reset button. It resets the chips (the sound CPU starts its boot ROM again and the
+// game uploads its sound driver again) but not the work RAM or the battery RAM. Resetting only the
+// two CPUs, as before, left the sound CPU running the game's driver instead of its boot ROM, and
+// most games then waited for it forever.
+void SnesSystem::SoftReset()
+{
+	ResetChips();
+}
+
+void SnesSystem::ResetChips()
 {
 	SetSlowRom();
 
@@ -818,22 +835,12 @@ void SnesSystem::Reset()
 	memset(_CPUHackMem, 0, sizeof(_CPUHackMem));
 #endif
 
-	memset(m_Ram, 0, sizeof(m_Ram));
-	memset(m_SRam, 0, sizeof(m_SRam));
-
 	// reset cpu
 	SNCPUReset(&m_Cpu, true);
 	SNSPCReset(&m_Spc, true);
 
 	m_uFrame=0;
 	m_uLine =0;
-}
-
-void SnesSystem::SoftReset()
-{
-	// reset cpu
-	SNCPUReset(&m_Cpu, false);
-	SNSPCReset(&m_Spc, false);
 }
 
 

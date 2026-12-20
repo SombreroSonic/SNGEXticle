@@ -25,6 +25,12 @@ public:
 
 	// state of the coprocessor's IRQ line to the SNES CPU
 	virtual Bool	GetIRQ() = 0;
+
+	// save states: the coprocessor's registers and internal memory (the cartridge RAM it shares
+	// with the SNES is saved with the system's battery RAM)
+	virtual Uint32	GetStateSize() = 0;
+	virtual void	SaveState(Uint8 *pState) = 0;
+	virtual void	RestoreState(const Uint8 *pState) = 0;
 };
 
 #endif

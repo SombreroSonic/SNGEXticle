@@ -58,6 +58,23 @@ void SNSdd1::SetMemory(const Uint8 *pRom, Uint32 uRomBytes, SNCpuT *pCpu)
 	Reset();
 }
 
+// the members from m_uEnable to m_uRaw (plain values, declared together)
+Uint32 SNSdd1::GetStateSize()
+{
+	return (Uint32)((const Uint8 *)(&m_uRaw + 1) - (const Uint8 *)m_uEnable);
+}
+
+void SNSdd1::SaveState(Uint8 *pState)
+{
+	memcpy(pState, m_uEnable, GetStateSize());
+}
+
+void SNSdd1::RestoreState(const Uint8 *pState)
+{
+	memcpy(m_uEnable, pState, GetStateSize());
+	MapBanks();
+}
+
 void SNSdd1::Reset()
 {
 	m_uEnable[0] = m_uEnable[1] = 0;

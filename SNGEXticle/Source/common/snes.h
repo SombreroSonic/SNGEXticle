@@ -58,9 +58,13 @@ public:
     void	SaveState(struct SnesStateT *pState);
     Bool	RestoreState(struct SnesStateT *pState);
 
+    // a whole save state, with the cartridge chips' state (see snstate.cpp)
     void    SaveState(void *pState, Int32 nStateBytes);
     void    RestoreState(void *pState, Int32 nStateBytes);
     Int32   GetStateSize();
+    // true if a state of this size can be restored (the current size, or an older state without
+    // the chips' state)
+    Bool    IsStateSizeValid(Int32 nStateBytes);
 
     Int32   GetSRAMBytes();
     Uint8   *GetSRAMData();
@@ -112,6 +116,9 @@ private:
 
 
 private:
+	void	ResetChips();
+	Int32	GetChipStateSize();
+
 	static Uint8 SNCPU_TRAPFUNC ReadMem(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC Read2000(SNCpuT *pCpu, Uint32 uAddr);

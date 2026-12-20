@@ -349,7 +349,7 @@ int main(int argc, char **argv)
 					{
 						Uint32 nBytes = 0;
 						Uint8 *pState = _LoadFile(StateFile.c_str(), &nBytes);
-						if (pState && nBytes == (Uint32)Snes.GetStateSize())
+						if (pState && Snes.IsStateSizeValid((Int32)nBytes))
 						{
 							Snes.RestoreState(pState, (Int32)nBytes);
 							printf("state loaded\n");

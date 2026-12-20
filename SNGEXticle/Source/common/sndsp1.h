@@ -36,6 +36,10 @@ public:
 	Uint8	ReadData(Uint32 uAddr);
 	Uint8	ReadStatus(Uint32 uAddr);
 
+	Uint32	GetStateSize();
+	void	SaveState(Uint8 *pState);
+	void	RestoreState(const Uint8 *pState);
+
 private:
 	void	Execute();
 	void	StartCommand(Uint8 uData);

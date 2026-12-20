@@ -30,6 +30,10 @@ public:
 	virtual void	Run(Int32 nCycles);
 	virtual Bool	GetIRQ();
 
+	virtual Uint32	GetStateSize();
+	virtual void	SaveState(Uint8 *pState);
+	virtual void	RestoreState(const Uint8 *pState);
+
 	SNCpuT	*GetCpu() {return &m_Cpu;}
 
 private:

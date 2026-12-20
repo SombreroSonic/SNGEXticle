@@ -23,6 +23,11 @@ public:
 	void	SetMemory(const Uint8 *pRom, Uint32 uRomBytes, SNCpuT *pCpu);
 	void	Reset();
 
+	// save states: the registers and the decompressor
+	Uint32	GetStateSize();
+	void	SaveState(Uint8 *pState);
+	void	RestoreState(const Uint8 *pState);
+
 	// I/O ports 4800-4807
 	Bool	IsIO(Uint32 uAddr) const	{return (uAddr & 0xFFF8) == 0x4800;}
 	Uint8	ReadIO(Uint32 uAddr);

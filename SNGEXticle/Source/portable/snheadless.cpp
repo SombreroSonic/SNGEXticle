@@ -15,6 +15,10 @@
 //     --input A-B:BUTTONS    hold buttons on pad 1 from frame A to frame B
 //                            buttons: B Y s(elect) S(tart) U D L R A X l r
 //     --nodraw               do not render video (fastest; for CPU benchmarks)
+//     --softreset N          press the console's reset button before frame N
+//     --savestate N          save a state (in memory) before frame N
+//     --loadstate N          load the saved state before frame N (frames from N on then repeat
+//                            the frames from the save on, if the input is the same)
 //
 
 #include <stdio.h>
@@ -175,13 +179,15 @@ int main(int argc, char **argv)
 	int nFrames = 600;
 	Bool bHash = FALSE, bWav = FALSE, bDraw = TRUE;
 	Emu::System::ModeE eMode = Emu::System::MODE_ACCURATENONDETERMINISTIC;
-	std::vector<int> Shots;
+	std::vector<int> Shots, SoftResets;
+	int iSaveFrame = -1, iLoadFrame = -1;
+	std::vector<Uint8> State;
 	std::vector<InputEventT> Inputs;
 	int i, iArg = 2;
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
@@ -198,6 +204,9 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--nodraw")) bDraw = FALSE;
 		else if (!strcmp(argv[i], "--detmode")) eMode = Emu::System::MODE_ACCURATEDETERMINISTIC;
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
+		else if (!strcmp(argv[i], "--softreset") && i + 1 < argc) SoftResets.push_back(atoi(argv[++i]));
+		else if (!strcmp(argv[i], "--savestate") && i + 1 < argc) iSaveFrame = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--loadstate") && i + 1 < argc) iLoadFrame = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--shot") && i + 1 < argc)
 		{
 			const char *p = argv[++i];
@@ -288,6 +297,13 @@ int main(int argc, char **argv)
 		MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
 		uSampleFrac %= uFrameRate;
 
+		for (e = 0; e < SoftResets.size(); e++) if (SoftResets[e] == iFrame) Snes.SoftReset();
+		if (iFrame == iSaveFrame)
+		{
+			State.assign(Snes.GetStateSize(), 0);
+			Snes.SaveState(&State[0], (Int32)State.size());
+		}
+		if (iFrame == iLoadFrame && !State.empty()) Snes.RestoreState(&State[0], (Int32)State.size());
 		Snes.ExecuteFrame(&Input, bDraw ? &Surface : NULL, &MixBuffer, eMode);
 
 		for (e = 0; e < Shots.size(); e++) if (Shots[e] == iFrame) bShot = TRUE;

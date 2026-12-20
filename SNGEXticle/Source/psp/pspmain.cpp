@@ -425,7 +425,7 @@ static Bool _LoadState(int iSlot)
 	Uint32 nBytes = 0;
 	Uint8 *pState = _LoadFile(_StatePath(iSlot).c_str(), &nBytes);
 	Bool bOk = FALSE;
-	if (pState && nBytes == (Uint32)_Snes.GetStateSize())
+	if (pState && _Snes.IsStateSizeValid((Int32)nBytes))
 	{
 		_Snes.RestoreState(pState, (Int32)nBytes);
 		PspMeAudioRestore((SnesStateT *)pState);
@@ -753,7 +753,9 @@ static Bool _RunMenu()
 			case MENU_RESET:
 				if (iDelta == 2)
 				{
+					// the sound chip is reset too: the mixer starts again with it
 					_Snes.SoftReset();
+					PspMeAudioReset();
 					goto done;
 				}
 				break;

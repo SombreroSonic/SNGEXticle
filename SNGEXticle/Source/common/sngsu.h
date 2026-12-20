@@ -26,6 +26,10 @@ public:
 	virtual void	Run(Int32 nCycles);
 	virtual Bool	GetIRQ() {return m_bIRQ && !(m_uCFGR & 0x80);}
 
+	virtual Uint32	GetStateSize();
+	virtual void	SaveState(Uint8 *pState);
+	virtual void	RestoreState(const Uint8 *pState);
+
 	Bool	IsRunning() const {return m_bGo;}
 
 private:

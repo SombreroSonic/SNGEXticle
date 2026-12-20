@@ -96,6 +96,22 @@ SNDSP1::SNDSP1()
 	Reset();
 }
 
+// save states: the members from m_eState to m_iVva (plain values, declared together)
+Uint32 SNDSP1::GetStateSize()
+{
+	return (Uint32)((const Uint8 *)(&m_iVva + 1) - (const Uint8 *)&m_eState);
+}
+
+void SNDSP1::SaveState(Uint8 *pState)
+{
+	memcpy(pState, &m_eState, GetStateSize());
+}
+
+void SNDSP1::RestoreState(const Uint8 *pState)
+{
+	memcpy(&m_eState, pState, GetStateSize());
+}
+
 void SNDSP1::Reset()
 {
 	m_eState   = STATE_COMMAND;
