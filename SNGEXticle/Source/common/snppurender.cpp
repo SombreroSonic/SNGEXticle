@@ -58,6 +58,7 @@ Uint8 _tm = 0x3F;
 Uint8 _tmw = 0x3F;
 Uint8 _ts = 0x3F;
 Uint8 _tsw = 0x3F;
+Bool _SnesPPU_bFastRender = FALSE;
 
 
 #if CODE_PLATFORM == CODE_PS2

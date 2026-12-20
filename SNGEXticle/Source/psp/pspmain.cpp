@@ -16,7 +16,7 @@
 // printed and written to BENCH_RESULT.TXT. --hash prints a hash of every frame
 // in the same form as the desktop snheadless runner, so the two can be compared.
 // --cpumix, --cpupalette and --cpumath do that work on the main CPU instead of
-// the Media Engine or the GPU.
+// the Media Engine or the GPU; --fastrender turns fast rendering on for that line.
 //
 
 #include <stdio.h>
@@ -95,11 +95,12 @@ struct SettingsT
 	char	LastDir[256];
 	int		bMeAudio;		// sound mixing and colour math on the Media Engine
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
+	int		bFastRender;	// fast rendering: no transparency (see _SnesPPU_bFastRender)
 };
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1, 0
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
@@ -194,6 +195,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "slot"))      _Settings.iSlot = atoi(pValue);
 		else if (!strcmp(Line, "meaudio"))   _Settings.bMeAudio = atoi(pValue);
 		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
+		else if (!strcmp(Line, "fastrender")) _Settings.bFastRender = atoi(pValue);
 		else if (!strcmp(Line, "lastdir"))
 		{
 			strncpy(_Settings.LastDir, pValue, sizeof(_Settings.LastDir) - 1);
@@ -211,9 +213,10 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\nlastdir=%s\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\nfastrender=%d\nlastdir=%s\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.bGpuPalette, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.bGpuPalette,
+		_Settings.bFastRender, _Settings.LastDir);
 	fclose(pFile);
 }
 
@@ -652,6 +655,7 @@ enum MenuItemE
 	MENU_ANALOG,
 	MENU_MEAUDIO,
 	MENU_GPUPALETTE,
+	MENU_FASTRENDER,
 	MENU_RESET,
 	MENU_LOADROM,
 	MENU_EXIT,
@@ -755,6 +759,10 @@ static Bool _RunMenu()
 				_Settings.bGpuPalette = !_Settings.bGpuPalette;
 				PspVideoSetGpuPalette(_Settings.bGpuPalette);
 				break;
+			case MENU_FASTRENDER:
+				_Settings.bFastRender = !_Settings.bFastRender;
+				_Snes.SetFastRender(_Settings.bFastRender);
+				break;
 			case MENU_RESET:
 				if (iDelta == 2)
 				{
@@ -831,6 +839,7 @@ static Bool _RunMenu()
 					(_Settings.bMeAudio ? "off (unavailable)" : "off"));
 				break;
 			case MENU_GPUPALETTE: snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU"); break;
+			case MENU_FASTRENDER: snprintf(Line, sizeof(Line), "Rendering         %s", _Settings.bFastRender ? "Fast (no transparency)" : "Accurate"); break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
 			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
 			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PSP menu"); break;
@@ -1068,7 +1077,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bFast = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1090,6 +1099,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--cpumix") bCpuMix = TRUE;
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
+			else if (Args[i] == "--fastrender") bFast = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1122,6 +1132,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		Bool bOnMe = PspMeAudioSetUseMe(_Settings.bMeAudio && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
 		PspMeBlendSetEnabled(!bCpuMath);
+		_Snes.SetFastRender(bFast);
 		snprintf(Text, sizeof(Text), "mixer: %s, palette: %s, color math: %s\n", bOnMe ? "media engine" : "main cpu",
 			PspVideoGetGpuPalette() ? "gpu" : "cpu", PspMeBlendUsingMe() ? "media engine" : "main cpu");
 		_BenchOut(pOut, Text);
@@ -1239,6 +1250,7 @@ int main(int argc, char **argv)
 	_InitCore();
 	PspMeAudioInit(&_Snes, _Settings.bMeAudio);
 	PspVideoSetGpuPalette(_Settings.bGpuPalette);
+	_Snes.SetFastRender(_Settings.bFastRender);
 
 	if (_FileExists(_AppDir + "BENCH.TXT"))
 	{

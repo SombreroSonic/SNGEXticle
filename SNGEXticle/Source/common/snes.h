@@ -44,6 +44,10 @@ public:
     SNSpcT *GetSpc() {return &m_Spc;}
     SNSpcDsp *GetSpcDsp() {return &m_SpcDsp;}
     SNSpcDspMixFull *GetSpcDspMixer() {return &m_SpcDspMixer;}
+
+    // fast rendering (see _SnesPPU_bFastRender in snppurender.h); it applies to every SnesSystem
+    void    SetFastRender(Bool bFast) {_SnesPPU_bFastRender = bFast;}
+    Bool    GetFastRender() const {return _SnesPPU_bFastRender;}
     SnesPPU *GetPPU() {return &m_PPU;}
 
     Uint32	GetFrame() {return m_uFrame;}
