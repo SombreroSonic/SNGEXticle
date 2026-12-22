@@ -46,6 +46,10 @@ public:
     SNSpcDspMixFull *GetSpcDspMixer() {return &m_SpcDspMixer;}
     SnesPPU *GetPPU() {return &m_PPU;}
 
+    // replaces the renderer (NULL: the system's own); not during ExecuteFrame, unless the new one
+    // can do without BeginRender
+    void SetPPURender(ISnesPPURender *pRender);
+
     Uint32	GetFrame() {return m_uFrame;}
     Uint8	*GetSRAM() {return m_SRam;}
 
@@ -112,6 +116,7 @@ private:
 	SnesRom		*m_pRom;
 
 	SnesPPURender	m_PPURender;
+	ISnesPPURender	*m_pPPURender;		// the renderer in use
 	SNSpcDspMixFull		m_SpcDspMixer;		    // non-deterministic mixer
 	SNSpcDspMixSilent	m_SpcDspSilentMixer;    // deterministic mixer
 

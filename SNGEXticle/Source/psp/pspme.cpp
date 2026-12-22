@@ -17,6 +17,9 @@
 //
 
 #include <string.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include <new>
 #include <pspkernel.h>
 #include "types.h"
 #include "mixbuffer.h"
@@ -24,6 +27,7 @@
 #include "snstate.h"
 #include "snppublend_c.h"
 #include "snppucolor.h"
+#include "rendersurface.h"
 #include "pspme.h"
 
 #if PSP_HAVE_MECORE
@@ -38,6 +42,7 @@
 #define ME_RESET_BITS		0x14		// the Media Engine's bits in HW_SYS_RESET_ENABLE (libmecore's SC_HW_RESET)
 #define ME_MAXBLEND			256			// color math lines handed over and not yet done (a power of 2)
 #define ME_MAXBLENDPAL		32			// palettes the color math lines of one frame use
+#define ME_PPURING			0x40000		// bytes of PPU commands not yet done (a power of 2, and more than two of the largest)
 
 enum
 {
@@ -142,9 +147,65 @@ static Int32			_nBlendPalettes;		// palettes copied this frame
 static Uint32			_uBlendSerial;			// the palette serial of the last copy
 static Bool				_bBlendEnabled = TRUE;
 
+//
+// the PPU on the Media Engine
+//
+
+enum
+{
+	MEPPU_BEGIN,			// start of a frame
+	MEPPU_LINE,				// render a line
+	MEPPU_END,				// end of the frame: everything to memory
+	MEPPU_SKIP,				// the rest of the ring is unused
+};
+
+// A command in the ring (written by the main CPU). After it, for MEPPU_LINE: the OAM if bOAM (in
+// whole cache lines), nColors words (color << 16 | address), and nTiles 16-byte pieces of VRAM:
+// first their numbers (16 bits each, padded to whole words), then the data.
+struct MePpuCmdT
+{
+	Uint32			nBytes;				// with what follows, a multiple of 64
+	Uint32			uCmd;
+	Int32			iLine;
+	Uint32			uUpdateFlags;		// for the renderer
+	Uint32			bOAM;
+	Uint32			nColors;
+	Uint32			nTiles;
+	SnesPPURegsT	Regs;
+} ME_ALIGN;
+
+#define MEPPU_OAMBYTES	((sizeof(SnesOAMT) + 63) & ~63)
+#define MEPPU_TILES		(SNESPPU_VRAM_NUMWORDS / 8)
+
+// the Media Engine's own PPU, surface and renderer
+struct MePpuT
+{
+	SnesPPU			Ppu;
+	SnesPPURender	Render;
+	CRenderSurface	Surface;
+} ME_ALIGN;
+
+// Stands in for the main CPU's renderer: hands the lines over
+class CMePpuSender : public ISnesPPURender
+{
+	Bool		m_bFrame;				// between BeginRender and EndRender, with a target
+	Uint32		m_ColorDirty[8];		// palette entries written since the last line (a bit each)
+
+public:
+	void Resync();						// the Media Engine's copy is worthless: send everything
+	virtual void BeginRender(CRenderSurface *pTarget);
+	virtual void EndRender();
+	virtual void RenderLine(Int32 iLine);
+	virtual void UpdateCGRAM(Uint32 uAddr, Uint16 uData) {m_ColorDirty[(uAddr >> 5) & 7] |= 1u << (uAddr & 31);}
+};
+
+static Uint8		_PpuRing[ME_PPURING] ME_ALIGN;
+static MePpuT		*_pMePpu;			// allocated on first use
+static CMePpuSender	_PpuSender;
+
 // handshake: [0] jobs submitted, [1] jobs done, [2] ME_ALIVE once the Media Engine runs,
 // [3] set when the PSP resumes from sleep (by the system event handler), [4] color math lines
-// submitted, [5] color math lines done
+// submitted, [5] color math lines done, [6] bytes of PPU commands submitted, [7] bytes done
 #if PSP_HAVE_MECORE
 meLibSetSharedUncached32(16);
 #else
@@ -156,14 +217,18 @@ static volatile Uint32 meLibSharedMemory[16];
 #define _uWoke		(meLibSharedMemory[3])
 #define _uBlendSubmitted	(meLibSharedMemory[4])
 #define _uBlendDone			(meLibSharedMemory[5])
+#define _uPpuSubmitted		(meLibSharedMemory[6])
+#define _uPpuDone			(meLibSharedMemory[7])
 
 static SnesSystem	*_pSnes;
 static Int32		_iLog;				// log the main DSP is writing into
 static Uint32		_uPendingCmd;		// commands for the next job
 static Bool			_bMeStarted;		// the Media Engine runs our loop
 static Bool			_bUseMe;			// jobs go to the Media Engine
+static Bool			_bPpuOnMe;			// the PPU is on the Media Engine
 static Bool			_bPending;			// a job is on the Media Engine
 static Bool			_bPrxLoaded;
+static Uint32		_uWaitUs;			// time spent waiting for the Media Engine
 
 //
 // runs one job (on the Media Engine, or on the main CPU)
@@ -241,6 +306,58 @@ static void _RunBlendJob(const MeBlendJobT *pJob)
 
 #if PSP_HAVE_MECORE
 
+// runs one PPU command (on the Media Engine)
+static void _RunPpuCmd(const MePpuCmdT *pCmd)
+{
+	MePpuT *pMe = _pMePpu;
+
+	if (pCmd->uCmd == MEPPU_LINE)
+	{
+		SnesPPU *pPpu = &pMe->Ppu;
+		const Uint8 *pData = (const Uint8 *)(pCmd + 1);
+		Uint32 i;
+
+		*(SnesPPURegsT *)pPpu->GetRegs() = pCmd->Regs;
+		if (pCmd->bOAM)
+		{
+			memcpy(pPpu->GetOAM(), pData, sizeof(SnesOAMT));
+			pData += MEPPU_OAMBYTES;
+		}
+		for (i = 0; i < pCmd->nColors; i++, pData += 4)
+		{
+			Uint32 uColor = *(const Uint32 *)pData;
+			pPpu->GetCGData()[uColor & 0xFF] = (SnesColor16T)(uColor >> 16);
+			// (UPDATE_PAL: the renderer takes the whole palette)
+			if (!(pCmd->uUpdateFlags & SNESPPURENDER_UPDATE_PAL)) pMe->Render.UpdateCGRAM(uColor & 0xFF, (Uint16)(uColor >> 16));
+		}
+		if (pCmd->nTiles > 0)
+		{
+			const Uint16 *pTile = (const Uint16 *)pData;
+			const Uint32 *pSrc  = (const Uint32 *)(pData + ((pCmd->nTiles * 2 + 3) & ~3));
+			for (i = 0; i < pCmd->nTiles; i++, pSrc += 4)
+			{
+				Uint32 uAddr = pTile[i] * 8;
+				Uint32 *pDest = (Uint32 *)pPpu->GetVramPtr(uAddr);
+				pDest[0] = pSrc[0];
+				pDest[1] = pSrc[1];
+				pDest[2] = pSrc[2];
+				pDest[3] = pSrc[3];
+				pPpu->StaleTiles(uAddr);
+			}
+		}
+		pMe->Render.SetUpdateFlags(pCmd->uUpdateFlags);
+		pMe->Render.RenderLine(pCmd->iLine);
+	} else
+	if (pCmd->uCmd == MEPPU_BEGIN)
+	{
+		pMe->Render.BeginRender(&pMe->Surface);
+	} else
+	if (pCmd->uCmd == MEPPU_END)
+	{
+		pMe->Render.EndRender();
+	}
+}
+
 //
 // Media Engine side: no system calls and no C library state from here
 //
@@ -249,12 +366,32 @@ static __attribute__((noinline)) void _MeLoop()
 {
 	Uint32 uLast = _uSubmitted;
 	Uint32 uBlendDone = _uBlendDone;
+	Uint32 uPpuDone = _uPpuDone;
 
 	meLibDcacheWritebackInvalidateAll();
 	_uAlive = ME_ALIVE;
 	while (1)
 	{
-		// color math lines first: the main CPU waits for them before it shows the frame
+		// PPU lines first
+		if (_uPpuSubmitted != uPpuDone)
+		{
+			MePpuCmdT *pCmd = (MePpuCmdT *)&_PpuRing[uPpuDone & (ME_PPURING - 1)];
+
+			meLibDcacheInvalidateRange((u32)pCmd, sizeof(*pCmd));
+			if (pCmd->nBytes > sizeof(*pCmd) && pCmd->uCmd == MEPPU_LINE)
+			{
+				meLibDcacheInvalidateRange((u32)(pCmd + 1), pCmd->nBytes - sizeof(*pCmd));
+			}
+			_RunPpuCmd(pCmd);
+			uPpuDone += pCmd->nBytes;
+			// the picture, and what PspVideo keeps about it, are only read when the frame is done
+			if (pCmd->uCmd == MEPPU_END) meLibDcacheWritebackInvalidateAll();
+			meLibSync();
+			_uPpuDone = uPpuDone;
+			continue;
+		}
+
+		// then color math lines: the main CPU waits for them before it shows the frame
 		if (_uBlendSubmitted != uBlendDone)
 		{
 			MeBlendJobT *pJob = &_BlendJobs[uBlendDone & (ME_MAXBLEND - 1)];
@@ -368,6 +505,7 @@ static Bool _MeBoot()
 	_uAlive = 0;
 	_uDone = _uSubmitted;
 	_uBlendDone = _uBlendSubmitted;
+	_uPpuDone = _uPpuSubmitted;
 	sceKernelDcacheWritebackInvalidateAll();
 	if (kcall(_MeResetKernel, 0) < 0) return FALSE;
 
@@ -430,27 +568,46 @@ static void _ResyncSilent()
 	_Result.nSamples = 0;
 }
 
-// After sleep the Media Engine has lost its code (it is held in reset). If it was mixing, it is
-// started again and the job it was running is lost; if the main CPU mixes, nothing was lost.
+// the PPU goes back to the main CPU's own renderer, which has not seen the writes to VRAM
+static void _TakeBackPpu()
+{
+	if (!_bPpuOnMe) return;
+	_bPpuOnMe = FALSE;
+	_uPpuDone = _uPpuSubmitted;
+	_pSnes->SetPPURender(NULL);
+	_pSnes->GetPPU()->StaleAllTiles();
+}
+
+// After sleep the Media Engine has lost its code (it is held in reset). If it was in use, it is
+// started again and the job it was running, and what is left of the frame, are lost; if the main CPU
+// does everything, nothing was lost.
 static void _RestartAfterWake()
 {
+	Bool bMixing = _bUseMe;
+
 	_uWoke = 0;
 	_bMeStarted = FALSE;
 	_FinishBlendOnCpu();
-	if (!_bUseMe) return;
+	if (!_bUseMe && !_bPpuOnMe) return;
 
 	_bPending = FALSE;
-	_TakeBackFromMe();
+	if (bMixing) _TakeBackFromMe();
 	_bMeStarted = _MeBoot();
-	_bUseMe = _bMeStarted;
-	_ResyncSilent();
+	if (_bMeStarted) _PpuSender.Resync(); else _TakeBackPpu();
+	if (bMixing)
+	{
+		_bUseMe = _bMeStarted;
+		_ResyncSilent();
+	}
 }
 
-// the Media Engine stopped answering: mix and do the color math on the main CPU from now on
+// the Media Engine stopped answering: the main CPU does everything from now on
 static void _LoseMe()
 {
 	_MeHalt();
+	_TakeBackPpu();
 	_bPending = FALSE;
+	if (!_bUseMe) return;
 	_bUseMe = FALSE;
 	_TakeBackFromMe();
 	_FinishBlendOnCpu();
@@ -477,6 +634,7 @@ static Bool _WaitMe()
 			return FALSE;
 		}
 	}
+	_uWaitUs += sceKernelGetSystemTimeLow() - uStart;
 	_bPending = FALSE;
 	sceKernelDcacheInvalidateRange(&_Result, sizeof(_Result));
 	return TRUE;
@@ -545,6 +703,36 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 	}
 }
 
+// Before a change of what the Media Engine does: finishes its work and halts it, so that everything
+// is in memory and nothing in its cache.
+static void _MeStop()
+{
+	PspMeBlendFinish();
+	_WaitMe();
+	if (_bMeStarted && _bUseMe)
+	{
+		// flush the ME's cached _Me state to RAM before halting it
+		_StartJob(0, MECMD_FLUSH, FALSE);
+		_WaitMe();
+	}
+	_MeHalt();
+	if (_bUseMe) _TakeBackFromMe();
+}
+
+// starts it again (with the main CPU's latest copy of everything), if anything is to use it
+static void _MeStart()
+{
+	if (!_bUseMe && !_bPpuOnMe) return;
+	_bMeStarted = _MeBoot();
+	if (_bMeStarted)
+	{
+		if (_bPpuOnMe) _PpuSender.Resync();
+		return;
+	}
+	_bUseMe = FALSE;
+	_TakeBackPpu();
+}
+
 void PspMeAudioInit(SnesSystem *pSnes, Bool bUseMe)
 {
 	_pSnes = pSnes;
@@ -572,26 +760,9 @@ Bool PspMeAudioSetUseMe(Bool bUseMe)
 	if (_uWoke) _RestartAfterWake();
 	if (bUseMe == _bUseMe) return _bUseMe;
 
-	PspMeBlendFinish();
-	_WaitMe();
-	if (bUseMe)
-	{
-		// hand the mixer to the Media Engine: it must see the main CPU's latest copy
-		sceKernelDcacheWritebackInvalidateAll();
-		if (!_bMeStarted) _bMeStarted = _MeBoot();
-		_bUseMe = _bMeStarted;
-	} else
-	{
-		// flush the ME's cached _Me state to RAM before halting it
-		if (_bMeStarted)
-		{
-			_StartJob(0, MECMD_FLUSH, FALSE);
-			_WaitMe();
-		}
-		_MeHalt();
-		_TakeBackFromMe();
-		_bUseMe = FALSE;
-	}
+	_MeStop();
+	_bUseMe = bUseMe;
+	_MeStart();
 	return _bUseMe;
 }
 
@@ -684,7 +855,7 @@ void PspMeBlendSetEnabled(Bool bEnable)
 
 Bool PspMeBlendUsingMe()
 {
-	return _bBlendEnabled && _bUseMe;
+	return _bPpuOnMe || (_bBlendEnabled && _bUseMe);
 }
 
 Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
@@ -740,10 +911,15 @@ Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const
 	return TRUE;
 }
 
+static void _PpuFinish();
+
 void PspMeBlendFinish()
 {
+	_PpuFinish();
+
 	Uint32 uLastDone = _uBlendDone;
 	Uint32 uStart = sceKernelGetSystemTimeLow();
+	Uint32 uFirst = uStart;
 
 	while (_uBlendDone != _uBlendSubmitted)
 	{
@@ -765,5 +941,260 @@ void PspMeBlendFinish()
 			break;
 		}
 	}
+	_uWaitUs += sceKernelGetSystemTimeLow() - uFirst;
 	_nBlendPalettes = 0;
+}
+
+//
+// the PPU on the Media Engine: main CPU side
+//
+
+// waits until fewer than nBytes of commands are left; FALSE if the Media Engine was lost or restarted
+static Bool _PpuWait(Uint32 nBytes)
+{
+	Uint32 uLastDone = _uPpuDone;
+	Uint32 uStart, uFirst;
+
+	if (_uPpuSubmitted - uLastDone < nBytes) return TRUE;
+	uStart = uFirst = sceKernelGetSystemTimeLow();
+	while (1)
+	{
+		Uint32 uDone = _uPpuDone;
+		if (_uPpuSubmitted - uDone < nBytes)
+		{
+			_uWaitUs += sceKernelGetSystemTimeLow() - uFirst;
+			return TRUE;
+		}
+		if (_uWoke)
+		{
+			_RestartAfterWake();
+			return FALSE;
+		}
+		if (uDone != uLastDone)
+		{
+			uLastDone = uDone;
+			uStart = sceKernelGetSystemTimeLow();
+		} else
+		if (sceKernelGetSystemTimeLow() - uStart > ME_TIMEOUT_US)
+		{
+			_LoseMe();
+			return FALSE;
+		}
+	}
+}
+
+static void _PpuFinish()
+{
+	if (_bPpuOnMe) _PpuWait(1);
+}
+
+// room for a command of nBytes in all (NULL: the Media Engine was lost or restarted)
+static MePpuCmdT *_PpuAlloc(Uint32 uCmd, Uint32 nBytes)
+{
+	nBytes = (nBytes + 63) & ~63;
+	while (1)
+	{
+		Uint32 uPos = _uPpuSubmitted & (ME_PPURING - 1);
+		Bool bSkip = (uPos + nBytes > ME_PPURING);
+		MePpuCmdT *pCmd = (MePpuCmdT *)&_PpuRing[uPos];
+		Uint32 nNeed = bSkip ? ME_PPURING - uPos : nBytes;
+
+		if (!_PpuWait(ME_PPURING - nNeed + 1)) return NULL;
+		pCmd->nBytes = nNeed;
+		pCmd->uCmd   = bSkip ? (Uint32)MEPPU_SKIP : uCmd;
+		if (!bSkip) return pCmd;
+		sceKernelDcacheWritebackRange(pCmd, sizeof(*pCmd));
+		asm volatile("sync" ::: "memory");
+		_uPpuSubmitted = _uPpuSubmitted + nNeed;
+	}
+}
+
+static void _PpuSubmit(MePpuCmdT *pCmd)
+{
+	sceKernelDcacheWritebackRange(pCmd, pCmd->nBytes);
+	asm volatile("sync" ::: "memory");
+	_uPpuSubmitted = _uPpuSubmitted + pCmd->nBytes;
+}
+
+void CMePpuSender::Resync()
+{
+	m_bFrame = FALSE;		// what is left of this frame is dropped
+	m_UpdateFlags = SNESPPURENDER_UPDATE_ALL;
+	memset(m_ColorDirty, 0, sizeof(m_ColorDirty));
+	m_pPPU->StaleAllTiles();
+}
+
+void CMePpuSender::BeginRender(CRenderSurface *pTarget)
+{
+	MePpuCmdT *pCmd;
+
+	m_bFrame = FALSE;
+	// as in SnesPPURender::BeginRender: some changes between frames (a state loaded) set no flags
+	SetUpdateFlags(SNESPPURENDER_UPDATE_ALL);
+	if (!pTarget) return;
+	pCmd = _PpuAlloc(MEPPU_BEGIN, sizeof(*pCmd));
+	if (!pCmd) return;
+	_PpuSubmit(pCmd);
+	m_bFrame = TRUE;
+}
+
+void CMePpuSender::EndRender()
+{
+	if (!m_bFrame) return;
+	m_bFrame = FALSE;
+	MePpuCmdT *pCmd = _PpuAlloc(MEPPU_END, sizeof(*pCmd));
+	if (pCmd) _PpuSubmit(pCmd);
+}
+
+void CMePpuSender::RenderLine(Int32 iLine)
+{
+	static Uint16 Tiles[MEPPU_TILES];
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	Uint32 uFlags = 0;
+	Uint32 nColors = 0, nTiles = 0;
+	Uint32 i;
+
+	if (!m_bFrame) return;
+
+	// nothing is needed for a black line: what was written stays for the next one
+	if (!(pRegs->inidisp & 0x80) && (pRegs->inidisp & 0x0F) != 0)
+	{
+		uFlags = m_UpdateFlags;
+		if (uFlags & SNESPPURENDER_UPDATE_PAL) memset(m_ColorDirty, 0xFF, sizeof(m_ColorDirty));
+		for (i = 0; i < 8; i++) if (m_ColorDirty[i]) nColors += __builtin_popcount(m_ColorDirty[i]);
+
+		if (uFlags & SNESPPURENDER_UPDATE_VRAM)
+		{
+			// the tiles written since they were last sent: nothing else uses the main CPU's tile
+			// cache now
+			Uint32 *pStale = (Uint32 *)m_pPPU->GetTileCache()->pStale[SNPPU_TILEFMT_2BPP];
+			for (i = 0; i < MEPPU_TILES; i += 4, pStale++)
+			{
+				Uint32 uStale = *pStale;
+				if (!uStale) continue;
+				*pStale = 0;
+				if (uStale & 0x000000FF) Tiles[nTiles++] = (Uint16)(i + 0);
+				if (uStale & 0x0000FF00) Tiles[nTiles++] = (Uint16)(i + 1);
+				if (uStale & 0x00FF0000) Tiles[nTiles++] = (Uint16)(i + 2);
+				if (uStale & 0xFF000000) Tiles[nTiles++] = (Uint16)(i + 3);
+			}
+		}
+	}
+
+	Bool bOAM = (uFlags & SNESPPURENDER_UPDATE_OBJ) ? TRUE : FALSE;
+	Uint32 nTileList = (nTiles * 2 + 3) & ~3;
+	MePpuCmdT *pCmd = _PpuAlloc(MEPPU_LINE, sizeof(*pCmd) + (bOAM ? MEPPU_OAMBYTES : 0) + nColors * 4 + nTileList + nTiles * 16);
+	if (!pCmd) return;		// (Resync or _TakeBackPpu made up for the flags cleared above)
+	if (uFlags) m_UpdateFlags = 0;
+
+	pCmd->iLine        = iLine;
+	pCmd->uUpdateFlags = uFlags;
+	pCmd->bOAM         = bOAM;
+	pCmd->nColors      = nColors;
+	pCmd->nTiles       = nTiles;
+	pCmd->Regs         = *pRegs;
+
+	Uint8 *pData = (Uint8 *)(pCmd + 1);
+	if (bOAM)
+	{
+		memcpy(pData, m_pPPU->GetOAM(), sizeof(SnesOAMT));
+		pData += MEPPU_OAMBYTES;
+	}
+	if (nColors > 0)
+	{
+		for (i = 0; i < 256; i++)
+		{
+			if (!(m_ColorDirty[i >> 5] & (1u << (i & 31)))) continue;
+			*(Uint32 *)pData = i | ((Uint32)m_pPPU->GetCG(i) << 16);
+			pData += 4;
+		}
+		memset(m_ColorDirty, 0, sizeof(m_ColorDirty));
+	}
+	if (nTiles > 0)
+	{
+		memcpy(pData, Tiles, nTiles * 2);
+		Uint32 *pDest = (Uint32 *)(pData + nTileList);
+		for (i = 0; i < nTiles; i++, pDest += 4)
+		{
+			const Uint32 *pSrc = (const Uint32 *)m_pPPU->GetVramPtr(Tiles[i] * 8);
+			pDest[0] = pSrc[0];
+			pDest[1] = pSrc[1];
+			pDest[2] = pSrc[2];
+			pDest[3] = pSrc[3];
+		}
+	}
+	_PpuSubmit(pCmd);
+}
+
+// The tile cache in whole cache lines: the Media Engine writes it, so it must not share any with
+// what the main CPU allocates.
+static Bool _AlignTileCache(SnesTileCacheT *pCache)
+{
+	for (Uint32 uFmt = 0; uFmt < SNPPU_TILEFMT_NUM; uFmt++)
+	{
+		Uint32 nTiles = MEPPU_TILES >> uFmt;
+		Uint8  *pStale  = (Uint8 *)memalign(64, nTiles);
+		Uint32 *pPixels = (Uint32 *)memalign(64, nTiles * 64);
+		Uint8  *pOpaque = (Uint8 *)memalign(64, nTiles * 8);
+		if (!pStale || !pPixels || !pOpaque) return FALSE;
+		free(pCache->pStale[uFmt]);
+		free(pCache->pPixels[uFmt]);
+		free(pCache->pOpaque[uFmt]);
+		pCache->pStale[uFmt]  = pStale;
+		pCache->pPixels[uFmt] = pPixels;
+		pCache->pOpaque[uFmt] = pOpaque;
+	}
+	return TRUE;
+}
+
+static Bool _PpuCreate(Uint32 *pTexture)
+{
+	if (!_pMePpu)
+	{
+		// never freed: the Media Engine may have it
+		void *pMem = memalign(64, sizeof(MePpuT));
+		if (!pMem) return FALSE;
+		MePpuT *pMe = new (pMem) MePpuT;
+		if (!_AlignTileCache(pMe->Ppu.GetTileCache())) return FALSE;
+		pMe->Ppu.SetPPURender(&pMe->Render);
+		pMe->Render.SetPPU(&pMe->Ppu);
+		pMe->Ppu.Reset();
+		// builds the renderer's tables here
+		pMe->Render.BeginRender(NULL);
+		pMe->Render.EndRender();
+		_pMePpu = pMe;
+	}
+	_pMePpu->Surface.Set((Uint8 *)pTexture, 256, 256, 256 * 4, PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
+	return TRUE;
+}
+
+Bool PspMePpuSetUseMe(Bool bUseMe, Uint32 *pTexture)
+{
+	if (_uWoke) _RestartAfterWake();
+	if (bUseMe == _bPpuOnMe) return _bPpuOnMe;
+
+	_MeStop();
+	if (!bUseMe)
+	{
+		_TakeBackPpu();
+	} else
+	if (_PpuCreate(pTexture))
+	{
+		_pSnes->SetPPURender(&_PpuSender);
+		_bPpuOnMe = TRUE;
+	}
+	_MeStart();
+	return _bPpuOnMe;
+}
+
+Bool PspMePpuUsingMe()
+{
+	return _bPpuOnMe;
+}
+
+Uint32 PspMeGetWaitUs()
+{
+	Uint32 uWaitUs = _uWaitUs;
+	_uWaitUs = 0;
+	return uWaitUs;
 }

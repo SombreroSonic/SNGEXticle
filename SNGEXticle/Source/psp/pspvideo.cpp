@@ -38,11 +38,20 @@ static Uint32 _uDrawOffset;		// VRAM offset of the back buffer
 
 static Uint8 _ALIGN(64) _Texture8[PSPVIDEO_TEX_W * PSPVIDEO_TEX_H];		// 8-bit lines
 static Uint32 _ALIGN(64) _Palettes[MAX_PALETTES][256];
-static Uint8 _LinePalette[PSPVIDEO_TEX_H];		// 0: 32-bit line from the CPU, n: 8-bit line with palette n-1
-static Int32 _nPalettes;
-static Uint32 _uPaletteSerial;
-static Uint32 _uPaletteIntensity;
-static Bool _bAny8;					// some line of the frame is 8-bit
+
+// What the lines of the frame are, in cache lines of its own: whoever runs the PPU writes it, which
+// may be the Media Engine (see PspMePpuUsingMe).
+struct FrameLinesT
+{
+	Uint8	LinePalette[PSPVIDEO_TEX_H];	// 0: 32-bit line, n: 8-bit line with palette n-1
+	Int32	nPalettes;
+	Uint32	uPaletteSerial;
+	Uint32	uPaletteIntensity;
+	Bool	bAny8;							// some line of the frame is 8-bit
+	Bool	bGpuPalette;					// plain lines may be 8-bit (set for each frame)
+} __attribute__((aligned(64)));
+
+static FrameLinesT _Lines;
 
 class CPaletteLineSink : public ISNPPUPaletteLineSink
 {
@@ -53,6 +62,7 @@ public:
 	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
 		const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial)
 	{
+		if (PspMePpuUsingMe()) return FALSE;		// this is the Media Engine
 		return PspMeBlendLine(pOut, pMain8, pSub8, pFull, pSpread, pColorMask, uFixed, bAddSub, pColors, uIntensity, uPaletteSerial);
 	}
 };
@@ -62,13 +72,13 @@ static Bool _bGpuPalette;
 
 Bool CPaletteLineSink::PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity)
 {
-	if (!_bGpuPalette || (Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
-	if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial || uIntensity != _uPaletteIntensity)
+	if (!_Lines.bGpuPalette || (Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
+	if (_Lines.nPalettes == 0 || uPaletteSerial != _Lines.uPaletteSerial || uIntensity != _Lines.uPaletteIntensity)
 	{
 		// the palette or the brightness changed since the last 8-bit line: keep a copy of the
 		// palette at this brightness
-		if (_nPalettes >= MAX_PALETTES) return FALSE;
-		Uint32 *pCopy = _Palettes[_nPalettes];
+		if (_Lines.nPalettes >= MAX_PALETTES) return FALSE;
+		Uint32 *pCopy = _Palettes[_Lines.nPalettes];
 		if (uIntensity >= 15)
 		{
 			memcpy(pCopy, pPalette32, 256 * sizeof(Uint32));
@@ -76,13 +86,13 @@ Bool CPaletteLineSink::PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint
 		{
 			for (Int32 i = 0; i < 256; i++) pCopy[i] = SNPPUBrightness32(pPalette32[i], uIntensity);
 		}
-		_nPalettes++;
-		_uPaletteSerial = uPaletteSerial;
-		_uPaletteIntensity = uIntensity;
+		_Lines.nPalettes++;
+		_Lines.uPaletteSerial = uPaletteSerial;
+		_Lines.uPaletteIntensity = uIntensity;
 	}
 	memcpy(&_Texture8[iLine * PSPVIDEO_TEX_W], pIndex8, 256);
-	_LinePalette[iLine] = (Uint8)_nPalettes;
-	_bAny8 = TRUE;
+	_Lines.LinePalette[iLine] = (Uint8)_Lines.nPalettes;
+	_Lines.bAny8 = TRUE;
 	return TRUE;
 }
 
@@ -100,9 +110,11 @@ Bool PspVideoGetGpuPalette()
 void PspVideoBeginFrame()
 {
 	PspMeBlendFinish();
-	if (_bAny8) memset(_LinePalette, 0, sizeof(_LinePalette));
-	_nPalettes = 0;
-	_bAny8 = FALSE;
+	if (_Lines.bAny8) memset(_Lines.LinePalette, 0, sizeof(_Lines.LinePalette));
+	_Lines.nPalettes = 0;
+	_Lines.bAny8 = FALSE;
+	_Lines.bGpuPalette = _bGpuPalette;
+	if (PspMePpuUsingMe()) sceKernelDcacheWritebackInvalidateRange(&_Lines, sizeof(_Lines));
 }
 
 struct TexVertexT
@@ -198,10 +210,10 @@ static void _DrawLines1to1(Int32 iFirst, Int32 iEnd)
 
 static Bool _Has32BitLines(Int32 iLines)
 {
-	if (!_bAny8) return TRUE;
+	if (!_Lines.bAny8) return TRUE;
 	for (Int32 i = 0; i < iLines; i++)
 	{
-		if (_LinePalette[i] == 0) return TRUE;
+		if (_Lines.LinePalette[i] == 0) return TRUE;
 	}
 	return FALSE;
 }
@@ -228,8 +240,8 @@ static void _Compose(Int32 iLines)
 		sceGuTexFlush();
 		for (iLine = 0; iLine < iLines; iLine = iEnd)
 		{
-			for (iEnd = iLine + 1; iEnd < iLines && (_LinePalette[iEnd] == 0) == (_LinePalette[iLine] == 0); iEnd++) {}
-			if (_LinePalette[iLine] == 0) _DrawLines1to1(iLine, iEnd);
+			for (iEnd = iLine + 1; iEnd < iLines && (_Lines.LinePalette[iEnd] == 0) == (_Lines.LinePalette[iLine] == 0); iEnd++) {}
+			if (_Lines.LinePalette[iLine] == 0) _DrawLines1to1(iLine, iEnd);
 		}
 	}
 
@@ -239,8 +251,8 @@ static void _Compose(Int32 iLines)
 	sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture8);
 	for (iLine = 0; iLine < iLines; iLine = iEnd)
 	{
-		Uint8 uPalette = _LinePalette[iLine];
-		for (iEnd = iLine + 1; iEnd < iLines && _LinePalette[iEnd] == uPalette; iEnd++) {}
+		Uint8 uPalette = _Lines.LinePalette[iLine];
+		for (iEnd = iLine + 1; iEnd < iLines && _Lines.LinePalette[iEnd] == uPalette; iEnd++) {}
 		if (uPalette != 0)
 		{
 			sceGuClutLoad(256 / 8, _Palettes[uPalette - 1]);
@@ -255,14 +267,15 @@ static void _Compose(Int32 iLines)
 // the emulator wrote the textures and palettes through the data cache
 static void _WritebackFrame(Int32 iLines)
 {
+	if (PspMePpuUsingMe()) return;		// the Media Engine has written its own back
 	if (_Has32BitLines(iLines))
 	{
 		sceKernelDcacheWritebackRange(_Texture, PSPVIDEO_TEX_W * iLines * 4);
 	}
-	if (_bAny8)
+	if (_Lines.bAny8)
 	{
 		sceKernelDcacheWritebackRange(_Texture8, PSPVIDEO_TEX_W * iLines);
-		sceKernelDcacheWritebackRange(_Palettes, _nPalettes * sizeof(_Palettes[0]));
+		sceKernelDcacheWritebackRange(_Palettes, _Lines.nPalettes * sizeof(_Palettes[0]));
 	}
 }
 
@@ -287,7 +300,7 @@ void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
 	_GetRect(eScale, iLines, &iX, &iY, &iW, &iH);
 
 	sceGuStart(GU_DIRECT, _GuList);
-	if (_bAny8) _Compose(iLines);
+	if (_Lines.bAny8) _Compose(iLines);
 
 	sceGuDrawBufferList(GU_PSM_8888, (void *)_uDrawOffset, FRAME_STRIDE);
 	sceGuClearColor(0xFF000000);
@@ -295,7 +308,7 @@ void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
 
 	sceGuEnable(GU_TEXTURE_2D);
 	sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-	if (_bAny8)
+	if (_Lines.bAny8)
 	{
 		sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, COMPOSE_STRIDE, (Uint8 *)sceGeEdramGetAddr() + COMPOSE_OFFSET);
 	} else

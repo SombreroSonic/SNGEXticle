@@ -772,8 +772,7 @@ SnesSystem::SnesSystem()
 	m_bObc1 = FALSE;
 
 	// setup ppu
-	m_PPURender.SetPPU(&m_PPU);
-	m_PPU.SetPPURender(&m_PPURender);
+	SetPPURender(NULL);
 
 #if SNES_DSP1
 	m_pDsp = NULL;
@@ -1195,6 +1194,14 @@ void SnesSystem::ExecuteLine()
 
 
 
+void SnesSystem::SetPPURender(ISnesPPURender *pRender)
+{
+	m_pPPURender = pRender ? pRender : &m_PPURender;
+	m_pPPURender->SetPPU(&m_PPU);
+	m_PPU.SetPPURender(m_pPPURender);
+}
+
+
 void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, CMixBuffer *pSound, ModeE eMode)
 {
     m_uLine = 0;
@@ -1215,7 +1222,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 
 	m_DMAC.BeginHDMA();
 
-	m_PPURender.BeginRender(pTarget);
+	m_pPPURender->BeginRender(pTarget);
 	m_PPU.BeginFrame();
 	
 	for (m_uLine=0; m_uLine < (224+1); m_uLine++)
@@ -1231,7 +1238,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	SyncPPU();
 
 	m_PPU.EndFrame();
-	m_PPURender.EndRender();
+	m_pPPURender->EndRender();
 
     //ExecuteLine();
     //ExecuteLine();

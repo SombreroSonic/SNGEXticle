@@ -119,7 +119,7 @@ struct SnesRenderObj8T
 
 struct SnesRender8pInfoT
 {
-    SNPPUBlendInfoT    BlendInfo _ALIGN(16);
+    SNPPUBlendInfoT    BlendInfo _ALIGN(64);	// (64: whole cache lines, for the PSP's Media Engine)
 
 	SNMaskT Main[SNPPU_BGPLANE_NUM] _ALIGN(16);
 	SNMaskT Sub[SNPPU_BGPLANE_NUM] _ALIGN(16);

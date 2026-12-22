@@ -95,7 +95,7 @@ void SnesPPU::WriteVMDATAL(Uint8 uData)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[0];
 
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 void SnesPPU::WriteVMDATAH(Uint8 uData)
@@ -113,7 +113,7 @@ void SnesPPU::WriteVMDATAH(Uint8 uData)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
 
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 
@@ -146,7 +146,7 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
 
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 
@@ -171,7 +171,7 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nWords)
 			nWords--;
 		}
 		m_Regs.vmaddr.w = uAddr;
-		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 	}
 	else
 	{

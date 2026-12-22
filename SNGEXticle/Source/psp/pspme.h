@@ -64,7 +64,27 @@ Bool	PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const
 			const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial);
 
 // Waits until every line handed over is in memory (before the GPU reads the frame, and before the
-// next frame).
+// next frame). This includes the lines of PspMePpuSetUseMe.
 void	PspMeBlendFinish();
+
+//
+// The whole PPU on the Media Engine (an experiment; off by default). The main CPU keeps the
+// registers, VRAM, OAM and palette, which the game can read. For each line it hands over the
+// registers and what was written since the line before, and the Media Engine renders the line from
+// its own copy, with the same renderer (SnesPPURender). The frame is finished in the same frame, so
+// the picture is as early as without it.
+//
+// It does not depend on PspMeAudioSetUseMe: with both, the lines go first and the sound is mixed
+// when none is waiting. PspMeBlendLine is not used: the Media Engine does that itself.
+//
+
+// Microseconds the main CPU has waited for the Media Engine since the last call (for benchmarks): much
+// of it means that the Media Engine has more to do than the main CPU.
+Uint32	PspMeGetWaitUs();
+
+// Turns it on or off (not during ExecuteFrame). pTexture: the 256x256 RGBA8 surface to render into.
+// Returns whether the PPU is now on the Media Engine.
+Bool	PspMePpuSetUseMe(Bool bUseMe, Uint32 *pTexture);
+Bool	PspMePpuUsingMe();
 
 #endif

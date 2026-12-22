@@ -16,7 +16,7 @@
 // printed and written to BENCH_RESULT.TXT. --hash prints a hash of every frame
 // in the same form as the desktop snheadless runner, so the two can be compared.
 // --cpumix, --cpupalette and --cpumath do that work on the main CPU instead of
-// the Media Engine or the GPU.
+// the Media Engine or the GPU. --meppu runs the whole PPU on the Media Engine.
 //
 
 #include <stdio.h>
@@ -81,6 +81,16 @@ PSP_MAIN_THREAD_STACK_SIZE_KB(256);
 // settings
 //
 
+// what runs on the Media Engine
+enum PspMediaEngineE
+{
+	PSPME_OFF,
+	PSPME_SOUND,		// sound mixing and colour math
+	PSPME_PICTURE,		// the PPU; the sound is mixed on the main CPU
+
+	PSPME_NUM
+};
+
 struct SettingsT
 {
 	int		iScale;			// PspScaleE
@@ -93,7 +103,7 @@ struct SettingsT
 	int		bAnalog;		// analog stick drives the d-pad
 	int		iSlot;
 	char	LastDir[256];
-	int		bMeAudio;		// sound mixing and colour math on the Media Engine
+	int		iMediaEngine;	// PspMediaEngineE
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
 };
 
@@ -192,7 +202,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "vsync"))     _Settings.bVsync = atoi(pValue);
 		else if (!strcmp(Line, "analog"))    _Settings.bAnalog = atoi(pValue);
 		else if (!strcmp(Line, "slot"))      _Settings.iSlot = atoi(pValue);
-		else if (!strcmp(Line, "meaudio"))   _Settings.bMeAudio = atoi(pValue);
+		else if (!strcmp(Line, "meaudio"))   _Settings.iMediaEngine = atoi(pValue);
 		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
 		else if (!strcmp(Line, "lastdir"))
 		{
@@ -204,6 +214,7 @@ static void _LoadSettings()
 
 	if (_Settings.iScale < 0 || _Settings.iScale >= PSPSCALE_NUM) _Settings.iScale = PSPSCALE_FIT;
 	if (_Settings.iFrameSkip < -1 || _Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
+	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
 }
 
@@ -213,7 +224,7 @@ static void _SaveSettings()
 	if (!pFile) return;
 	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\nlastdir=%s\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.bGpuPalette, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.LastDir);
 	fclose(pFile);
 }
 
@@ -433,6 +444,12 @@ static Bool _LoadState(int iSlot)
 	}
 	free(pState);
 	return bOk;
+}
+
+static void _ApplyMediaEngine()
+{
+	PspMeAudioSetUseMe(_Settings.iMediaEngine == PSPME_SOUND);
+	PspMePpuSetUseMe(_Settings.iMediaEngine == PSPME_PICTURE, PspVideoGetTexture());
 }
 
 //
@@ -748,8 +765,8 @@ static Bool _RunMenu()
 				_Settings.bAnalog = !_Settings.bAnalog;
 				break;
 			case MENU_MEAUDIO:
-				_Settings.bMeAudio = !_Settings.bMeAudio;
-				PspMeAudioSetUseMe(_Settings.bMeAudio);
+				_Settings.iMediaEngine = (_Settings.iMediaEngine + (iDelta < 0 ? PSPME_NUM - 1 : 1)) % PSPME_NUM;
+				_ApplyMediaEngine();
 				break;
 			case MENU_GPUPALETTE:
 				_Settings.bGpuPalette = !_Settings.bGpuPalette;
@@ -826,9 +843,8 @@ static Bool _RunMenu()
 			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
 			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
 			case MENU_MEAUDIO:
-				// the Media Engine mixes the sound and does the colour math
-				snprintf(Line, sizeof(Line), "Media Engine      %s", PspMeAudioUsingMe() ? "on" :
-					(_Settings.bMeAudio ? "off (unavailable)" : "off"));
+				snprintf(Line, sizeof(Line), "Media Engine      %s", PspMePpuUsingMe() ? "picture (test)" :
+					(PspMeAudioUsingMe() ? "sound" : (_Settings.iMediaEngine != PSPME_OFF ? "off (unavailable)" : "off")));
 				break;
 			case MENU_GPUPALETTE: snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU"); break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
@@ -1068,7 +1084,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1090,6 +1106,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--cpumix") bCpuMix = TRUE;
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
+			else if (Args[i] == "--meppu") bMePpu = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1119,12 +1136,14 @@ static void _RunBenchmark(const std::string &ListFile)
 		Uint32 uFrameRate = (_Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50 : 60;
 		Uint32 uSampleFrac = 0;
 		CBenchMixBuffer BenchAudio;
-		Bool bOnMe = PspMeAudioSetUseMe(_Settings.bMeAudio && !bCpuMix);
+		Bool bOnMe = PspMeAudioSetUseMe(_Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
 		PspMeBlendSetEnabled(!bCpuMath);
-		snprintf(Text, sizeof(Text), "mixer: %s, palette: %s, color math: %s\n", bOnMe ? "media engine" : "main cpu",
+		PspMePpuSetUseMe(bMePpu, PspVideoGetTexture());
+		snprintf(Text, sizeof(Text), "ppu: %s, mixer: %s, palette: %s, color math: %s\n", PspMePpuUsingMe() ? "media engine" : "main cpu", bOnMe ? "media engine" : "main cpu",
 			PspVideoGetGpuPalette() ? "gpu" : "cpu", PspMeBlendUsingMe() ? "media engine" : "main cpu");
 		_BenchOut(pOut, Text);
+		PspMeGetWaitUs();
 		Uint64 uStart = _TimeUs();
 
 		for (int iFrame = 0; iFrame < nFrames && !_bExitRequested; iFrame++)
@@ -1207,6 +1226,8 @@ static void _RunBenchmark(const std::string &ListFile)
 		snprintf(Text, sizeof(Text), "%d frames in %u.%03us = %u.%02u fps\n", nFrames,
 			(unsigned)(uUs / 1000000), (unsigned)((uUs / 1000) % 1000), (unsigned)(uHundredths / 100), (unsigned)(uHundredths % 100));
 		_BenchOut(pOut, Text);
+		snprintf(Text, sizeof(Text), "main cpu waited %u us a frame for the media engine\n", (unsigned)(PspMeGetWaitUs() / (nFrames > 0 ? nFrames : 1)));
+		_BenchOut(pOut, Text);
 		if (bHash)
 		{
 			snprintf(Text, sizeof(Text), "audio %016llx\n", (unsigned long long)BenchAudio.m_uHash);
@@ -1237,8 +1258,9 @@ int main(int argc, char **argv)
 	_LoadSettings();
 	PspVideoInit();
 	_InitCore();
-	PspMeAudioInit(&_Snes, _Settings.bMeAudio);
+	PspMeAudioInit(&_Snes, FALSE);
 	PspVideoSetGpuPalette(_Settings.bGpuPalette);
+	_ApplyMediaEngine();
 
 	if (_FileExists(_AppDir + "BENCH.TXT"))
 	{

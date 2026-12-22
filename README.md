@@ -112,7 +112,7 @@ On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` f
 
 The menu has save states (10 slots), screen size (1x, fit, 4:3, full screen), smoothing, frame skip
 (auto or 0-5), CPU clock (222-333 MHz), sound, an FPS counter, VSync, analog stick as D-pad, the
-Media Engine (sound mixing and colour math; on or off), palette lookup (GPU or CPU) and
+Media Engine (sound: sound mixing and colour math; picture (test), see below; or off), palette lookup (GPU or CPU) and
 reset / load ROM / exit.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
 Save states include the state of the cartridge's coprocessor (DSP-1, Super FX, SA-1 or S-DD1), on
@@ -146,13 +146,34 @@ main and sub screen pixels, the colour window and the palette, and goes on to th
 the Media Engine blends this one into the frame. The frame is complete before it is drawn, and the
 pixels are identical to blending on the main CPU.
 
+**The picture on the Media Engine (a test).** With the menu's Media Engine option on "picture", the
+Media Engine renders the whole picture and the main CPU mixes the sound. For each line, the main CPU
+hands over the PPU's registers and whatever video memory changed; the Media Engine renders the line
+from its own copy. The frame is finished before it is shown, so there is no added delay, and the
+output is bit-identical. Estimated fps in PPSSPP, and how long the main CPU waits for the Media
+Engine in each frame:
+
+| Game | Sound (default) | Picture | Wait |
+|---|---|---|---|
+| Super Mario Kart | 102 | 122 | 3.1 ms |
+| Zelda: A Link to the Past | 145 | 152 | 2.1 ms |
+| Final Fantasy III | 112 | 131 | 2.4 ms |
+| Super Mario World | 113 | 94 | 6.5 ms |
+| Star Fox | 70 | 77 | 1.1 ms |
+| EarthBound | 144 | 169 | 1.6 ms |
+
+The Media Engine now has more to do than the main CPU, and Super Mario World is slower for it. PPSSPP
+does not emulate the caches or the two CPUs competing for memory, and this mode moves more data
+between them, so it stays off by default until it has been measured on a real PSP.
+
 **Benchmark mode.** If `BENCH.TXT` exists next to `EBOOT.PBP`, each line
-`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--shot N] [--input A-B:BUTTONS]...`
+`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--meppu] [--shot N] [--input A-B:BUTTONS]...`
 is run as fast as possible and the results are written to `BENCH_RESULT.TXT`. `--hash` prints the
 same per-frame hashes and audio hash as `snheadless --detmode`, so the PSP build can be compared
 with a desktop build. For that line, `--cpumix` leaves the Media Engine off (sound mixing and colour
 math on the main CPU), `--cpumath` does only the colour math on the main CPU, and `--cpupalette`
-turns off the GPU palette lookup.
+turns off the GPU palette lookup. `--meppu` renders the picture on the Media Engine (add `--cpumix`
+for what the menu's "picture" does).
 
 The PSP build produces bit-identical frames and sound to the desktop build (`snheadless
 --detmode`) on all the games listed below, with and without the Media Engine, its colour math and

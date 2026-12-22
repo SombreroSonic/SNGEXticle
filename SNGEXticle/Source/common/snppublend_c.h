@@ -84,12 +84,14 @@ public:
 class SNPPUBlendC : public ISNPPUBlend
 {
 	static ISNPPUPaletteLineSink	*m_pLineSink;
-	static Uint32					m_uPaletteSerial;
-	static const Uint32				*m_pColors;		// output pixel of each 15-bit color
+	Uint32							m_uPaletteSerial;
+	const Uint32					*m_pColors;		// output pixel of each 15-bit color
 
 	void ExecColors(const SNPPUBlendInfoT *pInfo, Uint32 *pOut, Uint32 uFixed, const SNMaskT *pColorMask, Bool bAddSub);
 
 public:
+	SNPPUBlendC() : m_uPaletteSerial(0), m_pColors(NULL) {}
+
 	// NULL (the default) renders every line on the CPU
 	static void SetPaletteLineSink(ISNPPUPaletteLineSink *pSink) {m_pLineSink = pSink;}
 
@@ -99,7 +101,7 @@ public:
     virtual void End();
     virtual void UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 uIntensity);
     virtual void UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint32 uData, Uint32 uIntensity);
-};
+} _ALIGN(64);	// whole cache lines, for the PSP's Media Engine
 
 
 

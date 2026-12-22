@@ -163,8 +163,6 @@ static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 u
 
 
 ISNPPUPaletteLineSink	*SNPPUBlendC::m_pLineSink;
-Uint32					SNPPUBlendC::m_uPaletteSerial;
-const Uint32			*SNPPUBlendC::m_pColors;
 
 void SNPPUBlendC::Begin(CRenderSurface *pTarget)
 {

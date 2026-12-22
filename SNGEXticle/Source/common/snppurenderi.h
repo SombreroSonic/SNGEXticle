@@ -10,6 +10,7 @@
 
 
 #define SNESPPURENDER_UPDATE_WINDOW   (1<<5)
+#define SNESPPURENDER_UPDATE_VRAM     (1<<6)	// VRAM was written (the tiles are marked stale)
 
 #define SNESPPURENDER_UPDATE_ALL   (0xFFFFFFFF)
 
