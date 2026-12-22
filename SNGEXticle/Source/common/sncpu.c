@@ -681,7 +681,7 @@ Int32 SNCPUExecuteDebug(SNCpuT *pCpu)
 
     while (pCpu->Cycles > 0)
     {
-        Char str[64];
+        Char str[128];
 
         // disassemble instruction
         SNCPUDisassemble(pCpu, pCpu->Regs.rPC, str, NULL);

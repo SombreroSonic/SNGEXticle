@@ -41,13 +41,16 @@ private:
 	// memory
 	Uint8	ReadBus(Uint32 uBank, Uint32 uAddr);
 	Uint8	ReadRom(Uint32 uBank, Uint32 uAddr);
-	Uint8	ReadRam(Uint32 uAddr);
-	void	WriteRam(Uint32 uAddr, Uint8 uData);
-	Uint16	ReadRamWord(Uint32 uAddr);
-	void	WriteRamWord(Uint32 uAddr, Uint16 uData);
+	Uint8	ReadRam(Uint32 uAddr) {return m_pRam ? m_pRam[uAddr & m_uRamMask] : 0;}
+	void	WriteRam(Uint32 uAddr, Uint8 uData) {if (m_pRam) m_pRam[uAddr & m_uRamMask] = uData;}
+	Uint16	ReadRamWord(Uint32 uAddr) {return (Uint16)(ReadRam(uAddr) | (ReadRam(uAddr ^ 1) << 8));}
+	void	WriteRamWord(Uint32 uAddr, Uint16 uData) {WriteRam(uAddr, (Uint8)uData); WriteRam(uAddr ^ 1, (Uint8)(uData >> 8));}
 
 	// instruction fetch: a code cache hit or a read from the program bank outside
 	// the cache is inlined, everything else goes to FetchByteSlow
+#if defined(__GNUC__)
+	__attribute__((always_inline)) inline
+#endif
 	Uint8	FetchByte()
 	{
 		Uint16 uAddr = m_R[15];
@@ -71,6 +74,7 @@ private:
 	}
 	Uint8	FetchByteSlow();
 	void	UpdateFetch();
+	void	UpdatePlot();
 	void	FetchPipe();
 	void	Start();
 	void	Stop();
@@ -128,6 +132,11 @@ private:
 	const Uint8	*m_pFetch;		// program bank base, or NULL when it needs ReadBus
 	Uint32		m_uFetchMask;
 	Int32		m_nMemCycles;	// gsu cycles for a rom/ram access at the current clock
+
+	// derived from SCBR, SCMR and POR (not saved; see UpdatePlot)
+	Uint32		m_uPlotBase;
+	Uint32		m_uPlotBpp;		// 2, 4 or 8
+	Uint32		m_uPlotHeight;	// 0..3
 
 	Int32		m_nStopCycles;	// m_nCycles when STOP ran (within the current Run call)
 	Int32		m_iStopOffset;	// see GetStopOffset

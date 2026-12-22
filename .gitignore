@@ -11,9 +11,8 @@
 /SNGEXticle/Project/win32/Release/
 /SNGEXticle/Project/win32/x64/
 
-# IDE and compiler artifacts
+# IDE & compiler artifacts
 /.vs/
-/SNGEXticle/.vs/
 .vscode/
 *.vcxproj.user
 *.pdb
@@ -26,7 +25,7 @@
 *.opensdf
 obj/
 
-# OS and emulator runtime files
+# OS & emulator runtime files
 .DS_Store
 ._*
 roms/

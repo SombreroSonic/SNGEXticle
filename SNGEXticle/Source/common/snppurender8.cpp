@@ -1694,45 +1694,25 @@ static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
 
 static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
 {
-	Uint64 uMask64;
-	Uint64 *pLine64 = (Uint64 *)pLine;
-
-	uMask64 = 0x8080808080808080;
+	Uint32 *pLine32 = (Uint32 *)pLine;
+	const Uint32 uMask32 = 0x80808080u;
 
 	while (nPixels > 0)
 	{
-		Uint64 uData64;
-		Uint64 uPriority = 0;
-		Uint64 uPri64;
+		Uint32 w0 = pLine32[0];
+		Uint32 w1 = pLine32[1];
+		Uint32 p0 = w0 & uMask32;
+		Uint32 p1 = w1 & uMask32;
 
-		// fetch 8 pixels
-		uData64 = pLine64[0];
+		// pack bit 7 of bytes 0..7 into an 8-bit mask using 32-bit math
+		Uint32 lo = ((p0 >> 7) * 0x01020408u) >> 24;
+		Uint32 hi = ((p1 >> 7) * 0x01020408u) >> 24;
+		*pPriority++ = (Uint8)(lo | (hi << 4));
 
-		// get priority bits
-		uPri64 = uData64 & uMask64;
-
-		uPriority|= (uPri64 >> ( 0x00 + 7)) << 0;
-		uPriority|= (uPri64 >> ( 0x08 + 7)) << 1;
-		uPriority|= (uPri64 >> ( 0x10 + 7)) << 2;
-		uPriority|= (uPri64 >> ( 0x18 + 7)) << 3;
-		uPriority|= (uPri64 >> ( 0x20 + 7)) << 4;
-		uPriority|= (uPri64 >> ( 0x28 + 7)) << 5;
-		uPriority|= (uPri64 >> ( 0x30 + 7)) << 6;
-		uPriority|= (uPri64 >> ( 0x38 + 7)) << 7;
-
-		// remove priority bits
-		uData64 |= uMask64;
-		uData64 ^= uMask64;
-
-		// store priority
-		pPriority[0] = (Uint8)uPriority;
-		pPriority++;
-
-		// store line data
-		pLine64[0] = uData64;
-		pLine64++;
-
-		nPixels-=8;
+		pLine32[0] = w0 & ~uMask32;
+		pLine32[1] = w1 & ~uMask32;
+		pLine32 += 2;
+		nPixels -= 8;
 	}
 }
 
@@ -1798,32 +1778,26 @@ static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
 
 static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
 {
-	Uint64 *pLine64 = (Uint64 *)pLine;
+	const Uint32 *pLine32 = (const Uint32 *)pLine;
 
 	while (nPixels > 0)
 	{
-		Uint64 uData64;
-		Uint64 uOpaque = 0;
+		Uint32 w0 = pLine32[0];
+		Uint32 w1 = pLine32[1];
+		pLine32 += 2;
 
-		// fetch 8 pixels
-		uData64 = pLine64[0];
-		pLine64++;
-
-		// on a mips processor this produces several movn instructions
-		uOpaque|= ((uData64 >> 0x00) & 0xFF) ? 1 : 0;
-		uOpaque|= ((uData64 >> 0x08) & 0xFF) ? 2 : 0;
-		uOpaque|= ((uData64 >> 0x10) & 0xFF) ? 4 : 0;
-		uOpaque|= ((uData64 >> 0x18) & 0xFF) ? 8 : 0;
-		uOpaque|= ((uData64 >> 0x20) & 0xFF) ? 16 : 0;
-		uOpaque|= ((uData64 >> 0x28) & 0xFF) ? 32 : 0;
-		uOpaque|= ((uData64 >> 0x30) & 0xFF) ? 64 : 0;
-		uOpaque|= ((uData64 >> 0x38) & 0xFF) ? 128 : 0;
-
-
-		// store priority
-		pMask[0] = (Uint8)uOpaque;
-		pMask++;
-		nPixels-=8;
+		if ((w0 | w1) == 0)
+		{
+			*pMask++ = 0;
+		} else
+		{
+			Uint32 nz0 = (w0 | ((w0 & 0x7F7F7F7Fu) + 0x7F7F7F7Fu)) & 0x80808080u;
+			Uint32 nz1 = (w1 | ((w1 & 0x7F7F7F7Fu) + 0x7F7F7F7Fu)) & 0x80808080u;
+			Uint32 lo = ((nz0 >> 7) * 0x01020408u) >> 24;
+			Uint32 hi = ((nz1 >> 7) * 0x01020408u) >> 24;
+			*pMask++ = (Uint8)(lo | (hi << 4));
+		}
+		nPixels -= 8;
 	}
 }
 #endif

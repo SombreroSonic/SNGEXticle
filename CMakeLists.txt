@@ -95,7 +95,8 @@ if(PSP)
 	# produces build-psp/EBOOT.PBP
 	target_compile_options(snescore PRIVATE
 		-O3 -fomit-frame-pointer
-		$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+		$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
+	)
 	add_executable(sngexticle_psp
 		${SNS}/psp/pspmain.cpp
 		${SNS}/psp/pspvideo.cpp
@@ -106,7 +107,8 @@ if(PSP)
 		pspdebug pspgu pspge pspdisplay pspaudio pspctrl psppower psprtc)
 	target_compile_options(sngexticle_psp PRIVATE
 		-O3 -fomit-frame-pointer -fno-exceptions -fno-rtti
-		-Wall -Wno-unused-parameter -Wno-write-strings)
+		-Wall -Wno-unused-parameter -Wno-write-strings
+	)
 
 	# Sound mixing and colour math on the Media Engine need mcidclan's
 	# libmecore (MIT): https://github.com/mcidclan/psp-media-engine-custom-core

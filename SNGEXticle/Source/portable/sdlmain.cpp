@@ -94,9 +94,9 @@ static Uint8 *_LoadFile(const char *pFileName, Uint32 *pSize)
 	Uint8 *pData;
 	long nBytes;
 	if (!pFile) return NULL;
-	if (fseek(pFile, 0, SEEK_END) != 0) {fclose(pFile); return NULL;}
+	if (fseek(pFile, 0, SEEK_END) != 0) { fclose(pFile); return NULL; }
 	nBytes = ftell(pFile);
-	if (nBytes < 0 || fseek(pFile, 0, SEEK_SET) != 0) {fclose(pFile); return NULL;}
+	if (nBytes < 0 || fseek(pFile, 0, SEEK_SET) != 0) { fclose(pFile); return NULL; }
 	pData = (Uint8 *)malloc(nBytes > 0 ? (size_t)nBytes : 1);
 	if (pData && nBytes > 0 && fread(pData, 1, (size_t)nBytes, pFile) != (size_t)nBytes)
 	{
@@ -279,10 +279,7 @@ int main(int argc, char **argv)
 	if (!pRenderer)
 	{
 		fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-		SDL_DestroyWindow(pWindow);
-		SDL_Quit();
-		free(pRomData);
-		return 1;
+		SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
 	}
 	SDL_RenderSetLogicalSize(pRenderer, SCREEN_WIDTH, SCREEN_HEIGHT);
 	// the emulator writes B,G,R,A bytes: ARGB8888 on a little-endian cpu
@@ -290,11 +287,7 @@ int main(int argc, char **argv)
 	if (!pTexture)
 	{
 		fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
-		SDL_DestroyRenderer(pRenderer);
-		SDL_DestroyWindow(pWindow);
-		SDL_Quit();
-		free(pRomData);
-		return 1;
+		SDL_DestroyRenderer(pRenderer); SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
 	}
 
 	Surface.Alloc(SCREEN_WIDTH, 240, PixelFormatGetByEnum(PIXELFORMAT_BGRA8));

@@ -196,6 +196,16 @@ static void _DrawLines1to1(Int32 iFirst, Int32 iEnd)
 	}
 }
 
+static Bool _Has32BitLines(Int32 iLines)
+{
+	if (!_bAny8) return TRUE;
+	for (Int32 i = 0; i < iLines; i++)
+	{
+		if (_LinePalette[i] == 0) return TRUE;
+	}
+	return FALSE;
+}
+
 // adds to the open display list: builds the frame in VRAM from the CPU's 32-bit lines and the
 // 8-bit lines, which the GPU looks up in their palettes (exact copies: nearest sampling, 1:1,
 // no blending)
@@ -210,14 +220,17 @@ static void _Compose(Int32 iLines)
 	sceGuTexFilter(GU_NEAREST, GU_NEAREST);
 	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 
-	// 32-bit lines
-	sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-	sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture);
-	sceGuTexFlush();
-	for (iLine = 0; iLine < iLines; iLine = iEnd)
+	// 32-bit lines (skip entire pass if all visible lines are 8-bit GPU palette lines)
+	if (_Has32BitLines(iLines))
 	{
-		for (iEnd = iLine + 1; iEnd < iLines && (_LinePalette[iEnd] == 0) == (_LinePalette[iLine] == 0); iEnd++) {}
-		if (_LinePalette[iLine] == 0) _DrawLines1to1(iLine, iEnd);
+		sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+		sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture);
+		sceGuTexFlush();
+		for (iLine = 0; iLine < iLines; iLine = iEnd)
+		{
+			for (iEnd = iLine + 1; iEnd < iLines && (_LinePalette[iEnd] == 0) == (_LinePalette[iLine] == 0); iEnd++) {}
+			if (_LinePalette[iLine] == 0) _DrawLines1to1(iLine, iEnd);
+		}
 	}
 
 	// 8-bit lines, in runs that share a palette
@@ -242,7 +255,10 @@ static void _Compose(Int32 iLines)
 // the emulator wrote the textures and palettes through the data cache
 static void _WritebackFrame(Int32 iLines)
 {
-	sceKernelDcacheWritebackRange(_Texture, PSPVIDEO_TEX_W * iLines * 4);
+	if (_Has32BitLines(iLines))
+	{
+		sceKernelDcacheWritebackRange(_Texture, PSPVIDEO_TEX_W * iLines * 4);
+	}
 	if (_bAny8)
 	{
 		sceKernelDcacheWritebackRange(_Texture8, PSPVIDEO_TEX_W * iLines);
