@@ -230,7 +230,9 @@ void SnesDMAC::ProcessMDMAChRead(Uint32 uChan)
         // decrement cpu clock cycles
         SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 1);
 	}
-	while (pChan->dasx!=0 && (m_pCPU->Cycles > 0));
+	// The transfer goes on later if there are no cycles left. It then starts over with the first
+	// register of the transfer order, so stop only after a multiple of 4 bytes.
+	while (pChan->dasx!=0 && (m_pCPU->Cycles > 0 || (iTransfer & 3)));
 
     // are we done?
     if (pChan->dasx == 0)
@@ -485,14 +487,16 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 		    {
 		    case 0: //+1 increment
                 {
-                    // are we reading past end of bank? if so clamp
-                    if ( ((Int32)pChan->a1tx) + nBytes > 0x10000)
-                    {
-                        nBytes = 0x10000 - pChan->a1tx;
-                    }
+                    // bytes up to the end of the bank; the address wraps around in it
+                    Int32 nFirst = 0x10000 - pChan->a1tx;
+                    if (nFirst > nBytes) nFirst = nBytes;
 
 			        // read data into dma buffer (post increment)
-			        SNCPUReadMem(m_pCPU, pChan->a1tx | (pChan->a1bx << 16), DmaBuffer, nBytes);
+			        SNCPUReadMem(m_pCPU, pChan->a1tx | (pChan->a1bx << 16), DmaBuffer, nFirst);
+			        if (nFirst < nBytes)
+			        {
+			            SNCPUReadMem(m_pCPU, pChan->a1bx << 16, DmaBuffer + nFirst, nBytes - nFirst);
+			        }
 
 			        // increment src address 
 			        pChan->a1tx += nBytes;
