@@ -9,7 +9,7 @@
 #include "sneswin.h"
 #include "winddraw.h"
 #include "windsound.h"
-#include "resource\resource.h"
+#include "resource.h"
 #include "winmain.h"
 #include "bmpfile.h"
 #include "path.h"

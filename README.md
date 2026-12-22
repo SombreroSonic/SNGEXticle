@@ -20,8 +20,9 @@ Pull requests welcome.
 
 ## Windows build
 
-The Visual Studio 2019 project in [`SNGEXticle/Project/win32`](SNGEXticle/Project/win32) builds the
-native Windows version (x86 and x64) with the free Community edition.
+Open [`SNGEXticle/SNGEXticle.sln`](SNGEXticle/SNGEXticle.sln) in Visual Studio 2019 or later (the free
+Community edition will do, with the "Desktop development with C++" workload) and build the
+`Release` configuration for x86 or x64. The projects use whichever toolset that Visual Studio has.
 
 ## Portable build (Linux, macOS, Windows)
 

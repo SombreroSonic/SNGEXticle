@@ -62,9 +62,6 @@
     <ClCompile Include="..\..\Source\common\snstate.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\sn9x\CPUOPS.CPP">
-      <Filter>Source Files\Snes\SN65816</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\common\sncpu.c">
       <Filter>Source Files\Snes\SN65816</Filter>
     </ClCompile>
@@ -101,9 +98,6 @@
     <ClCompile Include="..\..\Source\common\snspctimer.cpp">
       <Filter>Source Files\Snes\SPC700</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\sn9x\SPC700.CPP">
-      <Filter>Source Files\Snes\SPC700</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\win32\snmask.cpp">
       <Filter>Source Files\Snes\PPU</Filter>
     </ClCompile>
@@ -134,16 +128,16 @@
     <ClCompile Include="..\..\Source\win32\mainloop.cpp">
       <Filter>Source Files\Win32</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\win32\interface\memview.cpp">
+    <ClCompile Include="..\..\Source\win32\Interface\memview.cpp">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\win32\interface\snesmemview.cpp">
+    <ClCompile Include="..\..\Source\win32\Interface\snesmemview.cpp">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Source\win32\sneswin.cpp">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\win32\interface\textview.cpp">
+    <ClCompile Include="..\..\Source\win32\Interface\textview.cpp">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClCompile>
   </ItemGroup>
@@ -241,6 +235,18 @@
     <ClInclude Include="..\..\Source\common\snppu.h">
       <Filter>Source Files\Snes\PPU</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\Source\common\snppublend.h">
+      <Filter>Source Files\Snes\PPU</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\snppublend_c.h">
+      <Filter>Source Files\Snes\PPU</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\snspcdefs.h">
+      <Filter>Source Files\Snes\PPU</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\sntiming.h">
+      <Filter>Source Files\Snes\PPU</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\Source\common\snppucolor.h">
       <Filter>Source Files\Snes\PPU</Filter>
     </ClInclude>
@@ -256,27 +262,27 @@
     <ClInclude Include="..\..\Source\win32\mainloop.h">
       <Filter>Source Files\Win32</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\win32\interface\memview.h">
+    <ClInclude Include="..\..\Source\win32\Interface\memview.h">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\win32\interface\snesmemview.h">
+    <ClInclude Include="..\..\Source\win32\Interface\snesmemview.h">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\win32\sneswin.h">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\win32\interface\textview.h">
+    <ClInclude Include="..\..\Source\win32\Interface\textview.h">
       <Filter>Source Files\Win32\Interface</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\win32\resource\resource.h" />
+    <ClInclude Include="..\..\Source\win32\Resource\resource.h" />
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="..\..\Source\win32\resource\gepres.rc">
+    <ResourceCompile Include="..\..\Source\win32\Resource\gepres.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <Image Include="..\..\Source\win32\resource\icon1.ico">
+    <Image Include="..\..\Source\win32\Resource\icon1.ico">
       <Filter>Resource Files</Filter>
     </Image>
   </ItemGroup>
@@ -285,9 +291,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\Source\win32\Resource\unnamed.ani">
-      <Filter>Resource Files</Filter>
-    </None>
-    <None Include="..\..\Source\win32\resource\anicurso.bin">
       <Filter>Resource Files</Filter>
     </None>
   </ItemGroup>

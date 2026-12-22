@@ -273,9 +273,6 @@
     <ClInclude Include="..\..\Include\win32\inputmouse.h">
       <Filter>Include</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Include\common\linebuffer.h">
-      <Filter>Include</Filter>
-    </ClInclude>
     <ClInclude Include="..\..\Include\common\memspace.h">
       <Filter>Include</Filter>
     </ClInclude>
