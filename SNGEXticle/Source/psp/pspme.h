@@ -60,8 +60,8 @@ void	PspMeBlendSetEnabled(Bool bEnable);
 Bool	PspMeBlendUsingMe();
 
 // Hands over a line (see ISNPPUPaletteLineSink::MathLine); FALSE if the Media Engine cannot take it.
-Bool	PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-			const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial);
+Bool	PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
+			const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial);
 
 // Waits until every line handed over is in memory (before the GPU reads the frame, and before the
 // next frame).

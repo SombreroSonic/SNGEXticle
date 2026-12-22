@@ -15,6 +15,7 @@ Uint32 SNPPUColorConvert15to32(Uint16 uColor15);
 void SNPPUColorCalibrate(const SNPPUColorCalibT *pCalib);
 void SNPPUColorSetColors(const Uint32 *pColors, Int32 nColors);
 Uint32 *SNPPUColorGetPalette();
+Uint32 SNPPUColorGetSerial();		// changes whenever the colors do
 
 
 #endif

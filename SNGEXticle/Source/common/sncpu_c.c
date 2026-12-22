@@ -464,14 +464,6 @@ static Uint32 _SNCpuDecimalSBC16(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
 //
 
 
-#if defined(__GNUC__)
-#define SNCPU_LIKELY(_x)   __builtin_expect(!!(_x), 1)
-#define SNCPU_UNLIKELY(_x) __builtin_expect(!!(_x), 0)
-#else
-#define SNCPU_LIKELY(_x)   (_x)
-#define SNCPU_UNLIKELY(_x) (_x)
-#endif
-
 static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 iBank;

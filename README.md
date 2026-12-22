@@ -65,6 +65,24 @@ script joypad input and save the audio as WAV. It is useful for regression tests
 PSP build uses. `--softreset N` presses the reset button before frame N; `--savestate N` and
 `--loadstate N` save a state before frame N and load it before a later frame.
 
+### snpputest (picture accuracy)
+
+```bash
+build/snpputest 2000 1
+```
+
+Draws random screens (here 2000, with random seed 1) with the emulator's line renderer and with a
+slow reference written straight from the documented behaviour of the PPU, one pixel at a time, and
+compares every pixel. It covers all background modes, both screens, sprites and their limits,
+windows, colour math, mosaic, offset-per-tile, direct colour, the high resolution modes and register
+changes between lines. `ctest` runs it as well.
+
+What the renderer does not do: the 512-pixel wide modes (5, 6 and pseudo high resolution) are shown
+256 pixels wide, each pixel being the average of two, and interlaced pictures show one field at a
+time; the picture is always 224 lines; changes in the middle of a line take effect on the next one;
+VRAM and palette writes are not blocked while the picture is drawn; the sprite overflow flags of
+$213E are not set.
+
 ## PSP build
 
 SNGEXticle runs on the PSP as homebrew (custom firmware or an emulator such as PPSSPP).
@@ -142,26 +160,27 @@ PPSSPP at 333 MHz, drawing every frame, with no frame skip:
 
 | Game | Estimated fps | Before the Media Engine and GPU work |
 |---|---|---|
-| EarthBound | 124 | - |
-| The Legend of Zelda: A Link to the Past | 118 | 69 |
-| ACME Animation Factory | 118 | - |
-| Super Mario World | 111 | 67 |
-| Final Fantasy III | 110 | 83 |
-| Shin Megami Tensei if | 109 | 84 |
-| ActRaiser | 107 | - |
-| F-Zero | 103 | - |
-| Super Mario Kart | 95 | 79 |
-| Bubsy II | 87 | - |
-| Super Mario RPG | 84 | 58 |
-| Super Mario World 2: Yoshi's Island | 65 | - |
-| Star Fox | 65 | 48 |
+| ACME Animation Factory | 145 | - |
+| The Legend of Zelda: A Link to the Past | 145 | 69 |
+| EarthBound | 144 | - |
+| Shin Megami Tensei if | 136 | 84 |
+| Super Mario World | 113 | 67 |
+| F-Zero | 112 | - |
+| Final Fantasy III | 112 | 83 |
+| ActRaiser | 108 | - |
+| Super Mario Kart | 102 | 79 |
+| Bubsy II | 98 | - |
+| Super Mario RPG | 86 | 58 |
+| Star Fox | 70 | 48 |
+| Super Mario World 2: Yoshi's Island | 69 | - |
 
 Yoshi's Island was measured over 5000 frames, into the first level.
 
 Part of the gain is in the core and helps every platform: lines where colour math is on but the
 sub screen is empty and the fixed colour is black are now treated as plain lines (most of Zelda's
-lines, and many of Super Mario RPG's). On CPUs without SSE2 or NEON, such as the PSP's, the colour
-math is also done in one pass over the line. The decoded tile cache helps most where decoding bit
+lines, and many of Super Mario RPG's). Backgrounds that are on neither screen are not fetched, and the sub
+screen is only drawn where colour math uses it. Colour math works on the console's 15-bit colours,
+as the hardware does, three components in one operation. The decoded tile cache helps most where decoding bit
 planes is expensive: on the PSP it adds 5-14%, on a 64-bit PC it breaks even.
 
 PPSSPP counts roughly one cycle per instruction and does not model the PSP's cache misses, so real

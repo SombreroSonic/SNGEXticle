@@ -33,8 +33,6 @@ enum
 #define SNPPU_BGPLANE_LAYER1	(SNPPU_BGPLANE_PLANE10)
 
 #define SNPPU_BGFLAGS_FETCHCHR (1)
-#define SNPPU_BGFLAGS_FETCHPAL (2)
-#define SNPPU_BGFLAGS_OFFSET (4)
 
 enum 
 {
@@ -68,11 +66,11 @@ struct SnesRenderObjT
 {
 	Uint16	uPosX;		// x position
 	Uint8	uPosY;
-	Uint8   uPad;
+	Uint8   uHeight;
 	Uint16	uTile;
 	Uint8	bHFlip;		// h-flip
 	Uint8	uVXOR;		// v-flip
-	Uint8	uSize;
+	Uint8	uSize;		// width
 	Uint8	uSizeShift;
 	Uint8	uPri;		
 	Uint8	uPal;
@@ -130,7 +128,9 @@ struct SnesRender8pInfoT
 
 //    Uint8   CacheLines[8][SNPPU_BGPLANE_SIZE] _ALIGN(16);
 	SnesRenderTileT Tiles[4][34];
-	Uint16	BGOffset[68];
+	Uint16	BGOffset[68];		// offset-per-tile entries (horizontal, vertical) of each tile column
+	Uint32	uOffsetKey;			// BG3 scroll they were fetched with (0xFFFFFFFF = none)
+	Uint32	uOffsetOR;
 
 	SNMaskT MainAddSubMask;					// this is the mask of pixels of the main screen that have add/sub enabled
 	SNMaskT SubAddSubMask;					// this is the mask of pixels of the sub screen that are opaque
@@ -139,9 +139,10 @@ struct SnesRender8pInfoT
 
 	Uint32  uBGVramAddr[4];
 
-	Uint8  uObjY[128];
-    Uint8  uObjSize[128];
-};                     
+	SnesBGInfoT BGInfo[4];
+	Uint32	uBGFetched;						// backgrounds fetched for this line (a bit each)
+	SNMaskT	DirectMask[2];					// main/sub screen pixels that are direct colors of BG1
+};
 
 
 
@@ -171,30 +172,28 @@ private:
 	void DecodeBGInfo(SnesBGInfoT *pBGInfo);
 	void DecodeWindows(SNMaskT *pWindow, SNMaskT *pBGWindow);
 
-    void UpdateOBJVisibility(Uint8 *pObjY, Uint8 *pObjSize, Int32 iObj, Int32 nObjs);
-    Int32 CheckOBJ(SnesRenderObjT *pObjs, Int32 iObj, Int32 nObjs, Uint8 *pObjList, Int32 MaxObjLine, Int32 iLine);
-    Int32 CheckOBJ(Uint8 *pObjY, Uint8 *pObjSize, Int32 iObj, Int32 nObjs, Uint8 *pObjList, Int32 MaxObjLine, Int32 iLine);
-    Int32 CheckOBJ(Uint8 *pObjList, Int32 iLine);
+    void UpdateOBJVisibility(Int32 iObj, Int32 nObjs, Bool bInterlace);
+    void UpdateOBJ();
 
-    Uint32 FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr);
-	Uint32 FetchBGOffset(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset);
-	Uint32 FetchOffset(SnesBGInfoT *pBGInfo, Uint16 *pOffset, Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset);
+	Uint32 FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr);
+	Uint32 FetchOffset(const SnesBGInfoT *pBGInfo, SnesRender8pInfoT *pRenderInfo);
+	void FetchBGTiles(const SnesBGInfoT *pBGInfo, SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,
+		const Uint16 *pOffset, Uint32 uOffsetMask, Bool bOneRow, Bool bHires);
+	void FetchMode7(Int32 iLine, SnesRender8pInfoT *pRenderInfo);
+	void FetchBGLine(Int32 iBG, Int32 iLine, SnesRender8pInfoT *pRenderInfo);
 
-	void RenderLine8Planar(Int32 iLine, SnesRender8pInfoT *pRenderInfo);
-	void RenderLine8(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
-	void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
+	void RenderScreen(Int32 iLine, SnesRender8pInfoT *pRenderInfo, Bool bSub, Uint32 uLayers, Uint32 uWindows,
+		const SnesRenderObj8T *pObjLine, Int32 nObjLine, SNMaskT *pAddSubMask);
+	void RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo, SNMaskT *pColorMask);
+	void ResolveColors(SnesRender8pInfoT *pRenderInfo, Bool bSub);
 
-    void UpdateOBJ(Uint8 *pObjY, Uint8 *pObjSize);
-
-	void RenderLine32(Int32 iLine, Bool bPlanar);
-	void RenderLine16(Int32 iLine);
+	void RenderLine32(Int32 iLine);
 
 public:
 	void RenderLine(Int32 iLine);
 	void Reset();
 	void BeginRender(CRenderSurface *pTarget);
 	void EndRender();
-	void UpdateVRAM(Uint32 uVramAddr);
 	void UpdateCGRAM(Uint32 uAddr, Uint16 uData);
 };
 

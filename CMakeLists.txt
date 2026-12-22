@@ -7,6 +7,7 @@
 # Targets:
 #   snescore     static library with the emulator core
 #   snheadless   command-line runner for testing and benchmarking (no dependencies)
+#   snpputest    checks the PPU renderer against a per-pixel reference (ctest)
 #   sngexticle    SDL2 frontend (built when SDL2 is found)
 #   sngexticle_psp  PSP EBOOT.PBP (when configured with psp-cmake from pspdev)
 #
@@ -135,6 +136,11 @@ endif()
 
 add_executable(snheadless ${SNS}/portable/snheadless.cpp)
 target_link_libraries(snheadless PRIVATE snescore)
+
+add_executable(snpputest ${SNS}/portable/snpputest.cpp)
+target_link_libraries(snpputest PRIVATE snescore)
+enable_testing()
+add_test(NAME ppu COMMAND snpputest 200)
 
 if(SNGEXTICLE_SDL)
 	find_package(SDL2 QUIET)

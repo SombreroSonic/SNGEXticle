@@ -10,6 +10,7 @@ const float k_epsilon = 0.001f;
 
 
 static Uint32 _SNPPUColor_Pal15to32[SNPPUCOLOR_NUM];
+static Uint32 _SNPPUColor_uSerial;
 
 static void _SNPPUColorCalibrateColor(float& r, float& g, float& b, float fSin, float fCos, float fBrightness, float fMaxExcursion)
 {
@@ -77,8 +78,15 @@ void SNPPUColorSetColors(const Uint32 *pColors, Int32 nColors)
 {
 	if (nColors > SNPPUCOLOR_NUM) nColors=SNPPUCOLOR_NUM;
 
+	_SNPPUColor_uSerial++;
+
 	// copy color data
 	memcpy(_SNPPUColor_Pal15to32, pColors, nColors * sizeof(Uint32)); 
+}
+
+Uint32 SNPPUColorGetSerial()
+{
+	return _SNPPUColor_uSerial;
 }
 
 Uint32 *SNPPUColorGetPalette()
@@ -95,6 +103,8 @@ void SNPPUColorCalibrate(const SNPPUColorCalibT *pCalib)
 	fCos = cosf(pCalib->fIQAngle * pi / 180.0f);
 	fSin = sinf(pCalib->fIQAngle * pi / 180.0f);
 	
+	_SNPPUColor_uSerial++;
+
 	// go through all possible colors
 	for (uColor15=0; uColor15 < SNPPUCOLOR_NUM; uColor15++)
 	{

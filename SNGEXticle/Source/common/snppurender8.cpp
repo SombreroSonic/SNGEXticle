@@ -1,6 +1,3 @@
-
-
-
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,200 +6,33 @@
 #include "console.h"
 #include "snppu.h"
 #include "snppurender.h"
+#include "snppublend_c.h"
 #include "rendersurface.h"
 #include "snmask.h"
 #include "prof.h"
-//#include "ps2mem.h"
 
-#define SNPPU_BGPLANE_SIZE 48
-#define SNPPURENDER_CHR64 (TRUE)
-
-// 64-bit hosts decode 8 pixels in one 64-bit word; 32-bit hosts (PSP, 32-bit x86/ARM)
-// use two 32-bit halves, which gives identical results (no carries cross a pixel byte)
-// without the cost of emulated 64-bit shifts
-#ifndef SNPPURENDER_NATIVE64
-#if defined(UINTPTR_MAX) && (UINTPTR_MAX > 0xFFFFFFFFu)
+// 64-bit hosts move 8 pixels in one 64-bit word; 32-bit hosts (PSP, 32-bit x86/ARM)
+// use two 32-bit halves, which gives identical results (-DSNPPURENDER_NATIVE64=0 to test that)
+#if defined(SNPPURENDER_NATIVE64)
+// set by the build
+#elif defined(UINTPTR_MAX) && (UINTPTR_MAX > 0xFFFFFFFFu)
 #define SNPPURENDER_NATIVE64 (TRUE)
 #else
 #define SNPPURENDER_NATIVE64 (FALSE)
 #endif
-#endif
 
-static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque);
-
-
-#if  !SNPPURENDER_CHR64 
-
-static Uint32 _SnesPPU_Tile2PalLookup[16]=
-{
-0x00000000 + 0x04040404 * 0,
-0x00000000 + 0x04040404 * 1,
-0x00000000 + 0x04040404 * 2,
-0x00000000 + 0x04040404 * 3,
-0x00000000 + 0x04040404 * 4,
-0x00000000 + 0x04040404 * 5,
-0x00000000 + 0x04040404 * 6,
-0x00000000 + 0x04040404 * 7,
-0x00000000 + 0x04040404 * 0,
-0x00000000 + 0x04040404 * 1,
-0x00000000 + 0x04040404 * 2,
-0x00000000 + 0x04040404 * 3,
-0x00000000 + 0x04040404 * 4,
-0x00000000 + 0x04040404 * 5,
-0x00000000 + 0x04040404 * 6,
-0x00000000 + 0x04040404 * 7,
-};
-
-
-
-static Uint32 _SnesPPU_Tile4PalLookup[16]=
-{
-0x00000000 + 0x10101010 * 0,
-0x00000000 + 0x10101010 * 1,
-0x00000000 + 0x10101010 * 2,
-0x00000000 + 0x10101010 * 3,
-0x00000000 + 0x10101010 * 4,
-0x00000000 + 0x10101010 * 5,
-0x00000000 + 0x10101010 * 6,
-0x00000000 + 0x10101010 * 7,
-0x00000000 + 0x10101010 * 0,
-0x00000000 + 0x10101010 * 1,
-0x00000000 + 0x10101010 * 2,
-0x00000000 + 0x10101010 * 3,
-0x00000000 + 0x10101010 * 4,
-0x00000000 + 0x10101010 * 5,
-0x00000000 + 0x10101010 * 6,
-0x00000000 + 0x10101010 * 7
-};
-
-#else
-
-static Uint64 _SnesPPU_Tile2PalLookup64[4][16]=
-{
-	{
-		0x00000000 + 0x0404040404040404 * 0,
-		0x00000000 + 0x0404040404040404 * 1,
-		0x00000000 + 0x0404040404040404 * 2,
-		0x00000000 + 0x0404040404040404 * 3,
-		0x00000000 + 0x0404040404040404 * 4,
-		0x00000000 + 0x0404040404040404 * 5,
-		0x00000000 + 0x0404040404040404 * 6,
-		0x00000000 + 0x0404040404040404 * 7,
-		0x00000000 + 0x0404040404040404 * 0,
-		0x00000000 + 0x0404040404040404 * 1,
-		0x00000000 + 0x0404040404040404 * 2,
-		0x00000000 + 0x0404040404040404 * 3,
-		0x00000000 + 0x0404040404040404 * 4,
-		0x00000000 + 0x0404040404040404 * 5,
-		0x00000000 + 0x0404040404040404 * 6,
-		0x00000000 + 0x0404040404040404 * 7,
-	},
-	{
-		0x2020202020202020 + 0x0404040404040404 * 0,
-		0x2020202020202020 + 0x0404040404040404 * 1,
-		0x2020202020202020 + 0x0404040404040404 * 2,
-		0x2020202020202020 + 0x0404040404040404 * 3,
-		0x2020202020202020 + 0x0404040404040404 * 4,
-		0x2020202020202020 + 0x0404040404040404 * 5,
-		0x2020202020202020 + 0x0404040404040404 * 6,
-		0x2020202020202020 + 0x0404040404040404 * 7,
-		0x2020202020202020 + 0x0404040404040404 * 0,
-		0x2020202020202020 + 0x0404040404040404 * 1,
-		0x2020202020202020 + 0x0404040404040404 * 2,
-		0x2020202020202020 + 0x0404040404040404 * 3,
-		0x2020202020202020 + 0x0404040404040404 * 4,
-		0x2020202020202020 + 0x0404040404040404 * 5,
-		0x2020202020202020 + 0x0404040404040404 * 6,
-		0x2020202020202020 + 0x0404040404040404 * 7,
-	},
-	{
-		0x4040404040404040 + 0x0404040404040404 * 0,
-		0x4040404040404040 + 0x0404040404040404 * 1,
-		0x4040404040404040 + 0x0404040404040404 * 2,
-		0x4040404040404040 + 0x0404040404040404 * 3,
-		0x4040404040404040 + 0x0404040404040404 * 4,
-		0x4040404040404040 + 0x0404040404040404 * 5,
-		0x4040404040404040 + 0x0404040404040404 * 6,
-		0x4040404040404040 + 0x0404040404040404 * 7,
-		0x4040404040404040 + 0x0404040404040404 * 0,
-		0x4040404040404040 + 0x0404040404040404 * 1,
-		0x4040404040404040 + 0x0404040404040404 * 2,
-		0x4040404040404040 + 0x0404040404040404 * 3,
-		0x4040404040404040 + 0x0404040404040404 * 4,
-		0x4040404040404040 + 0x0404040404040404 * 5,
-		0x4040404040404040 + 0x0404040404040404 * 6,
-		0x4040404040404040 + 0x0404040404040404 * 7,
-	},
-	{
-		0x6060606060606060 + 0x0404040404040404 * 0,
-		0x6060606060606060 + 0x0404040404040404 * 1,
-		0x6060606060606060 + 0x0404040404040404 * 2,
-		0x6060606060606060 + 0x0404040404040404 * 3,
-		0x6060606060606060 + 0x0404040404040404 * 4,
-		0x6060606060606060 + 0x0404040404040404 * 5,
-		0x6060606060606060 + 0x0404040404040404 * 6,
-		0x6060606060606060 + 0x0404040404040404 * 7,
-		0x6060606060606060 + 0x0404040404040404 * 0,
-		0x6060606060606060 + 0x0404040404040404 * 1,
-		0x6060606060606060 + 0x0404040404040404 * 2,
-		0x6060606060606060 + 0x0404040404040404 * 3,
-		0x6060606060606060 + 0x0404040404040404 * 4,
-		0x6060606060606060 + 0x0404040404040404 * 5,
-		0x6060606060606060 + 0x0404040404040404 * 6,
-		0x6060606060606060 + 0x0404040404040404 * 7,
-	},
-};
-
-
-
-static Uint64 _SnesPPU_Tile4PalLookup64[16]=
-{
-0x00000000 + 0x1010101010101010 * 0,
-0x00000000 + 0x1010101010101010 * 1,
-0x00000000 + 0x1010101010101010 * 2,
-0x00000000 + 0x1010101010101010 * 3,
-0x00000000 + 0x1010101010101010 * 4,
-0x00000000 + 0x1010101010101010 * 5,
-0x00000000 + 0x1010101010101010 * 6,
-0x00000000 + 0x1010101010101010 * 7,
-0x00000000 + 0x1010101010101010 * 0,
-0x00000000 + 0x1010101010101010 * 1,
-0x00000000 + 0x1010101010101010 * 2,
-0x00000000 + 0x1010101010101010 * 3,
-0x00000000 + 0x1010101010101010 * 4,
-0x00000000 + 0x1010101010101010 * 5,
-0x00000000 + 0x1010101010101010 * 6,
-0x00000000 + 0x1010101010101010 * 7
-};
-
-#endif
-
-
-static Uint32 _SnesPPU_Obj4PalLookup[8]=
-{
-	0x80808080 + 0x10101010 * 0,
-	0x80808080 + 0x10101010 * 1,
-	0x80808080 + 0x10101010 * 2,
-	0x80808080 + 0x10101010 * 3,
-	0x80808080 + 0x10101010 * 4,
-	0x80808080 + 0x10101010 * 5,
-	0x80808080 + 0x10101010 * 6,
-	0x80808080 + 0x10101010 * 7
-};
-
-
-
-
-//////////////////////////////////////////////////////////////////////////
-//////////////////////////////////////////////////////////////////////////
-
+// palette bits are the same in every pixel: a palette number times one of these
+#define SNPPU_PAL2	0x04040404u
+#define SNPPU_PAL4	0x10101010u
+#define SNPPU_PALBG	0x20202020u		// mode 0: each background has 32 colors of its own
+#define SNPPU_PALOBJ	0x80808080u
 
 
 static void _MosaicBG8(Uint8 *pLine, Int32 nPixels, Uint32 uMosaic)
 {
 	Int32 nMosaic;
 
-	PROF_ENTER("MosiacBG8");
+	PROF_ENTER("MosaicBG8");
 
 	switch (uMosaic)
 	{
@@ -244,7 +74,7 @@ static void _MosaicBG8(Uint8 *pLine, Int32 nPixels, Uint32 uMosaic)
 
 	}
 
-	PROF_LEAVE("MosiacBG8");
+	PROF_LEAVE("MosaicBG8");
 }
 
 
@@ -253,7 +83,7 @@ static void _MosaicBGPlanar(Uint8 *pLine, Int32 nTotalPixels, Uint32 uMosaic)
 	Int32 nMosaic;
 	Int32 nPixels=0;
 
-	PROF_ENTER("MosiacBGPlanar");
+	PROF_ENTER("MosaicBGPlanar");
 
 	switch (uMosaic)
 	{
@@ -297,219 +127,10 @@ static void _MosaicBGPlanar(Uint8 *pLine, Int32 nTotalPixels, Uint32 uMosaic)
 			}
 		}
 	}
-	PROF_LEAVE("MosiacBGPlanar");
+	PROF_LEAVE("MosaicBGPlanar");
 }
 
 
-
-
-// render 8
-
-
-void _ClearLine8(Uint8 *pLine8, Uint8 *pLineP, Int32 nPixels, Uint8 uColor, Uint32 uBGMask)
-{
-	while (nPixels > 0)
-	{
-		pLine8[0] = uColor;
-		pLineP[0] = uBGMask;
-
-		pLine8++;
-		pLineP++;
-		nPixels--;
-	}
-
-}
-
-void _ClearLine8(Uint8 *pLine8, Int32 nPixels, Uint8 uColor)
-{
-	while (nPixels > 0)
-	{
-		pLine8[0] = uColor;
-
-		pLine8++;
-		nPixels--;
-	}
-
-}
-
-#if !SNPPURENDER_CHR64
-
-static void _FetchCHR2(Uint16 *pVram, Uint32 uBaseAddr, SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
-{
-	SNPPUBg8FlipT *pFlip;
-
-	PROF_ENTER("_FetchCHR2");
-	while (nTiles > 0)
-	{
-		SnesPPUTile2T *pTile2;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1;
-		Uint32 uTile0, uTile1;
-		Uint32 uMask;
-		SnesChrLookupT *pLookup;
-		Uint8 *pHFlip;
-
-		pFlip = &_FlipTable8[pTiles->uFlip];
-
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 8) & 0x7FFF;
-
-		// get pointer to tile data (y flipped)
-		pTile2 = (SnesPPUTile2T *)(pVram + uTileAddr + (uScrollY ^ pFlip->uFlipXOR));
-
-		// get tile plane bits
-		uPlane0 = pTile2->uPlane01[0][0];
-		uPlane1 = pTile2->uPlane01[0][1];
-
-		pLookup = pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-		uMask = uPlane0 | uPlane1;
-		uMask = pHFlip[uMask];
-
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
-
-		// get palette bits
-		uTile0  = 
-		uTile1  = _SnesPPU_Tile2PalLookup[pTiles->uPal];
-
-		// decode tile
-		uTile0 |= (*pLookup)[uPlane0][0] << 0;
-		uTile1 |= (*pLookup)[uPlane0][1] << 0;
-
-		uTile0 |= (*pLookup)[uPlane1][0] << 1;
-		uTile1 |= (*pLookup)[uPlane1][1] << 1;
-
-		// store tile data
-		((Uint32 *)pDest)[0] = uTile0;
-		((Uint32 *)pDest)[1] = uTile1;
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
-	}
-	PROF_LEAVE("_FetchCHR2");
-
-}
-
-
-
-
-
-
-
-static void _FetchCHR4(Uint16 *pVram, Uint32 uBaseAddr, SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
-{
-	SNPPUBg8FlipT *pFlip;
-
-	PROF_ENTER("_FetchCHR4");
-
-	while (nTiles > 0)
-	{
-		SnesPPUTile4T *pTile4;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1, uPlane2, uPlane3;
-		Uint32 uTile0, uTile1;
-		Uint32 uMask;
-		SnesChrLookupT *pLookup;
-		Uint8 *pHFlip;
-
-		pFlip = &_FlipTable8[pTiles->uFlip];
-
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 16) & 0x7FFF;
-
-		// get pointer to tile data (y flipped)
-		pTile4 = (SnesPPUTile4T *)(pVram + uTileAddr + (uScrollY ^ pFlip->uFlipXOR));
-
-		// get tile plane bits
-		uPlane0 = pTile4->uPlane01[0][0];
-		uPlane1 = pTile4->uPlane01[0][1];
-		uPlane2 = pTile4->uPlane23[0][0];
-		uPlane3 = pTile4->uPlane23[0][1];
-
-		pLookup = pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-
-		// create mask
-		uMask = uPlane0 | uPlane1 | uPlane2 | uPlane3;
-		uMask = pHFlip[uMask];
-
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
-
-		// get palette bits
-		uTile0  = 
-		uTile1  = _SnesPPU_Tile4PalLookup[pTiles->uPal];
-
-		// decode tile
-		uTile0 |= (*pLookup)[uPlane0][0] << 0;
-		uTile1 |= (*pLookup)[uPlane0][1] << 0;
-
-		uTile0 |= (*pLookup)[uPlane1][0] << 1;
-		uTile1 |= (*pLookup)[uPlane1][1] << 1;
-
-		uTile0 |= (*pLookup)[uPlane2][0] << 2;
-		uTile1 |= (*pLookup)[uPlane2][1] << 2;
-
-		uTile0 |= (*pLookup)[uPlane3][0] << 3;
-		uTile1 |= (*pLookup)[uPlane3][1] << 3;
-
-		// store tile data
-		((Uint32 *)pDest)[0] = uTile0;
-		((Uint32 *)pDest)[1] = uTile1;
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
-	}
-	PROF_LEAVE("_FetchCHR4");
-}
-
-
-
-
-static void _FetchCHR(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,Uint8 *pMask)
-{
-	Uint32 uScrollY;
-
-	if (pBGInfo->uMosaic > 0)
-	{
-		iLine /= pBGInfo->uMosaic + 1;
-		iLine *= pBGInfo->uMosaic + 1;
-	}
-
-	uScrollY = pBGInfo->uScrollY + iLine;
-	switch (pBGInfo->uBitDepth)
-	{
-	case 2:
-		// fetch chr (2-bit)
-		_FetchCHR2(pPPU->GetVramPtr(0), pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
-		break;
-	case 4:
-		// fetch chr (4-bit)
-		_FetchCHR4(pPPU->GetVramPtr(0), pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
-		break;
-	}
-
-	if (pBGInfo->uMosaic > 0)
-	{
-		_MosaicBG8(pLine + (pBGInfo->uScrollX & 7), 256, pBGInfo->uMosaic + 1);
-	}
-
-}
-
-
-#else
-
-
-//
-//
-//
 
 
 static _INLINE Uint32 _ByteSwap32(Uint32 uVal)
@@ -550,385 +171,176 @@ static void _DecodeTile(const Uint16 *pVram, SnesTileCacheT *pCache, Uint32 uFmt
 	pCache->pStale[uFmt][uTile] = 0;
 }
 
-// fetches one row of nTiles background tiles through the tile cache. FMT is the
-// format, SHIFT the tile size in words as a power of two (3, 4, 5 for 2, 4, 8 bits
-// per pixel), and PAL whether palette bits are added
-template <Uint32 FMT, Uint32 SHIFT, Bool PAL>
-static void _FetchCHRCached(const Uint16 *pVram, SnesTileCacheT *pCache,
-	Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask,
-	const Uint64 *pPalLookup)
+// one row of a tile from the cache, in screen order; returns the mask of its opaque pixels
+static _INLINE Uint32 _FetchTileRow(const Uint16 *pVram, SnesTileCacheT *pCache, Uint32 uFmt, Uint32 uTile, Uint32 uRow, Uint32 bHFlip, Uint32 *pPix)
 {
-	const Uint8 *pStale = pCache->pStale[FMT];
-	const Uint32 *pPixels = pCache->pPixels[FMT];
-	const Uint8 *pOpaque = pCache->pOpaque[FMT];
-	Uint32 uBaseTile = uBaseAddr >> SHIFT;	// the character base is a multiple of 4K words
+	Uint32 uIndex = uTile * 8 + uRow;
+	const Uint32 *pPixels = pCache->pPixels[uFmt] + uIndex * 2;
 
-	for (; nTiles > 0; nTiles--, pTiles++, pDest += 8, pMask++)
+	if (pCache->pStale[uFmt][uTile])
+	{
+		_DecodeTile(pVram, pCache, uFmt, uTile);
+	}
+	if (bHFlip)
+	{
+		pPix[0] = _ByteSwap32(pPixels[1]);
+		pPix[1] = _ByteSwap32(pPixels[0]);
+		return pCache->pOpaque[uFmt][uIndex];
+	}
+	pPix[0] = pPixels[0];
+	pPix[1] = pPixels[1];
+	return _SnesPPU_HFlipLookup[1][pCache->pOpaque[uFmt][uIndex]];
+}
+
+// Fetches one row of nTiles background tiles through the tile cache. FMT is the format and SHIFT
+// the tile size in words as a power of two (3, 4, 5 for 2, 4, 8 bits per pixel). pMask gets the
+// opaque pixels of each tile, and SNPPU_BGPLANE_SIZE bytes on those of high priority.
+template <Uint32 FMT, Uint32 SHIFT>
+static void _FetchCHR(const Uint16 *pVram, SnesTileCacheT *pCache, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles,
+	Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask, Uint32 uPalBase, Uint32 uPalMul)
+{
+	Uint32 uBaseTile = uBaseAddr >> SHIFT;	// the character base is a multiple of 4K words
+	Uint32 *pDest32 = (Uint32 *)pDest;
+
+	for (; nTiles > 0; nTiles--, pTiles++, pDest32 += 2, pMask++)
 	{
 		Uint32 uFlip = pTiles->uFlip;
 		Uint32 uTile = (uBaseTile + pTiles->uTile) & (0x7FFF >> SHIFT);
-		// the row is always 0..7: with offset-per-tile uScrollY is 0, otherwise uOffsetY is 0
-		Uint32 uRow = ((uScrollY + pTiles->uOffsetY) & 7) ^ ((uFlip & 2) ? 7 : 0);
-		Uint32 uIndex = uTile * 8 + uRow;
-		Uint32 uPix0, uPix1, uMask;
+		// the row is always 0..7: with FetchBGTiles uScrollY is 0, otherwise uOffsetY is 0
+		Uint32 uRow = (uScrollY + pTiles->uOffsetY) ^ ((uFlip & 2) ? 7 : 0);
+		Uint32 uPix[2];
+		Uint32 uMask = _FetchTileRow(pVram, pCache, FMT, uTile, uRow, uFlip & 1, uPix);
 
-		if (pStale[uTile])
+		pMask[0] = (Uint8)uMask;
+		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? (Uint8)uMask : 0;
+
+		if (uMask)		// the pixels of an empty row are never looked at
 		{
-			_DecodeTile(pVram, pCache, FMT, uTile);
+			Uint32 uPal = uPalBase + (pTiles->uPal & 7) * uPalMul;
+			pDest32[0] = uPix[0] | uPal;
+			pDest32[1] = uPix[1] | uPal;
 		}
+	}
+}
 
-		// pixels and the mask of opaque pixels, in screen order
-		if (uFlip & 1)
+// Modes 5 and 6: each tile map entry is two tiles side by side, 16 half pixels. The even ones go
+// to the sub screen and the odd ones to the main screen.
+static void _FetchCHRHires(const Uint16 *pVram, SnesTileCacheT *pCache, Uint32 uBitDepth, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles,
+	Uint8 *pMain, Uint8 *pMainMask, Uint8 *pSub, Uint8 *pSubMask)
+{
+	Uint32 uFmt     = (uBitDepth == 4) ? SNPPU_TILEFMT_4BPP : SNPPU_TILEFMT_2BPP;
+	Uint32 uShift   = (uBitDepth == 4) ? 4 : 3;
+	Uint32 uPalMul  = (uBitDepth == 4) ? 0x10 : 0x04;
+
+	for (; nTiles > 0; nTiles--, pTiles++, pMainMask++, pSubMask++)
+	{
+		Uint32 uFlip = pTiles->uFlip;
+		Uint32 uRow  = pTiles->uOffsetY ^ ((uFlip & 2) ? 7 : 0);
+		Uint32 uPal  = (pTiles->uPal & 7) * uPalMul;
+		Uint32 uMain = 0, uSub = 0;
+		union {Uint32 u32[4]; Uint8 u8[16];} Pix;
+
+		for (Uint32 i = 0; i < 2; i++)
 		{
-			uPix0 = _ByteSwap32(pPixels[uIndex * 2 + 1]);
-			uPix1 = _ByteSwap32(pPixels[uIndex * 2 + 0]);
-			uMask = _SnesPPU_HFlipLookup[0][pOpaque[uIndex]];
+			Uint32 uTile = ((uBaseAddr >> uShift) + pTiles->uTile + (i ^ (uFlip & 1))) & (0x7FFF >> uShift);
+			_FetchTileRow(pVram, pCache, uFmt, uTile, uRow, uFlip & 1, &Pix.u32[i * 2]);
 		}
-		else
+		for (Uint32 i = 0; i < 8; i++)
 		{
-			uPix0 = pPixels[uIndex * 2 + 0];
-			uPix1 = pPixels[uIndex * 2 + 1];
-			uMask = _SnesPPU_HFlipLookup[1][pOpaque[uIndex]];
+			Uint8 uEven = Pix.u8[i * 2], uOdd = Pix.u8[i * 2 + 1];
+			if (uEven) uSub  |= 1 << i;
+			if (uOdd)  uMain |= 1 << i;
+			*pSub++  = (Uint8)(uEven | uPal);
+			*pMain++ = (Uint8)(uOdd | uPal);
 		}
+		pMainMask[0] = (Uint8)uMain;
+		pSubMask[0]  = (Uint8)uSub;
+		pMainMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? (Uint8)uMain : 0;
+		pSubMask[SNPPU_BGPLANE_SIZE]  = (pTiles->uPal & 8) ? (Uint8)uSub : 0;
+	}
+}
 
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
 
-		if (PAL)
+// Copies the pixels of a background that are set in pBGMask to the line. FIRST: nothing is on the
+// line yet, so the other pixels become 0.
+template <Bool FIRST>
+static void _RenderBGData(Uint8 *pLine8, const Uint8 *pSrc8, const SNMaskT *pBGMask, Uint32 uScrollX)
+{
+	const Uint8 *pMaskData = pBGMask->uMask8;
+#if SNPPURENDER_NATIVE64
+	pSrc8 += uScrollX & 7;
+	for (Int32 i = 0; i < 256; i += 8)
+	{
+		Uint32 uMask = *pMaskData++;
+		Uint64 uSrc, uDest, uBytes;
+
+		if (uMask == 0)
 		{
-			// palette bits (the same byte in every pixel)
-			Uint32 uPal = (Uint32)pPalLookup[pTiles->uPal];
-			uPix0 |= uPal;
-			uPix1 |= uPal;
+			if (FIRST) memset(pLine8 + i, 0, 8);
+			continue;
 		}
-		((Uint32 *)pDest)[0] = uPix0;
-		((Uint32 *)pDest)[1] = uPix1;
-	}
-}
-
-static void _FetchCHR2_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask, const Uint64 *pPalLookup)
-{
-	PROF_ENTER("_FetchCHR2_64");
-	_FetchCHRCached<SNPPU_TILEFMT_2BPP, 3, TRUE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, pPalLookup);
-	PROF_LEAVE("_FetchCHR2_64");
-}
-
-static void _FetchCHR4_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
-{
-	PROF_ENTER("_FetchCHR4_64");
-	_FetchCHRCached<SNPPU_TILEFMT_4BPP, 4, TRUE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, _SnesPPU_Tile4PalLookup64);
-	PROF_LEAVE("_FetchCHR4_64");
-}
-
-static void _FetchCHR8_64(SnesPPU *pPPU, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
-{
-	PROF_ENTER("_FetchCHR8_64");
-	_FetchCHRCached<SNPPU_TILEFMT_8BPP, 5, FALSE>(pPPU->GetVramPtr(0), pPPU->GetTileCache(), uBaseAddr, pTiles, nTiles, uScrollY, pDest, pMask, NULL);
-	PROF_LEAVE("_FetchCHR8_64");
-}
-
-
-static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,Uint8 *pMask, Bool bOffset)
-{
-	Uint32 uScrollY = 0;
-
-	if (pBGInfo->uMosaic > 0)
-	{
-		iLine /= pBGInfo->uMosaic + 1;
-		iLine *= pBGInfo->uMosaic + 1;
-	}
-
-	if (!bOffset)
-	{
-		uScrollY = pBGInfo->uScrollY + iLine;
-	}
-
-	switch (pBGInfo->uBitDepth)
-	{
-	case 2:
-		// fetch chr (2-bit)
-		_FetchCHR2_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask, _SnesPPU_Tile2PalLookup64[pBGInfo->uPalBase]);
-		break;
-	case 4:
-		// fetch chr (4-bit)
-		_FetchCHR4_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
-		break;
-	case 8:
-		// fetch chr (8-bit)
-		_FetchCHR8_64(pPPU, pBGInfo->uChrAddr, pTiles, nTiles, uScrollY & 7, pLine, pMask);
-		break;
-	}
-
-	if (pBGInfo->uMosaic > 0)
-	{
-		_MosaicBG8(pLine + (pBGInfo->uScrollX & 7), 256, pBGInfo->uMosaic + 1);
-	}
-}
-
-#endif
-
-//#endif
-
-
-#if CODE_PLATFORM == CODE_PS2
-
-
-
-static void _RenderBGData_O(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
-{
-	Uint16 *pMaskData;
-	SnesChrLookup64T *pLookup64 = (SnesChrLookup64T *)&_SnesPPU_PlaneLookup[1];
-
-	pSrc8    += (uScrollX & 7);
-	pMaskData = (Uint16 *)pBGMask->uMask8;
-
-	__asm__ (
-		"mtsab      %0,0     \n"
-		: : "r" (pSrc8)
-		);    
-
-	while (nTiles > 0)
-	{
-		Uint32 uMask;
-
-		// fetch mask half-worde for 16 pixels
-		uMask = *pMaskData;
-		pMaskData++;
-
-		// write 0 to output
-		__asm__ (
-			"sq        $0,0x00(%0)     \n"
-			: : "r" (pLine8)
-			);    
-
-		if (uMask)
+		memcpy(&uSrc, pSrc8 + i, 8);
+		if (uMask != 0xFF)
 		{
-			Uint128 uSrc0, uSrc1;
-
-			__asm__ (
-				"lq        %0,0x00(%2)     \n"
-				"lq        %1,0x10(%2)     \n"
-				"qfsrv     %0,%1,%0       \n"
-				: "=r" (uSrc0),"=r" (uSrc1)
-				: "r" (pSrc8)
-				);    
-
-			if (uMask!=0xFFFF)
+			memcpy(&uBytes, _SnesPPU_PlaneLookup[1][uMask], 8);
+			uBytes *= 0xFF;
+			uSrc &= uBytes;
+			if (!FIRST)
 			{
-				Uint64 uMask0,uMask1;
-
-				uMask0 = (*pLookup64)[uMask & 0xFF];
-				uMask1 = (*pLookup64)[uMask >> 8];
-
-				__asm__ (
-					"pcpyld     %0,%1,%0        \n" // combine mask0, mask1
-					"pceqb      %0,%0,$0        \n"
-					"por        %2,%2,%0        \n" // uSrc0   |= uMask0;
-					"pxor       %2,%2,%0        \n" // uSrc0   ^= uMask0;
-					: "+r" (uMask0), "+r" (uMask1), "+r" (uSrc0)
-					);    
+				memcpy(&uDest, pLine8 + i, 8);
+				uSrc |= uDest & ~uBytes;
 			}
-
-			((Uint128 *)pLine8)[0] = uSrc0; 
 		}
-
-		pSrc8+=16;
-		pLine8+=16;
-		nTiles-=2;
+		memcpy(pLine8 + i, &uSrc, 8);
 	}
-}
-
-static void _RenderBGData(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
-{
-	Uint16 *pMaskData;
-	SnesChrLookup64T *pLookup64 = (SnesChrLookup64T *)&_SnesPPU_PlaneLookup[1];
-
-	pSrc8    += (uScrollX & 7);
-	pMaskData = (Uint16 *)pBGMask->uMask8;
-
-    __asm__ (
-    	"mtsab      %0,0     \n"
-    	: : "r" (pSrc8)
-     );    
-
-	while (nTiles > 0)
-	{
-		Uint32 uMask;
-
-		// fetch mask half-worde for 16 pixels
-		uMask = *pMaskData;
-        pMaskData++;
-
-		if (uMask)
-		{
-			Uint128 uSrc0, uSrc1;
-
-    	    __asm__ (
-    	        "lq        %0,0x00(%2)     \n"
-    	        "lq        %1,0x10(%2)     \n"
-    	        "qfsrv     %0,%1,%0       \n"
-    	        : "=r" (uSrc0),"=r" (uSrc1)
-    	        : "r" (pSrc8)
-    	     );    
-
-			if (uMask!=0xFFFF)
-			{
-                Uint64 uMask0,uMask1;
-                Uint128 uDest0;
-
-                uMask0 = (*pLookup64)[uMask & 0xFF];
-                uMask1 = (*pLookup64)[uMask >> 8];
-
-    	        __asm__ (
-        	        "lq         %3,0x00(%4)     \n" // load uDest0
-                    "pcpyld     %0,%1,%0        \n" // combine mask0, mask1
-                    "pceqb      %0,%0,$0        \n"
-                    "pand       %3,%3,%0        \n" // uDest0  &= uMask0;
-                    "por        %2,%2,%0        \n" // uSrc0   |= uMask0;
-                    "pxor       %2,%2,%0        \n" // uSrc0   ^= uMask0;
-                    "por        %2,%2,%3        \n" // uSrc0   |= uDest0;
-
-    	            : "+r" (uMask0), "+r" (uMask1), "+r" (uSrc0), "=r" (uDest0)
-                    : "r" (pLine8)
-    	         );    
-
-			}
-
-			((Uint128 *)pLine8)[0] = uSrc0; 
-		}
-
-		pSrc8+=16;
-		pLine8+=16;
-		nTiles-=2;
-	}
-}
-
-
 #else
+	const Uint32 *pSrc = (const Uint32 *)(pSrc8 + (uScrollX & 4));
+	Uint32 *pLine = (Uint32 *)pLine8;
+	Uint32 uShift = (uScrollX & 3) << 3;
 
-#define RENDERBGPIXEL(_y,_x)\
-	if (uMask&(1<<(_x))) pLine8[_x] = (_y) >> (_x*8); 
-
-static void _RenderBGData(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
-{
-	Uint8 *pMaskData;
-	Uint32 uShift, uInvShift;
-
-	//memcpy(pLine8, pSrc8 + (uScrollX &7), 256);
-
-	pSrc8    += (uScrollX & 4);
-	uShift    = (uScrollX & 3) << 3;
-	uInvShift = 32 - uShift;
-
-	pMaskData = pBGMask->uMask8;
-	if (uShift == 0)
+	for (Int32 i = 0; i < 32; i++, pSrc += 2, pLine += 2)
 	{
-		while (nTiles > 0)
+		Uint32 uMask = *pMaskData++;
+		Uint32 t0, t1;
+
+		if (uMask == 0)
 		{
-			Uint32 uMask;
-
-			// fetch mask byte
-			uMask = *pMaskData++;
-
-			if (uMask)
-			{
-				Uint32 t0,t2;
-				t0 = ((Uint32 *)pSrc8)[0];
-				t2 = ((Uint32 *)pSrc8)[1];
-				pSrc8+=8;
-
-				if (uMask==0xFF)
-				{
-					((Uint32 *)pLine8)[0] = t0; 
-					((Uint32 *)pLine8)[1] = t2; 
-					pLine8+=8;
-				} else
-				{
-					if (uMask&(1<<0)) pLine8[0] = t0 >> (0*8); 
-					if (uMask&(1<<1)) pLine8[1] = t0 >> (1*8); 
-					if (uMask&(1<<2)) pLine8[2] = t0 >> (2*8); 
-					if (uMask&(1<<3)) pLine8[3] = t0 >> (3*8); 
-					if (uMask&(1<<4)) pLine8[4] = t2 >> (0*8); 
-					if (uMask&(1<<5)) pLine8[5] = t2 >> (1*8); 
-					if (uMask&(1<<6)) pLine8[6] = t2 >> (2*8); 
-					if (uMask&(1<<7)) pLine8[7] = t2 >> (3*8); 
-					pLine8+=8;
-				}
-			}  else
-			{
-				pSrc8+=8;
-				pLine8+=8;
-			}
-
-			nTiles--;
+			if (FIRST) pLine[0] = pLine[1] = 0;
+			continue;
 		}
-	} else
-	{
-
-		while (nTiles > 0)
+		t0 = pSrc[0];
+		t1 = pSrc[1];
+		if (uShift)
 		{
-			Uint32 uMask;
-			Uint32 t0,t1,t2,t3;
-
-			// fetch mask byte
-			uMask = *pMaskData++;
-
-			if (uMask)
-			{
-				t0 = ((Uint32 *)pSrc8)[0];
-				t1 = 
-				t2 = ((Uint32 *)pSrc8)[1];
-				t3 = ((Uint32 *)pSrc8)[2];
-				pSrc8+=8;
-
-				t0 >>= uShift;
-				t1 <<= uInvShift;
-				t0|=t1;
-
-				t2 >>= uShift;
-				t3 <<= uInvShift;
-				t2|=t3;
-
-				if (uMask==0xFF)
-				{
-					((Uint32 *)pLine8)[0] = t0; 
-					((Uint32 *)pLine8)[1] = t2; pLine8+=8;
-				} else
-				{
-					if (uMask&(1<<0)) pLine8[0] = t0 >> (0*8); 
-					if (uMask&(1<<1)) pLine8[1] = t0 >> (1*8); 
-					if (uMask&(1<<2)) pLine8[2] = t0 >> (2*8); 
-					if (uMask&(1<<3)) pLine8[3] = t0 >> (3*8); 
-					if (uMask&(1<<4)) pLine8[4] = t2 >> (0*8); 
-					if (uMask&(1<<5)) pLine8[5] = t2 >> (1*8); 
-					if (uMask&(1<<6)) pLine8[6] = t2 >> (2*8); 
-					if (uMask&(1<<7)) pLine8[7] = t2 >> (3*8); 
-					pLine8+=8;
-				}
-			}  else
-			{
-				pSrc8+=8;
-				pLine8+=8;
-			}
-
-			nTiles--;
+			t0 = (t0 >> uShift) | (t1 << (32 - uShift));
+			t1 = (t1 >> uShift) | (pSrc[2] << (32 - uShift));
 		}
+		if (uMask != 0xFF)
+		{
+			Uint32 m0 = _SnesPPU_PlaneLookup[1][uMask][0];
+			Uint32 m1 = _SnesPPU_PlaneLookup[1][uMask][1];
+			m0 = (m0 << 8) - m0;	// 1 -> 0xFF in every byte
+			m1 = (m1 << 8) - m1;
+			t0 &= m0;
+			t1 &= m1;
+			if (!FIRST)
+			{
+				t0 |= pLine[0] & ~m0;
+				t1 |= pLine[1] & ~m1;
+			}
+		}
+		pLine[0] = t0;
+		pLine[1] = t1;
 	}
-}
-
-
-static void _RenderBGData_O(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
-{
-	memset(pLine8, 0, 256);
-	_RenderBGData(pLine8, pSrc8, pBGMask, uScrollX, nTiles);
-}
-
-
 #endif
+}
 
 
-
-static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT *pWindow, Uint32 uBitDepth, SNMaskT *pAddSubMask, Uint8 bAddSubMask, SNMaskT *pBGPri, SNMaskT *pExtraMask, Uint32 uPriority, Bool &bRendered, Uint32 uScrollX)
+// Draws a background over those already on the line. uPriority says how its two priorities rank
+// against the other backgrounds, and thus which sprites the pixels hide: the bits LAYER0/LAYER1 of a
+// pixel are 0 (hides none), 1, 2 or 3 as it hides sprites of priority 0, 0-1 or 0-2. In modes 2-7
+// (4 and 5) LAYER1 is the high bit too.
+static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT *pWindow, Uint32 uBitDepth, SNMaskT *pAddSubMask, Uint8 bAddSubMask, SNMaskT *pBGPri, SNMaskT *pExtraMask, Uint32 uPriority, Bool &bRendered, Uint32 uScrollX, SNMaskT *pDrawn)
 {
 	if (uBitDepth!=0)
 	{
@@ -1017,21 +429,6 @@ static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT
 			SNMaskBool(&pLine[SNPPU_BGPLANE_LAYER1], pBGPri, true);
 			break;
 
-		case 7:
-			// lo = 10
-			//SNMaskSet(&pLine[SNPPU_BGPLANE_LAYER0]);
-			//SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER1]);
-			//SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER0]);
-			//SNMaskCopy(&pLine[SNPPU_BGPLANE_LAYER1], pBGPri);
-//			SNMaskCopy(&pLine[SNPPU_BGPLANE_LAYER0], &BGMask);
-
-	// contra 3 = happy
-			SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER0]);
-			SNMaskCopy(&pLine[SNPPU_BGPLANE_LAYER1], pBGPri);
-	// bgpri = 0 sadv
-//			SNMaskCopy(&pLine[SNPPU_BGPLANE_LAYER0], &BGMask);
-//			SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER1]);
-			break;
 		}
 
 		if (pAddSubMask)
@@ -1041,114 +438,66 @@ static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT
 		}
 
 
+		if (pDrawn) SNMaskCopy(pDrawn, &BGMask);
+
+		PROF_ENTER("_RenderBGData");
 		if (!bRendered)
 		{
-			// render it
-			PROF_ENTER("_RenderBGData_O");
-			_RenderBGData_O(pLine8, (Uint8 *)pBGPlane, &BGMask, uScrollX, 32);
-			PROF_LEAVE("_RenderBGData_O");
+			_RenderBGData<TRUE>(pLine8, (Uint8 *)pBGPlane, &BGMask, uScrollX);
 			bRendered = TRUE;
 		} else
 		{
-			// render it
-			PROF_ENTER("_RenderBGData");
-			_RenderBGData(pLine8, (Uint8 *)pBGPlane, &BGMask, uScrollX, 32);
-			PROF_LEAVE("_RenderBGData");
+			_RenderBGData<FALSE>(pLine8, (Uint8 *)pBGPlane, &BGMask, uScrollX);
 		}
-
+		PROF_LEAVE("_RenderBGData");
 	}
 }
 
 
-
-static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList, SnesRenderObj8T *pObjLine, Int32 MaxObj8Line, Int32 iLine, Uint32 uBaseAddr, Uint32 uNameSelect, Uint16 *pVram, SnesTileCacheT *pCache)
+// Fetches the sprite tiles of a line, from the last sprite of the line's list to the first, until the
+// limit of 34 is reached: when there are too many, the sprites of highest priority go missing.
+static Int32 _FetchOBJ(const SnesRenderObjT *pObjBase, const Uint8 *pObjList, Int32 nObjList, SnesRenderObj8T *pObjLine, Int32 MaxObj8Line, Int32 iLine, Uint32 uBaseAddr, Uint32 uNameSelect, Bool bInterlace, Uint32 uField, const Uint16 *pVram, SnesTileCacheT *pCache)
 {
 	Int32 nObjLine = 0;
-	Uint8 *pStale = pCache->pStale[SNPPU_TILEFMT_4BPP];
-	const Uint32 *pPixels = pCache->pPixels[SNPPU_TILEFMT_4BPP];
-	const Uint8 *pOpaque = pCache->pOpaque[SNPPU_TILEFMT_4BPP];
 
 	while (--nObjList >= 0)
 	{
-		SnesRenderObjT *pObj;
+		const SnesRenderObjT *pObj = pObjBase + pObjList[nObjList];
+		Uint32 nTiles = pObj->uSize >> 3;
+		Uint32 bHFlip = pObj->bHFlip;
+		Uint32 uPal = SNPPU_PALOBJ + pObj->uPal * SNPPU_PAL4;
 		Int32 ObjX, ObjY;
-		Uint32 uSize;
-		Int32 iDeltaX;
-
-        // get pointer to obj
-		pObj = pObjBase + pObjList[nObjList];
-
-		uSize = pObj->uSize;
+		Uint32 uTile, uTileAddr;
+		Bool bCountAll;
 
 		// get obj position
-		ObjX = pObj->uPosX;
-		ObjX<<=32-9;
-		ObjX>>=32-9;
-		ObjY = iLine - pObj->uPosY;
-		ObjY^= pObj->uVXOR;
-		ObjY&= pObj->uSize - 1;
+		ObjX = pObj->uPosX & 0x1FF;
+		if (ObjX >= 256) ObjX -= 512;
+		bCountAll = (ObjX == -256);		// off the screen, but not to the hardware
+		ObjY = (iLine - pObj->uPosY) & 0xFF;
+		if (bInterlace) ObjY = ObjY * 2 + uField;
+		ObjY ^= pObj->uVXOR;
+		ObjY &= pObj->uHeight - 1;
 
-		Uint32 uTileAddr;
-		Uint32 uTile0, uTile1;
-		Uint8 *pHFlip;
-		Uint32 uTile;
-		Bool bHFlip = pObj->bHFlip;
-
-		if (bHFlip)
-		{
-			pHFlip  = _SnesPPU_HFlipLookup[0];
-
-			ObjX += uSize - 8;
-			iDeltaX = -8;
-		} else
-		{
-			pHFlip  = _SnesPPU_HFlipLookup[1];
-			iDeltaX = 8;
-		}
-
+		// The tiles of a sprite are a rectangle in a table of 16 x 16: rows and columns wrap around
+		// in it. The second table (tile bit 8) can be moved by the name select.
 		uTile = pObj->uTile;
-		uTile+= (ObjY>>3) << 4;
+		uTile = (uTile & 0x10F) | ((uTile + ((ObjY >> 3) << 4)) & 0xF0);
+		uTileAddr = uBaseAddr;
+		if (uTile & 0x100) uTileAddr += uNameSelect;
+		uTileAddr = (uTileAddr >> 4) + (uTile & 0x1F0);
 
-		// calculate tile address
-		uTileAddr = uBaseAddr + uTile * 16;
-		if (uTile & 0x100)
+		for (Uint32 iTile = 0; iTile < nTiles; iTile++, ObjX += 8)
 		{
-			// apply name select
-			uTileAddr += uNameSelect;
-		}
-
-		// first tile of the row in the decoded tile cache, and the row within it
-		Uint32 uCacheTile = (uTileAddr & 0x7FFF) >> 4;
-		Uint32 uRow = ObjY & 7;
-
-		while (uSize > 0)
-		{
-			if (ObjX >= -8 && ObjX < 256)
+			if ((ObjX > -8 && ObjX < 256) || bCountAll)
 			{
-				Uint32 uIndex = (uCacheTile & 0x7FF) * 8 + uRow;
-				Uint32 uPal = _SnesPPU_Obj4PalLookup[pObj->uPal];
+				Uint32 uColumn = bHFlip ? (nTiles - 1 - iTile) : iTile;
+				Uint32 *pPix = (Uint32 *)pObjLine->uData;
 
-				if (pStale[uCacheTile & 0x7FF])
-				{
-					_DecodeTile(pVram, pCache, SNPPU_TILEFMT_4BPP, uCacheTile & 0x7FF);
-				}
-
-				// pixels with palette bits, reversed for a horizontally flipped sprite
-				if (bHFlip)
-				{
-					uTile0 = uPal | _ByteSwap32(pPixels[uIndex * 2 + 1]);
-					uTile1 = uPal | _ByteSwap32(pPixels[uIndex * 2 + 0]);
-				}
-				else
-				{
-					uTile0 = uPal | pPixels[uIndex * 2 + 0];
-					uTile1 = uPal | pPixels[uIndex * 2 + 1];
-				}
-
-				// store tile data
-				((Uint32 *)pObjLine->uData)[0] = uTile0;
-				((Uint32 *)pObjLine->uData)[1] = uTile1;
-				pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = pHFlip[pOpaque[uIndex]];
+				pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = (Uint8)_FetchTileRow(pVram, pCache, SNPPU_TILEFMT_4BPP,
+					(uTileAddr + ((uTile + uColumn) & 0xF)) & 0x7FF, ObjY & 7, bHFlip, pPix);
+				pPix[0] |= uPal;
+				pPix[1] |= uPal;
 
 				// store objline
 				pObjLine->uPri  = pObj->uPri;
@@ -1158,16 +507,7 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 				nObjLine++;
 				if (nObjLine >= MaxObj8Line) return nObjLine;
 			}
-
-			ObjX += iDeltaX;
-			uSize -= 8;
-
-			uCacheTile++;
 		}
-
-		// next obj
-//		pObjList++;
-//		nObjList--;
 	}
 
 	return nObjLine;
@@ -1176,7 +516,7 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 #define OBJPIXEL(_x)	\
 	if (uMask0 & (0x1<<_x)) {pDest8[_x] = pObj->uData[_x]; }
 
-static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *pObjLine, Int32 nObjLine,  const SNMaskT *pWindow, SNMaskT *pMask, SNMaskT *pAddSubMask, Bool bAddSubMask)
+static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *pObjLine, Int32 nObjLine,  const SNMaskT *pWindow, SNMaskT *pMask, SNMaskT *pAddSubMask, Uint32 bAddSubMask, SNMaskT *pDirect)
 {
 	union { Uint32 u32[8 + 8]; SNMaskT m[2]; } ObjMaskBuf;
 	Uint32 *ObjMask = ObjMaskBuf.u32;
@@ -1302,6 +642,13 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 				pAddSubMask->uMask32[(iPosX >> 5) + 1] &= ~uMask1;
 			}
 
+			if (pDirect)
+			{
+				// no longer pixels of BG1
+				pDirect->uMask32[(iPosX >> 5) & 7] &= ~uMask0;
+				if ((iPosX >> 5) < 7) pDirect->uMask32[(iPosX >> 5) + 1] &= ~uMask1;
+			}
+
 			if (uShift)
 			{
 				uMask0>>=uShift;
@@ -1327,564 +674,408 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 
 
 
-static void _ClearLinePlanar(SNMaskT *pPlanes, Int32 nPlanes)
+
+// Mode 7 reads: the tile map is the low bytes of VRAM (128 x 128 tiles) and the tiles are the high
+// bytes, both in one word array. OUTSIDE is what lies beyond the 1024 x 1024 pixel map.
+enum
 {
-	Int32 iPlane;
-	for (iPlane=0; iPlane < nPlanes; iPlane++)
+	SNPPU_M7_REPEAT,		// the map repeats
+	SNPPU_M7_BLANK,			// nothing
+	SNPPU_M7_TILE0			// tile 0
+};
+
+template <Uint32 OUTSIDE>
+static void _FetchMode7Pixels(Uint8 *pLine, const Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
+{
+	for (Int32 i = 0; i < 256; i++, x += dx, y += dy)
 	{
-		SNMaskClear(&pPlanes[iPlane]);
+		Uint32 uTile;
+
+		if (OUTSIDE != SNPPU_M7_REPEAT && (((Uint32)x | (Uint32)y) >> 18))
+		{
+			if (OUTSIDE == SNPPU_M7_BLANK)
+			{
+				pLine[i] = 0;
+				continue;
+			}
+			uTile = 0;
+		} else
+		{
+			uTile = pVram[(((y >> 4) & 0x3F80) | ((x >> 11) & 0x7F)) * 2];
+		}
+		pLine[i] = pVram[((uTile << 6) | ((y >> 5) & 0x38) | ((x >> 8) & 7)) * 2 + 1];
+	}
+}
+
+// packs bit 7 of 4 bytes into 4 bits
+#define SNPPU_PACK4(_w) ((((_w) >> 7) * 0x10204080u) >> 28)
+
+// mask of the bytes that are not zero (bit 7 of each)
+#define SNPPU_NONZERO4(_w) (((_w) | (((_w) & 0x7F7F7F7Fu) + 0x7F7F7F7Fu)) & 0x80808080u)
+
+// The hardware computes the offset from the center in 13 bits and then keeps 10 of them and the sign
+static _INLINE Int32 _Mode7Clip(Int32 n)
+{
+	return (n & 0x2000) ? (n | ~0x3FF) : (n & 0x3FF);
+}
+
+static _INLINE Int32 _SignExtend13(Uint32 u)
+{
+	return (Int32)((u & 0x1FFF) ^ 0x1000) - 0x1000;
+}
+
+void SnesPPURender::FetchMode7(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
+{
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	const Uint8 *pVram = (const Uint8 *)m_pPPU->GetVramPtr(0);
+	Uint8 *pLine = (Uint8 *)pRenderInfo->BGPlanes[0];
+	SNMaskT *pOpaque = &pRenderInfo->BGPlanes[0][SNPPU_BGPLANE_OPAQUE];
+	const Uint32 *pLine32 = (const Uint32 *)pLine;
+	const Uint32 uMosaic = pRenderInfo->BGInfo[0].uMosaic;
+	Int32 a = (Int16)pRegs->m7a.w;
+	Int32 b = (Int16)pRegs->m7b.w;
+	Int32 c = (Int16)pRegs->m7c.w;
+	Int32 d = (Int16)pRegs->m7d.w;
+	Int32 cx = _SignExtend13(pRegs->m7x.w);
+	Int32 cy = _SignExtend13(pRegs->m7y.w);
+	// M7HOFS and M7VOFS: written with BG1HOFS and BG1VOFS, but the low byte has its own latch
+	Int32 h = _Mode7Clip(_SignExtend13((pRegs->bg1hofs.w & 0xFF00) | pRegs->m7hofslo) - cx);
+	Int32 v = _Mode7Clip(_SignExtend13((pRegs->bg1vofs.w & 0xFF00) | pRegs->m7vofslo) - cy);
+	Int32 iY = (pRegs->m7sel & 2) ? 255 - iLine : iLine;
+	Int32 x, y, dx = a, dy = c;
+
+	// the partial products lose their low 6 bits
+	x = ((a * h) & ~63) + ((b * v) & ~63) + ((b * iY) & ~63) + (cx * 256);
+	y = ((c * h) & ~63) + ((d * v) & ~63) + ((d * iY) & ~63) + (cy * 256);
+	if (pRegs->m7sel & 1)
+	{
+		// horizontal flip
+		x += 255 * a;
+		y += 255 * c;
+		dx = -a;
+		dy = -c;
+	}
+
+	Uint32 uOutside = pRegs->m7sel >> 6;
+	if (uOutside >= 2 && (((Uint32)x | (Uint32)y | (Uint32)(x + 255 * dx) | (Uint32)(y + 255 * dy)) >> 18) == 0)
+	{
+		// both ends of the line are inside the map, and thus all of it
+		uOutside = 0;
+	}
+
+	switch (uOutside)
+	{
+	default: _FetchMode7Pixels<SNPPU_M7_REPEAT>(pLine, pVram, x, y, dx, dy); break;
+	case 2:  _FetchMode7Pixels<SNPPU_M7_BLANK>(pLine, pVram, x, y, dx, dy); break;
+	case 3:  _FetchMode7Pixels<SNPPU_M7_TILE0>(pLine, pVram, x, y, dx, dy); break;
+	}
+
+	if (pRegs->setini & 0x40)
+	{
+		// EXTBG: BG2 has the low 7 bits of the pixels, and bit 7 as their priority
+		Uint32 *pLine2 = (Uint32 *)pRenderInfo->BGPlanes[1];
+		SNMaskT *pOpaque2 = &pRenderInfo->BGPlanes[1][SNPPU_BGPLANE_OPAQUE];
+		SNMaskT *pPri2 = &pRenderInfo->BGPlanes[1][SNPPU_BGPLANE_PRI];
+		for (Int32 i = 0; i < 64; i++) pLine2[i] = pLine32[i];
+		if (pRenderInfo->BGInfo[1].uMosaic > 0) _MosaicBG8((Uint8 *)pLine2, 256, pRenderInfo->BGInfo[1].uMosaic + 1);
+		for (Int32 i = 0; i < 32; i++)
+		{
+			Uint32 w0 = pLine2[i * 2 + 0], w1 = pLine2[i * 2 + 1];
+			Uint32 p0 = w0 & 0x80808080u, p1 = w1 & 0x80808080u;
+			w0 ^= p0;
+			w1 ^= p1;
+			pLine2[i * 2 + 0] = w0;
+			pLine2[i * 2 + 1] = w1;
+			pPri2->uMask8[i] = (Uint8)(SNPPU_PACK4(p0) | (SNPPU_PACK4(p1) << 4));
+			w0 = SNPPU_NONZERO4(w0);
+			w1 = SNPPU_NONZERO4(w1);
+			pOpaque2->uMask8[i] = (Uint8)(SNPPU_PACK4(w0) | (SNPPU_PACK4(w1) << 4));
+		}
+	}
+
+	if (uMosaic > 0) _MosaicBG8(pLine, 256, uMosaic + 1);
+	for (Int32 i = 0; i < 32; i++)
+	{
+		Uint32 w0 = SNPPU_NONZERO4(pLine32[i * 2 + 0]);
+		Uint32 w1 = SNPPU_NONZERO4(pLine32[i * 2 + 1]);
+		pOpaque->uMask8[i] = (Uint8)(SNPPU_PACK4(w0) | (SNPPU_PACK4(w1) << 4));
+	}
+	// BG1 has a single priority
+	SNMaskClear(&pRenderInfo->BGPlanes[0][SNPPU_BGPLANE_PRI]);
+}
+
+
+// the masks of a line of tiles, shifted to the screen by the fine scroll, and mosaic
+static void _FinishBGLine(SNMaskT *pPlanes, const Uint8 *pTempMask, const SnesBGInfoT *pBGInfo)
+{
+	// shift mask based on h-scroll of BG
+	SNMaskSHL(&pPlanes[SNPPU_BGPLANE_OPAQUE], pTempMask, pBGInfo->uScrollX & 7);
+	SNMaskSHL(&pPlanes[SNPPU_BGPLANE_PRI], pTempMask + SNPPU_BGPLANE_SIZE, pBGInfo->uScrollX & 7);
+
+	if (pBGInfo->uMosaic > 0)
+	{
+		_MosaicBG8((Uint8 *)pPlanes + (pBGInfo->uScrollX & 7), 256, pBGInfo->uMosaic + 1);
+		_MosaicBGPlanar((Uint8 *)&pPlanes[SNPPU_BGPLANE_OPAQUE], 256, pBGInfo->uMosaic + 1);
+		_MosaicBGPlanar((Uint8 *)&pPlanes[SNPPU_BGPLANE_PRI], 256, pBGInfo->uMosaic + 1);
+	}
+}
+
+// Fetches the pixels of a background for this line, unless that was done already (for the main
+// screen) or they are those of the line before
+void SnesPPURender::FetchBGLine(Int32 iBG, Int32 iLine, SnesRender8pInfoT *pRenderInfo)
+{
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	Uint32 uMode = pRegs->bgmode & 7;
+	SnesBGInfoT *pBGInfo = &pRenderInfo->BGInfo[iBG];
+	SnesRenderTileT *pTiles = pRenderInfo->Tiles[iBG];
+	const Uint16 *pVram = m_pPPU->GetVramPtr(0);
+	SnesTileCacheT *pCache = m_pPPU->GetTileCache();
+	Uint32 TempMask[4][SNPPU_BGPLANE_SIZE / 4];
+	const Uint16 *pOffset = NULL;
+	Uint32 uRow;
+	Bool bHires = (uMode == 5 || uMode == 6);
+
+	if (pRenderInfo->uBGFetched & (1 << iBG)) return;
+
+	// blocks of mosaic start at the first line of the screen
+	Int32 iMosaicLine = iLine - (iLine - 1) % (Int32)(pBGInfo->uMosaic + 1);
+
+	if (uMode == 7)
+	{
+		// BG2 is made from BG1, and has the same mosaic vertically
+		pRenderInfo->uBGFetched |= 3;
+		FetchMode7(iLine - (iLine - 1) % (Int32)(pRenderInfo->BGInfo[0].uMosaic + 1), pRenderInfo);
+		return;
+	}
+	pRenderInfo->uBGFetched |= 1 << iBG;
+
+	if (uMode == 2 || uMode == 4 || uMode == 6)
+	{
+		if (FetchOffset(&pRenderInfo->BGInfo[2], pRenderInfo) & (0x2000 << iBG)) pOffset = pRenderInfo->BGOffset;
+	}
+
+	if (bHires || pOffset)
+	{
+		// with interlace, modes 5 and 6 have twice as many lines
+		if (bHires && (pRegs->setini & 1)) iMosaicLine = iMosaicLine * 2 + (pRegs->stat78 >> 7);
+		FetchBGTiles(pBGInfo, pTiles, 33, iMosaicLine, pOffset, 0x2000 << iBG, uMode == 4, bHires);
+		pRenderInfo->uBGVramAddr[iBG] = 0xFFFFFFFF;
+		uRow = 0;
+	} else
+	{
+		if (!FetchBG(pBGInfo, pTiles, 33, iMosaicLine, pRenderInfo->uBGVramAddr[iBG])) return;
+		uRow = (pBGInfo->uScrollY + iMosaicLine) & 7;
+	}
+
+	SNMaskT *pPlanes = pRenderInfo->BGPlanes[iBG];
+	if (bHires)
+	{
+		SNMaskT *pSubPlanes = pRenderInfo->BGPlanes[iBG + 2];
+		_FetchCHRHires(pVram, pCache, pBGInfo->uBitDepth, pBGInfo->uChrAddr, pTiles, 33,
+			(Uint8 *)pPlanes, (Uint8 *)TempMask[0], (Uint8 *)pSubPlanes, (Uint8 *)TempMask[2]);
+		_FinishBGLine(pSubPlanes, (Uint8 *)TempMask[2], pBGInfo);
+	} else
+	{
+		switch (pBGInfo->uBitDepth)
+		{
+		case 2:
+			_FetchCHR<SNPPU_TILEFMT_2BPP, 3>(pVram, pCache, pBGInfo->uChrAddr, pTiles, 33, uRow, (Uint8 *)pPlanes, (Uint8 *)TempMask[0], pBGInfo->uPalBase * SNPPU_PALBG, SNPPU_PAL2);
+			break;
+		case 4:
+			_FetchCHR<SNPPU_TILEFMT_4BPP, 4>(pVram, pCache, pBGInfo->uChrAddr, pTiles, 33, uRow, (Uint8 *)pPlanes, (Uint8 *)TempMask[0], 0, SNPPU_PAL4);
+			break;
+		case 8:
+			_FetchCHR<SNPPU_TILEFMT_8BPP, 5>(pVram, pCache, pBGInfo->uChrAddr, pTiles, 33, uRow, (Uint8 *)pPlanes, (Uint8 *)TempMask[0], 0, 0);
+			break;
+		}
+	}
+	_FinishBGLine(pPlanes, (Uint8 *)TempMask[0], pBGInfo);
+}
+
+
+// Renders the main or sub screen of a line: its pixels to BlendInfo.uMain8/uSub8, 0 where there is
+// only the backdrop, and to pAddSubMask which of them take part in color math (main screen) or
+// are not the backdrop (sub screen).
+void SnesPPURender::RenderScreen(Int32 iLine, SnesRender8pInfoT *pRenderInfo, Bool bSub, Uint32 uLayers, Uint32 uWindows,
+	const SnesRenderObj8T *pObjLine, Int32 nObjLine, SNMaskT *pAddSubMask)
+{
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	Uint32 uMode = pRegs->bgmode & 7;
+	Uint32 uMath = bSub ? 0x1F : pRegs->cgadsub;
+	Uint8 *pLine8 = bSub ? pRenderInfo->BlendInfo.uSub8 : pRenderInfo->BlendInfo.uMain8;
+	SNMaskT *pLine = bSub ? pRenderInfo->Sub : pRenderInfo->Main;
+	SNMaskT *pBGWindow = pRenderInfo->BGWindow;
+	SNMaskT *pDirect = NULL;
+	SNMaskT BG3Pri;
+	Int32 iPlanes = (bSub && (uMode == 5 || uMode == 6)) ? 2 : 0;
+	Bool bRendered = FALSE;
+
+	// in mode 1, the high priority tiles of BG3 can go in front of everything
+	Bool bBG3Pri = (pRegs->bgmode & 0xF) == 9 && (uLayers & SNESPPU_MASK_BG3);
+
+	if ((pRegs->cgwsel & 1) && (uMode == 3 || uMode == 4 || uMode == 7))
+	{
+		// the 8-bit pixels of BG1 are colors, not palette entries
+		pDirect = &pRenderInfo->DirectMask[bSub ? 1 : 0];
+		SNMaskClear(pDirect);
+	}
+
+	SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER0]);
+	SNMaskClear(&pLine[SNPPU_BGPLANE_LAYER1]);
+
+	for (Int32 iBG = 3; iBG >= 0; iBG--)
+	{
+		const SnesBGInfoT *pBGInfo = &pRenderInfo->BGInfo[iBG];
+		if (!(uLayers & (1 << iBG)) || !pBGInfo->uBitDepth) continue;
+
+		FetchBGLine(iBG, iLine, pRenderInfo);
+		_RenderBG8(pLine8, pLine, pRenderInfo->BGPlanes[iBG + iPlanes], (uWindows & (1 << iBG)) ? &pBGWindow[iBG] : NULL,
+			pBGInfo->uBitDepth, pAddSubMask, (uMath >> iBG) & 1, (iBG == 2) ? &BG3Pri : NULL, (bBG3Pri && iBG < 2) ? &BG3Pri : NULL,
+			pBGInfo->Priority, bRendered, pBGInfo->uScrollX, (iBG == 0) ? pDirect : NULL);
+	}
+	if (!bRendered) memset(pLine8, 0, 256);
+
+	if (uLayers & SNESPPU_MASK_OBJ)
+	{
+		// on the main screen only the sprites with palettes 4-7 take part in color math
+		_RenderOBJ8(pLine8, pLine, pObjLine, nObjLine, (uWindows & SNESPPU_MASK_OBJ) ? &pBGWindow[SNPPU_BGWINDOW_OBJ] : NULL,
+			bBG3Pri ? &BG3Pri : NULL, pAddSubMask, bSub ? (4 | 1) : ((uMath >> 4) & 1), pDirect);
 	}
 }
 
 
-
-void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
+static Bool _MaskIsZero(const SNMaskT *pMask)
 {
-	SNMaskT BG3Pri;
-	Bool bBG3Pri;
-	SnesBGInfoT	BGInfo[4];
-	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
-	Int32 nObjLine;
+	return (pMask->uMask64[0] | pMask->uMask64[1] | pMask->uMask64[2] | pMask->uMask64[3]) == 0;
+}
+
+// Renders both screens of a line, with their pixels to BlendInfo, and works out where the blender
+// has to do what (1 = yes): pColorMask[0] is where the main screen is not blacked out, [1] where
+// color math applies, and [2] where its result is halved.
+void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo, SNMaskT *pColorMask)
+{
 	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
-	Uint8 tm = pRegs->tm & _tm;
-	Uint8 tmw = pRegs->tmw & _tmw;
-	Uint32 cgadsub =  (pRegs->cgadsub & 0x3F);
-	Uint8 ts = (pRegs->ts & _ts);
-	Uint8 tsw = pRegs->tsw & _tsw;
-	Bool bRendered;
+	SNPPUBlendInfoT *pBlendInfo = &pRenderInfo->BlendInfo;
+	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
+	Int32 nObjLine = 0;
+	Uint32 uMode = pRegs->bgmode & 7;
+	Uint32 tm = pRegs->tm & _tm;
+	Uint32 ts = pRegs->ts & _ts;
+	SNMaskT *pMainAddSubMask = &pRenderInfo->MainAddSubMask;
+	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask;
+	const SNMaskT *pColorWindow = &pRenderInfo->BGWindow[SNPPU_BGWINDOW_COLOR];
+	Bool bHires = uMode == 5 || uMode == 6 || (pRegs->setini & 8);
+	Bool bDirect = (pRegs->cgwsel & 1) && (uMode == 3 || uMode == 4 || uMode == 7);
 
-	SNMaskT *pMain = pRenderInfo->Main;
-	SNMaskT *pSub = pRenderInfo->Sub;
-	SNMaskT *pBGWindow = pRenderInfo->BGWindow; 
-    SNMaskT *pMainAddSubMask = &pRenderInfo->MainAddSubMask; 
-	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask; 
-    Uint8  *pMain8 = pRenderInfo->BlendInfo.uMain8;
-    Uint8  *pSub8 = pRenderInfo->BlendInfo.uSub8;
-
-	PROF_ENTER("DecodeBGInfo");
-	DecodeBGInfo(BGInfo);
-	PROF_LEAVE("DecodeBGInfo");
+	DecodeBGInfo(pRenderInfo->BGInfo);
+	pRenderInfo->uBGFetched = 0;
 
 	// fetch obj chr for visible objs
-	PROF_ENTER("FetchOBJ");
-	nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine], ObjLine, SNPPU_MAXOBJCHR, iLine, (pRegs->obsel & 3) << 13, ((pRegs->obsel>>3) & 3) << 12, m_pPPU->GetVramPtr(0), m_pPPU->GetTileCache());
-	PROF_LEAVE("FetchOBJ");
-
-	if ((pRegs->bgmode&7)!=7)
+	if ((tm | ts) & SNESPPU_MASK_OBJ)
 	{
-		Int32 iBG;
-		Uint8 uBGFlags[4];
-		Uint16 *pOffset = NULL;
-		Uint32 uOffsetOR = 0;
+		PROF_ENTER("FetchOBJ");
+		nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine], ObjLine, SNPPU_MAXOBJCHR, iLine,
+			(pRegs->obsel & 7) << 13, ((pRegs->obsel >> 3) & 3) << 12, (pRegs->setini & 2) ? TRUE : FALSE, pRegs->stat78 >> 7,
+			m_pPPU->GetVramPtr(0), m_pPPU->GetTileCache());
+		PROF_LEAVE("FetchOBJ");
+	}
 
-		if ((pRegs->bgmode&7)==2 || (pRegs->bgmode&7)==4)
+	// the main screen, whose backdrop can take part in color math as well
+	if (pRegs->cgadsub & 0x20) SNMaskSet(pMainAddSubMask);
+	else                       SNMaskClear(pMainAddSubMask);
+
+	PROF_ENTER("RenderMain");
+	RenderScreen(iLine, pRenderInfo, FALSE, tm, pRegs->tmw & _tmw, ObjLine, nObjLine, pMainAddSubMask);
+	PROF_LEAVE("RenderMain");
+
+	// is the main screen blacked out?
+	switch (pRegs->cgwsel >> 6)
+	{
+	case 0:	 SNMaskSet(&pColorMask[0]); break;					// nowhere
+	case 1:  SNMaskCopy(&pColorMask[0], pColorWindow); break;	// outside the color window
+	case 2:	 SNMaskNOT(&pColorMask[0], pColorWindow); break;	// inside
+	default: SNMaskClear(&pColorMask[0]); break;				// everywhere
+	}
+
+	// where does color math apply, among the pixels of the layers it is on for?
+	switch ((pRegs->cgwsel >> 4) & 3)
+	{
+	case 0:	 SNMaskCopy(&pColorMask[1], pMainAddSubMask); break;				// everywhere
+	case 1:  SNMaskAND(&pColorMask[1], pMainAddSubMask, pColorWindow); break;	// inside the color window
+	case 2:	 SNMaskANDN(&pColorMask[1], pMainAddSubMask, pColorWindow); break;	// outside
+	default: SNMaskClear(&pColorMask[1]); break;								// nowhere
+	}
+
+	// The sub screen: only needed for color math, or for the high resolution modes, which show it
+	Bool bBlendSub = (pRegs->cgwsel & 2) ? TRUE : FALSE;
+	pBlendInfo->bSubEmpty = TRUE;
+	SNMaskClear(pSubAddSubMask);
+	if (bHires || (bBlendSub && ts && !_MaskIsZero(&pColorMask[1])))
+	{
+		PROF_ENTER("RenderSub");
+		RenderScreen(iLine, pRenderInfo, TRUE, ts, pRegs->tsw & _tsw, ObjLine, nObjLine, pSubAddSubMask);
+		PROF_LEAVE("RenderSub");
+		pBlendInfo->bSubEmpty = FALSE;
+	}
+
+	// The result is halved, except where the main screen is blacked out, and where the sub screen
+	// has only its backdrop: the fixed color is used there instead
+	if (pRegs->cgadsub & 0x40)
+	{
+		SNMaskAND(&pColorMask[2], &pColorMask[1], &pColorMask[0]);
+		if (bBlendSub) SNMaskAND(&pColorMask[2], &pColorMask[2], pSubAddSubMask);
+	} else
+	{
+		SNMaskClear(&pColorMask[2]);
+	}
+
+	pBlendInfo->bHires    = bHires;
+	pBlendInfo->bBlendSub = bBlendSub;
+	pBlendInfo->bColors   = bHires || bDirect;
+	if (pBlendInfo->bColors)
+	{
+		// the pixels are not all palette entries, or are blended otherwise: hand over colors
+		ResolveColors(pRenderInfo, FALSE);
+		if (!pBlendInfo->bSubEmpty) ResolveColors(pRenderInfo, TRUE);
+		else for (Int32 i = 0; i < 256; i++) pBlendInfo->uSub32[i] = SNPPUBLEND_TRANSPARENT;
+	}
+}
+
+// Looks up the colors of the main or sub screen, to BlendInfo.uMain32/uSub32 (as SNPPUBlendSpread)
+void SnesPPURender::ResolveColors(SnesRender8pInfoT *pRenderInfo, Bool bSub)
+{
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	const SnesBGInfoT *pBGInfo = &pRenderInfo->BGInfo[0];
+	Uint32 uMode = pRegs->bgmode & 7;
+	const Uint8 *pLine8 = bSub ? pRenderInfo->BlendInfo.uSub8 : pRenderInfo->BlendInfo.uMain8;
+	Uint32 *pOut = bSub ? pRenderInfo->BlendInfo.uSub32 : pRenderInfo->BlendInfo.uMain32;
+	const Uint8 *pDirect = pRenderInfo->DirectMask[bSub ? 1 : 0].uMask8;
+	Bool bDirect = (pRegs->cgwsel & 1) && (uMode == 3 || uMode == 4 || uMode == 7);
+
+	for (Int32 i = 0; i < 256; i++)
+	{
+		Uint32 uPixel = pLine8[i];
+
+		if (bDirect && ((pDirect[i >> 3] >> (i & 7)) & 1))
 		{
-			pOffset = pRenderInfo->BGOffset;
-
-			// fetch offsets
-			uOffsetOR  = FetchOffset(&BGInfo[2], pOffset, iLine, pRenderInfo->uBGVramAddr[2], (pRegs->bgmode&7)==2 ? TRUE : FALSE);
-		}
-
-		for (iBG=0; iBG <= 3; iBG++)
-		{
-			// is offset enabled for this BG layer?
-			if (uOffsetOR & (0x2000 << iBG))
+			// the pixel is BBGGGRRR, and the tile's palette bits bgr are one more bit of each
+			Uint32 uPal = 0;
+			if (uMode != 7)
 			{
-				// fetch BGline with offset
-				PROF_ENTER("FetchBGOffset");
-				uBGFlags[iBG] = FetchBGOffset(&BGInfo[iBG], pRenderInfo->Tiles[iBG], 33, iLine, pOffset, (0x2000 << iBG), ((pRegs->bgmode&7)==4 ? TRUE : FALSE));
-				PROF_LEAVE("FetchBGOffset");
-
-				// invalidate cache
-				pRenderInfo->uBGVramAddr[iBG] = 0xFFFFFFFF;
-			} else
-			{
-				// fetch line without offset
-				PROF_ENTER("FetchBG");
-				uBGFlags[iBG] = FetchBG(&BGInfo[iBG], pRenderInfo->Tiles[iBG], 33, iLine, pRenderInfo->uBGVramAddr[iBG]);
-				PROF_LEAVE("FetchBG");
+				Uint32 uX = i - i % (pBGInfo->uMosaic + 1) + (pBGInfo->uScrollX & 7);
+				uPal = pRenderInfo->Tiles[0][uX >> 3].uPal;
 			}
-		}
-
-		PROF_ENTER("BGCHR");
-		for (iBG=0; iBG <= 3; iBG++)
-		{
-			if (uBGFlags[iBG] & SNPPU_BGFLAGS_FETCHCHR)
-			{
-				Uint8 TempMask[2][SNPPU_BGPLANE_SIZE];
-
-				// fetch bg tile data 
-				#if SNPPURENDER_CHR64
-				_FetchCHR_64((Uint8 *)pRenderInfo->BGPlanes[iBG], m_pPPU, &BGInfo[iBG], pRenderInfo->Tiles[iBG], 33, iLine, TempMask[0], (uBGFlags[iBG]&SNPPU_BGFLAGS_OFFSET));
-				#else
-				_FetchCHR((Uint8 *)pRenderInfo->BGPlanes[iBG], m_pPPU, &BGInfo[iBG], pRenderInfo->Tiles[iBG], 33, iLine, TempMask[0], (uBGFlags[iBG]&SNPPU_BGFLAGS_OFFSET));
-				#endif
-
-				// shift mask based on h-scroll of BG
-				SNMaskSHL(&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_OPAQUE], TempMask[0], (BGInfo[iBG].uScrollX & 7));
-				SNMaskSHL(&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_PRI], TempMask[1], (BGInfo[iBG].uScrollX & 7));
-
-				if (BGInfo[iBG].uMosaic > 0)
-				{
-					_MosaicBGPlanar((Uint8 *)&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_OPAQUE], 256, BGInfo[iBG].uMosaic + 1);
-					_MosaicBGPlanar((Uint8 *)&pRenderInfo->BGPlanes[iBG][SNPPU_BGPLANE_PRI], 256, BGInfo[iBG].uMosaic + 1);
-				}
-			}
-		}
-		PROF_LEAVE("BGCHR");
-	} else
-	{
-		// mode 7
-		PROF_ENTER("BGMODE7");
-		_FetchMode7((Uint8 *)pRenderInfo->BGPlanes[0], m_pPPU, iLine, &pRenderInfo->BGPlanes[0][SNPPU_BGPLANE_PRI], &pRenderInfo->BGPlanes[0][SNPPU_BGPLANE_OPAQUE]);
-		PROF_LEAVE("BGMODE7");
-
-		// only draw BG 1
-		if (tm & 0x3)
-		{
-			tm&=~0xF;
-			tm|=SNESPPU_MASK_BG1;
-		}
-
-		if (ts & 0x3)
-		{
-			ts&=~0xF;
-			ts|=SNESPPU_MASK_BG1;
-		}
-	}
-
-	PROF_ENTER("RenderBG");
-
-	if (cgadsub & 0x20)
-	{
-		SNMaskSet(pMainAddSubMask);
-	} else
-	{
-		SNMaskClear(pMainAddSubMask);
-	}
-
-	bBG3Pri = (pRegs->bgmode&8) && (tm & SNESPPU_MASK_BG3) && ((pRegs->bgmode&7)==1);
-
-	// clear main screen 
-	SNMaskClear(&pMain[SNPPU_BGPLANE_PLANE7]);
-	SNMaskClear(&pMain[SNPPU_BGPLANE_LAYER0]);
-	SNMaskClear(&pMain[SNPPU_BGPLANE_LAYER1]);
-	bRendered=FALSE;
-
-	// render bg layers to main screen
-	if (tm & SNESPPU_MASK_BG4)
-		_RenderBG8(pMain8, pMain, pRenderInfo->BGPlanes[3], (tmw&SNESPPU_MASK_BG4) ? &pBGWindow[3] : NULL, BGInfo[3].uBitDepth,  pMainAddSubMask, cgadsub & SNESPPU_MASK_BG4, NULL, NULL, BGInfo[3].Priority, bRendered, BGInfo[3].uScrollX );
-	if (tm & SNESPPU_MASK_BG3)
-		_RenderBG8(pMain8, pMain, pRenderInfo->BGPlanes[2], (tmw&SNESPPU_MASK_BG3) ? &pBGWindow[2] : NULL, BGInfo[2].uBitDepth,  pMainAddSubMask, cgadsub & SNESPPU_MASK_BG3, &BG3Pri, NULL, BGInfo[2].Priority, bRendered, BGInfo[2].uScrollX);
-	if (tm & SNESPPU_MASK_BG2)
-		_RenderBG8(pMain8, pMain, pRenderInfo->BGPlanes[1], (tmw&SNESPPU_MASK_BG2) ? &pBGWindow[1] : NULL, BGInfo[1].uBitDepth,  pMainAddSubMask, cgadsub & SNESPPU_MASK_BG2, NULL, bBG3Pri ? &BG3Pri : NULL, BGInfo[1].Priority, bRendered, BGInfo[1].uScrollX);
-	if (tm & SNESPPU_MASK_BG1)
-		_RenderBG8(pMain8, pMain, pRenderInfo->BGPlanes[0], (tmw&SNESPPU_MASK_BG1) ? &pBGWindow[0] : NULL, BGInfo[0].uBitDepth,  pMainAddSubMask, cgadsub & SNESPPU_MASK_BG1, NULL, bBG3Pri ? &BG3Pri : NULL, BGInfo[0].Priority, bRendered, BGInfo[0].uScrollX);
-	if (!bRendered)
-		_ClearLinePlanar((SNMaskT *)pMain8, 8);
-	if (tm & SNESPPU_MASK_OBJ)
-	{
-		_RenderOBJ8(pMain8, pMain, ObjLine, nObjLine,  (tmw&SNESPPU_MASK_OBJ) ? &pBGWindow[4] : NULL, bBG3Pri ? &BG3Pri : NULL, 
-			pMainAddSubMask, (cgadsub & 0x10) ? 1 : 0);
-	}
-
-	if (pRegs->cgwsel & 0x02)
-	{
-		// coloradd/sub subscreen
-		SNMaskClear(pSubAddSubMask);		// the bg of the subscreen is not 1/2'd
-	} else
-	{
-		// coloradd/sub fixed color only
-		ts = 0;
-		SNMaskSet(pSubAddSubMask);           //all pixels are 1/2!
-	}
-
-	// do fancy BG3 priority stuff?
-	bBG3Pri = (pRegs->bgmode&8) && (ts & SNESPPU_MASK_BG3) && ((pRegs->bgmode&7)==1);;
-
-	// clear Sub screen 
-	SNMaskClear(&pSub[SNPPU_BGPLANE_PLANE7]);
-	SNMaskClear(&pSub[SNPPU_BGPLANE_LAYER0]);
-	SNMaskClear(&pSub[SNPPU_BGPLANE_LAYER1]);
-	bRendered = FALSE;
-
-	// render bg layers to sub screen
-	if (ts & SNESPPU_MASK_BG4)
-		_RenderBG8(pSub8, pSub, pRenderInfo->BGPlanes[3], (tsw&SNESPPU_MASK_BG4) ? &pBGWindow[3] : NULL, BGInfo[3].uBitDepth, pSubAddSubMask, 1, NULL, NULL, BGInfo[3].Priority, bRendered, BGInfo[3].uScrollX);
-	if (ts & SNESPPU_MASK_BG3)
-		_RenderBG8(pSub8, pSub, pRenderInfo->BGPlanes[2], (tsw&SNESPPU_MASK_BG3) ? &pBGWindow[2] : NULL, BGInfo[2].uBitDepth, pSubAddSubMask, 1, &BG3Pri, NULL, BGInfo[2].Priority, bRendered, BGInfo[2].uScrollX);
-	if (ts & SNESPPU_MASK_BG2)
-		_RenderBG8(pSub8, pSub, pRenderInfo->BGPlanes[1], (tsw&SNESPPU_MASK_BG2) ? &pBGWindow[1] : NULL, BGInfo[1].uBitDepth, pSubAddSubMask, 1, NULL, bBG3Pri ? &BG3Pri : NULL, BGInfo[1].Priority, bRendered, BGInfo[1].uScrollX);
-	if (ts & SNESPPU_MASK_BG1)
-		_RenderBG8(pSub8, pSub, pRenderInfo->BGPlanes[0], (tsw&SNESPPU_MASK_BG1) ? &pBGWindow[0] : NULL, BGInfo[0].uBitDepth, pSubAddSubMask, 1, NULL, bBG3Pri ? &BG3Pri : NULL, BGInfo[0].Priority, bRendered, BGInfo[0].uScrollX);
-	if (!bRendered)
-		_ClearLinePlanar((SNMaskT *)pSub8, 8);
-	if (ts & SNESPPU_MASK_OBJ)
-	{
-		_RenderOBJ8(pSub8, pSub, ObjLine, nObjLine,  (tsw&SNESPPU_MASK_OBJ) ? &pBGWindow[4] : NULL, bBG3Pri ? &BG3Pri : NULL, 
-			pSubAddSubMask, 4|1);
-	}
-
-	PROF_LEAVE("RenderBG");
-}
-
-
-void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo)
-{
-
-}
-
-
-
-
-
-
-
-
-
-
-static void _FetchMode7_Repeat(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// wrap 
-		x2&=0x3FF;
-		y2&=0x3FF;
-
-		// get tile address
-		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
-static void _FetchMode7_Clamp(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// get tile address
-		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		if ((x2|y2) >> 10)	uChrAddr = 0;
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
-static void _FetchMode7_Black(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// get tile address
-		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		if ((x2|y2) >> 10)	uChrData = 0;
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
-#if 0
-static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
-{
-	Uint8 uPriority =0;
-
-	while (nPixels > 0)
-	{
-		Uint8 uData;
-		uData = pLine[0];
-
-		uPriority >>= 1;
-		uPriority  |= uData & 0x80;
-
-		if (!(nPixels & 7))
-		{
-			*pPriority++ = uPriority;
-			uPriority = 0;
-		}
-
-		pLine[0] = uData & 0x7F;
-
-		pLine++;
-		nPixels--;
-	}
-}
-#else
-
-static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
-{
-	Uint32 *pLine32 = (Uint32 *)pLine;
-	const Uint32 uMask32 = 0x80808080u;
-
-	while (nPixels > 0)
-	{
-		Uint32 w0 = pLine32[0];
-		Uint32 w1 = pLine32[1];
-		Uint32 p0 = w0 & uMask32;
-		Uint32 p1 = w1 & uMask32;
-
-		// pack bit 7 of bytes 0..7 into an 8-bit mask using 32-bit math
-		Uint32 lo = ((p0 >> 7) * 0x01020408u) >> 24;
-		Uint32 hi = ((p1 >> 7) * 0x01020408u) >> 24;
-		*pPriority++ = (Uint8)(lo | (hi << 4));
-
-		pLine32[0] = w0 & ~uMask32;
-		pLine32[1] = w1 & ~uMask32;
-		pLine32 += 2;
-		nPixels -= 8;
-	}
-}
-
-#endif
-
-#if CODE_PLATFORM == CODE_PS2
-static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
-{
-	Uint64 uMask64;
-	Uint64 *pLine64 = (Uint64 *)pLine;
-	Uint64 uZero;
-	Uint64 uOne;
-
-	uMask64 = 0x8080808080808080;
-	uZero	= 0x0000000000000000;
-	uOne    = 0xFFFFFFFFFFFFFFFF;
-
-	while (nPixels > 0)
-	{
-		Uint64 uData64;
-		Uint64 uOpaque = 0;
-
-		// fetch 8 pixels
-		uData64 = pLine64[0];
-		pLine64++;
-
-		__asm__ (
-			"pceqb      %0,%0,$0        \n"   // %0 = FF or 00
-			: "+r" (uData64)
-			);    
-
-		if (uData64==uZero)
-		{
-			pMask[0] = 0xFF;
-			pMask++;
+			pOut[i] = SNPPUBlendSpread(
+				((uPixel & 0x07) <<  2) | ((uPal & 1) <<  1) |
+				((uPixel & 0x38) <<  4) | ((uPal & 2) <<  5) |
+				((uPixel & 0xC0) <<  7) | ((uPal & 4) << 10));
 		} else
-		if (uData64==uOne)
+		if (bSub && uPixel == 0)
 		{
-			pMask[0] = 0x00;
-			pMask++;
+			pOut[i] = SNPPUBLEND_TRANSPARENT;
 		} else
 		{
-			// get priority bits
-			uData64 = uData64 & uMask64;
-
-			uOpaque|= (uData64 >> ( 0x00 + 7)) << 0;
-			uOpaque|= (uData64 >> ( 0x08 + 7)) << 1;
-			uOpaque|= (uData64 >> ( 0x10 + 7)) << 2;
-			uOpaque|= (uData64 >> ( 0x18 + 7)) << 3;
-			uOpaque|= (uData64 >> ( 0x20 + 7)) << 4;
-			uOpaque|= (uData64 >> ( 0x28 + 7)) << 5;
-			uOpaque|= (uData64 >> ( 0x30 + 7)) << 6;
-			uOpaque|= (uData64 >> ( 0x38 + 7)) << 7;
-
-			// store priority
-			pMask[0] = (Uint8)(uOpaque^0xFF);
-			pMask++;
-		}
-		nPixels-=8;
-	}
-}
-#else
-
-static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
-{
-	const Uint32 *pLine32 = (const Uint32 *)pLine;
-
-	while (nPixels > 0)
-	{
-		Uint32 w0 = pLine32[0];
-		Uint32 w1 = pLine32[1];
-		pLine32 += 2;
-
-		if ((w0 | w1) == 0)
-		{
-			*pMask++ = 0;
-		} else
-		{
-			Uint32 nz0 = (w0 | ((w0 & 0x7F7F7F7Fu) + 0x7F7F7F7Fu)) & 0x80808080u;
-			Uint32 nz1 = (w1 | ((w1 & 0x7F7F7F7Fu) + 0x7F7F7F7Fu)) & 0x80808080u;
-			Uint32 lo = ((nz0 >> 7) * 0x01020408u) >> 24;
-			Uint32 hi = ((nz1 >> 7) * 0x01020408u) >> 24;
-			*pMask++ = (Uint8)(lo | (hi << 4));
-		}
-		nPixels -= 8;
-	}
-}
-#endif
-
-static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque)
-{
-	const SnesPPURegsT *pRegs = pPPU->GetRegs();
-	Int32 x1, y1,x,y;
-	Int32 m7a,m7b,m7c,m7d,m7x,m7y;
-	Uint8 *pVram;
-
-	pVram = (Uint8 *)pPPU->GetVramPtr(0);
-
-	// get x/y scroll position
-	x1 = pRegs->bg1hofs.w;
-	y1 = pRegs->bg1vofs.w;
-
-	// sign extend to 13-bit
-	x1 = ((x1 & 0x1FFF) ^ 0x1000) - 0x1000;
-	y1 = ((y1 & 0x1FFF) ^ 0x1000) - 0x1000;
-
-	// advance scrolly to current line
-	y1 += iLine;
-
-	// fetch matrix parameters
-	m7a = (Int16)pRegs->m7a.w;
-	m7b = (Int16)pRegs->m7b.w;
-	m7c = (Int16)pRegs->m7c.w;
-	m7d = (Int16)pRegs->m7d.w;
-	m7x = pRegs->m7x.w;
-	m7y = pRegs->m7y.w;
-
-	// sign extend to 13-bit
-	m7x = ((m7x & 0x1FFF) ^ 0x1000) - 0x1000;
-	m7y = ((m7y & 0x1FFF) ^ 0x1000) - 0x1000;
-
-	// do matrix multiply for left pixel of line
-	x = (x1 - m7x) * m7a + (y1 - m7y) * m7b + m7x * 256;
-	y = (x1 - m7x) * m7c + (y1 - m7y) * m7d + m7y * 256;
-
-
-	if (pRegs->m7sel & 0x1)
-	{
-		x +=  256 * m7a;  // translate to right of screen
-		y +=  256 * m7c;
-		m7a = -m7a;
-		m7c = -m7c;
-	}
-	
-	if (pRegs->m7sel & 0x2)
-	{
-		x +=  262 * m7b;  // translate to bottom of screen
-		y +=  262 * m7d;
-		m7b = -m7b;
-		m7d = -m7d;
-	} 
-
-	switch (pRegs->m7sel>>6)
-	{
-	case 0: // screen repetition if outside of screen area
-		_FetchMode7_Repeat(pLine, 256, pVram, x, y, m7a, m7c);
-		break;
-	case 3: // character 0x00 repetition if outside of screen area
-		_FetchMode7_Clamp(pLine, 256, pVram, x, y, m7a, m7c);
-		break;
-	default:
-	case 2: // outside of the screen area is the back drop screen in single color
-		_FetchMode7_Black(pLine, 256, pVram, x, y, m7a, m7c);
-		break;
-	}
-
-	if (pPriority)
-	{
-		if (pRegs->setini & 0x40)
-		{
-			PROF_ENTER("_FetchMode7Priority");
-			_FetchMode7Priority(pPriority->uMask8, pLine, 256);
-			PROF_LEAVE("_FetchMode7Priority");
-		} else
-		{
-//			SNMaskClear(pPriority);
-			SNMaskSet(pPriority);
-
+			pOut[i] = pRenderInfo->BlendInfo.Spread[uPixel];
 		}
 	}
-
-	// no transparency?
-	_FetchMode7Opaque(pOpaque->uMask8, pLine, 256);
 }
-

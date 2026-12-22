@@ -20,12 +20,47 @@ static _INLINE Uint32 SNPPUBrightness32(Uint32 uPixel, Uint32 uIntensity)
 // applies the master brightness to a finished line (see SNPPUBrightness32)
 void SNPPUApplyBrightness(Uint32 *pLine, Int32 nPixels, Uint32 uIntensity);
 
-// The color math of a line whose sub screen is not simply black, as SNPPUBlendC::Exec does it:
-// pFull and pHalf are the palette at full and half intensity, uFixed32 the fixed color, and
-// pColorMask the main screen, color math and half masks. Keeps no state, so that another
-// processor can run it (the PSP's Media Engine). The master brightness is not applied.
-void SNPPUBlendMathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub);
+// Color math is done on the console's 15-bit colors. A spread color has the 5 bits of red at bit 0,
+// of blue at bit 10 and of green at bit 21, so that there is room for a carry above each of them
+// and one 32-bit operation does all three.
+#define SNPPUBLEND_SPREADMASK	0x03E07C1Fu
+#define SNPPUBLEND_CARRYMASK	0x04008020u
+#define SNPPUBLEND_TRANSPARENT	0x80000000u		// in uSub32: only the backdrop
+
+static _INLINE Uint32 SNPPUBlendSpread(Uint32 uColor15)
+{
+	return (uColor15 | (uColor15 << 16)) & SNPPUBLEND_SPREADMASK;
+}
+
+static _INLINE Uint32 SNPPUBlendUnspread(Uint32 uSpread)
+{
+	return (uSpread | (uSpread >> 16)) & 0x7FFF;
+}
+
+// adds or subtracts two spread colors, halves the result if bHalf, or else saturates it
+static _INLINE Uint32 SNPPUBlendColor(Uint32 uMain, Uint32 uSub, Bool bSub, Bool bHalf)
+{
+	Uint32 uResult, uCarry;
+	if (bSub)
+	{
+		// the carry bits stay set where nothing is borrowed; the others become 0
+		uResult = (uMain | SNPPUBLEND_CARRYMASK) - uSub;
+		uCarry  = uResult & SNPPUBLEND_CARRYMASK;
+		uResult &= uCarry - (uCarry >> 5);
+		return bHalf ? ((uResult >> 1) & SNPPUBLEND_SPREADMASK) : uResult;
+	}
+	uResult = uMain + uSub;
+	if (bHalf) return (uResult >> 1) & SNPPUBLEND_SPREADMASK;
+	uCarry = uResult & SNPPUBLEND_CARRYMASK;
+	return (uResult | (uCarry - (uCarry >> 5))) & SNPPUBLEND_SPREADMASK;
+}
+
+// The color math of a line: pFull and pSpread are the palette (see SNPPUBlendInfoT), pSub8 is NULL
+// if the sub screen is empty, uFixed the fixed color (spread), pColorMask the main screen, color
+// math and half masks, and pColors the output pixel of each of the 32768 colors. Keeps no state, so
+// that another processor can run it (the PSP's Media Engine). The master brightness is not applied.
+void SNPPUBlendMathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
+	const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors);
 
 // Receives the lines whose output is a plain lookup of the main screen's 8-bit pixels in a
 // 256-entry palette (no color math, no color window, nothing halved), so that a GPU can do the
@@ -40,15 +75,19 @@ public:
 
 	// A line with color math, to be written to pOut (the surface line): if the sink takes it, it
 	// writes SNPPUBlendMathLine's result with SNPPUApplyBrightness itself, before the frame is
-	// shown. The inputs are only valid during the call.
-	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-		const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial) {return FALSE;}
+	// shown. The inputs are only valid during the call, except pColors, which stays as it is until
+	// the frontend changes the colors.
+	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
+		const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial) {return FALSE;}
 };
 
 class SNPPUBlendC : public ISNPPUBlend
 {
 	static ISNPPUPaletteLineSink	*m_pLineSink;
 	static Uint32					m_uPaletteSerial;
+	static const Uint32				*m_pColors;		// output pixel of each 15-bit color
+
+	void ExecColors(const SNPPUBlendInfoT *pInfo, Uint32 *pOut, Uint32 uFixed, const SNMaskT *pColorMask, Bool bAddSub);
 
 public:
 	// NULL (the default) renders every line on the CPU

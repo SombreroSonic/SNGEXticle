@@ -18,14 +18,21 @@ struct SNPPUBlendInfoT
 #else
 struct SNPPUBlendInfoT
 {
-    PaletteT    Pal[4] _ALIGN(16);
+    Uint32      Full[256] _ALIGN(16);		// the palette, as output pixels (at full brightness)
+    Uint32      Spread[256] _ALIGN(16);		// and as SNPPUBlendSpread, for color math
+
+    // set by the renderer for each line
+    Bool        bSubEmpty;					// nothing but the backdrop on the sub screen: uSub8 is not valid
+    Bool        bColors;					// the colors are in uMain32/uSub32 (as SNPPUBlendSpread)
+    Bool        bHires;						// the sub screen is the even half pixels (only with bColors)
+    Bool        bBlendSub;					// color math is with the sub screen, not only the fixed color
+
     Uint32      uMain32[256] _ALIGN(16);
     Uint32      uSub32[256] _ALIGN(16);
     Uint32      uLine32[256] _ALIGN(16);
 
 	Uint8	    uMain8[256] _ALIGN(64);
 	Uint8	    uSub8[256] _ALIGN(16);
-	Uint8	    uAttrib8[256] _ALIGN(64);
 };
 
 

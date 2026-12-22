@@ -97,7 +97,8 @@ struct SnesPPURegsT
 	SnesReg8T   	        bg12nba;
 	SnesReg8T   	        bg34nba;
 	
-	SnesReg8T		        bgofslo;
+	SnesReg8T		        bgofslo;		// last byte written to any BGnHOFS/BGnVOFS
+	SnesReg8T		        bghofslo;		// last byte written to any BGnHOFS
 	SnesReg16T   	        bg1hofs;
 	SnesReg16T   	        bg1vofs;
 	SnesReg16T   	        bg2hofs;
@@ -108,11 +109,13 @@ struct SnesPPURegsT
 	SnesReg16T   	        bg4vofs;
 
 	SnesReg8T   	        vmain;
+	SnesReg8T   	        oamlatch;		// first byte of an OAM word
 	SnesReg16T   	        vmaddr;
-	SnesReg16T   	        vmreadlatch;
+	SnesReg16T   	        vmreadlatch;	// word prefetched for VMDATALREAD/VMDATAHREAD
 	Uint8			        vminc[2];
 
 	SnesReg8T   	        m7sel;
+	SnesReg8T   	        m7latch;		// last byte written to any mode 7 register
 	SnesReg16T   	        m7a;
 	SnesReg16T   	        m7b;
 	SnesReg16T   	        m7c;
@@ -123,6 +126,7 @@ struct SnesPPURegsT
 	SnesReg8T   	        mpyl;
 	SnesReg8T   	        mpym;
 	SnesReg8T   	        mpyh;
+	SnesReg8T   	        cglatch;		// first byte of a CGRAM word
 
 	SnesReg16T   	        cgadd;
 	
@@ -142,9 +146,11 @@ struct SnesPPURegsT
 	SnesReg8T   	        tsw;
 	SnesReg8T   	        cgwsel;
 	SnesReg8T   	        cgadsub;
+	SnesReg8T   	        m7hofslo;		// low bytes of M7HOFS/M7VOFS (the high bytes equal BG1HOFS/BG1VOFS's)
 	SnesColor16T   	        coldata;
 
 	SnesReg8T   	        setini;
+	SnesReg8T   	        m7vofslo;
 
 	SnesReg16FT		        ophct;
 	SnesReg16FT		        opvct;
@@ -245,6 +251,11 @@ private:
 #endif
 
     void                    UpdateMatMul();
+    void                    UpdateFirstOBJ();
+    void                    WriteBGHOFS(SnesReg16T *pReg, Uint8 uData);
+    void                    WriteBGVOFS(SnesReg16T *pReg, Uint8 uData);
+    void                    WriteM7(SnesReg16T *pReg, Uint8 uData);
+    void                    PrefetchVRAM();
 };
 
 

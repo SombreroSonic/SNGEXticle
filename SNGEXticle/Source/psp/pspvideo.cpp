@@ -50,10 +50,10 @@ public:
 	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity);
 
 	// color math lines go to the Media Engine
-	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-		const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial)
+	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
+		const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial)
 	{
-		return PspMeBlendLine(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, bAddSub, uIntensity, uPaletteSerial);
+		return PspMeBlendLine(pOut, pMain8, pSub8, pFull, pSpread, pColorMask, uFixed, bAddSub, pColors, uIntensity, uPaletteSerial);
 	}
 };
 

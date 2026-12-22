@@ -32,55 +32,6 @@ static Uint8 _SNPPUBg_Tile16Pos[4][4] =
 
 // BG Fetch 
 
-static Uint32 _FetchOffset(Uint16 uAddr, Uint16 *pOffset, Int32 nTiles, SnesPPUScreenT **ppScreen)
-{
-	Uint16 *pScrData;
-	Uint32 uOffsetOR = 0;
-
-	PROF_ENTER("_FetchOffset");
-
-	// get pointer to screen data
-	pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-	// store 0 in left offset
-	pOffset[0] = 0;
-	pOffset[1] = 0;
-	pOffset +=2;
-	nTiles--;
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-		uAddr++;
-
-		// have we wrapped horizontally?
-		if (!(uAddr&0x1F))
-		{
-			// wrap address
-			uAddr-=(1<< 5);	// move back up
-			uAddr^=(1<<10); // switch screens
-
-			// get pointer to screen data
-			pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-		}
-
-		uOffsetOR |= uScrData;
-
-		// store offset
-		pOffset[0] = uScrData;
-		pOffset+=2;
-		nTiles--;
-	}
-
-	PROF_LEAVE("_FetchOffset");
-
-	return uOffsetOR;
-}
-
-
 static void _FetchBG8x8(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen)
 {
 	//  each screen is 32x32
@@ -203,146 +154,6 @@ static void _FetchBG16x16(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, Sn
 
 
 
-static void _FetchBG8x8Offset(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen, Uint16 *pOffset, Uint32 uOffsetMask)
-{
-	//  each screen is 32x32
-	// vram address is: ssyyyyyxxxxx
-	//   ss = screen # 00,01,10,11
-	//   yyyyy is tile vert row
-	//   xxxxx is tile horiz column
-
-	Uint16 *pScrData;
-	Uint32 uAddr;
-	Uint32 uTileX, uTileY;
-	Uint32 uX = 0;
-
-	PROF_ENTER("_FetchBG8x8Offset");
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-		Uint32 uTileScrollX, uTileScrollY;
-
-		if (pOffset[0] & uOffsetMask)
-		{
-			uTileScrollX = pOffset[0] & 0x7FF;
-		} else
-		{
-			uTileScrollX = uScrollX;
-		}
-
-		if (pOffset[1] & uOffsetMask)
-		{
-			uTileScrollY = pOffset[1] & 0x7FF;
-		} else
-		{
-			uTileScrollY = uScrollY;
-		}
-
-		uTileScrollX += uX;
-		uTileScrollY += iLine;
-
-		// calculate tile x/y
-		uTileX = (uTileScrollX >> 3) & 63;
-		uTileY = (uTileScrollY >> 3) & 63;
-
-		// calculate vram tile address (ssyyyyyxxxxx)
-		uAddr = (uTileX & 0x1F) << 0 ;
-		uAddr|= (uTileY & 0x1F) << 5 ;
-		uAddr|= (uTileX >>   5) << 10;
-		uAddr|= (uTileY >>   5) << 11;
-
-		// get pointer to screen data
-		pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-
-		// screen data is of format: YX?cccNNNNNNNNNN
-		pTile->uFlip = (uScrData >> 14) & 3;
-		pTile->uPal  = (uScrData >> 10) & 0xF;
-		pTile->uTile = (uScrData >>  0) & 0x3FF;
-		pTile->uOffsetY = uTileScrollY & 7;
-		pTile++;
-		nTiles--;
-
-		uX+=8;
-		pOffset+=2;
-	}
-
-	PROF_LEAVE("_FetchBG8x8Offset");
-}
-
-static void _FetchBG8x8Offset2(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen, Uint16 *pOffset, Uint32 uOffsetMask)
-{
-	//  each screen is 32x32
-	// vram address is: ssyyyyyxxxxx
-	//   ss = screen # 00,01,10,11
-	//   yyyyy is tile vert row
-	//   xxxxx is tile horiz column
-
-	Uint16 *pScrData;
-	Uint32 uAddr;
-	Uint32 uTileX, uTileY;
-	Uint32 uX = 0;
-
-	PROF_ENTER("_FetchBG8x8Offset2");
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-		Uint32 uTileScrollX, uTileScrollY;
-
-		uTileScrollX = uScrollX;
-		uTileScrollY = uScrollY;
-
-		if (pOffset[0] & uOffsetMask)
-		{
-			if (pOffset[0] & 0x8000)
-			{
-				uTileScrollY = pOffset[0] & 0x7FF;
-			} else
-			{
-				uTileScrollX = pOffset[0] & 0x7FF;
-			}
-		} 
-
-		uTileScrollX += uX;
-		uTileScrollY += iLine;
-
-		// calculate tile x/y
-		uTileX = (uTileScrollX >> 3) & 63;
-		uTileY = (uTileScrollY >> 3) & 63;
-
-		// calculate vram tile address (ssyyyyyxxxxx)
-		uAddr = (uTileX & 0x1F) << 0 ;
-		uAddr|= (uTileY & 0x1F) << 5 ;
-		uAddr|= (uTileX >>   5) << 10;
-		uAddr|= (uTileY >>   5) << 11;
-
-		// get pointer to screen data
-		pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-
-		// screen data is of format: YX?cccNNNNNNNNNN
-		pTile->uFlip = (uScrData >> 14) & 3;
-		pTile->uPal  = (uScrData >> 10) & 0xF;
-		pTile->uTile = (uScrData >>  0) & 0x3FF;
-		pTile->uOffsetY = uTileScrollY & 7;
-		pTile++;
-		nTiles--;
-
-		uX+=8;
-		pOffset+=2;
-	}
-
-	PROF_LEAVE("_FetchBG8x8Offset2");
-}
-
-
-
 static void _GetScreenPtrs(SnesPPUScreenT **ppScreen, SnesPPU *pPPU, Uint32 uScrAddr, Uint32 uScrSize)
 {
 	// get pointers to screens
@@ -354,6 +165,9 @@ static void _GetScreenPtrs(SnesPPUScreenT **ppScreen, SnesPPU *pPPU, Uint32 uScr
 
 
 
+// Fetches the tiles of a line, unless they are those already there: uOldVramAddr says which those
+// are. Returns SNPPU_BGFLAGS_FETCHCHR if the line's pixels have to be fetched again. iLine is the
+// screen line, after vertical mosaic.
 Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr)
 {
 	Uint32 uScrollX, uScrollY;
@@ -363,26 +177,14 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 	SnesPPUScreenT *pScreen[4];
 	Uint32 uResult = 0;
 
-	if (!pBGInfo->uBitDepth) 
-	{
-		// no fetching
-		return uResult;
-	}
-
-	if (pBGInfo->uMosaic > 0)
-	{
-		iLine /= pBGInfo->uMosaic + 1;
-		iLine *= pBGInfo->uMosaic + 1;
-	}
-
 	uScrollX = pBGInfo->uScrollX;
 	uScrollY = pBGInfo->uScrollY + iLine;
 
 	// determine if fine scrollX has changed
 	if (((uOldVramAddr>>16)&7)!=(uScrollX&7))
 	{
-		// force palette fetch
-		uResult |= SNPPU_BGFLAGS_FETCHPAL;
+		// the masks are shifted by it
+		uResult |= SNPPU_BGFLAGS_FETCHCHR;
 	}
 
 	// determine if fine scrollY has changed
@@ -414,8 +216,8 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 
 			_FetchBG8x8(uVramAddr, pTiles, nTiles, pScreen);
 
-			// force chr+pal fetch
-			uResult |= SNPPU_BGFLAGS_FETCHCHR | SNPPU_BGFLAGS_FETCHPAL;
+			// force chr fetch
+			uResult |= SNPPU_BGFLAGS_FETCHCHR;
 		}
 		break;
 	case 1:
@@ -443,8 +245,8 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 
 			_FetchBG16x16(uVramAddr & 0xFFF, pTiles, nTiles, pScreen, uFlipXOR);
 
-			// force chr+pal fetch
-			uResult |= SNPPU_BGFLAGS_FETCHCHR | SNPPU_BGFLAGS_FETCHPAL;
+			// force chr fetch
+			uResult |= SNPPU_BGFLAGS_FETCHCHR;
 		}
 		break;
 
@@ -465,112 +267,95 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 
 
 
-Uint32 SnesPPURender::FetchBGOffset(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset)
+// one entry of a background's tile map, at the given position (in pixels)
+static _INLINE Uint32 _FetchScreen(SnesPPUScreenT **ppScreen, Uint32 uX, Uint32 uY, Uint32 uShiftX, Uint32 uShiftY)
 {
-	SnesPPUScreenT *pScreen[4];
+	Uint32 uTileX = uX >> uShiftX;
+	Uint32 uTileY = uY >> uShiftY;
+	return ppScreen[((uTileX >> 5) & 1) | ((uTileY >> 4) & 2)]->uTile[uTileY & 31][uTileX & 31];
+}
 
-	if (!pBGInfo->uBitDepth) 
-	{
-		// no fetching
-		return 0;
-	}
 
-	// perform BG line caching
-	switch(pBGInfo->uChrSize)
+// Fetches the offset-per-tile table of a line in modes 2, 4 and 6: two rows of BG3's tile map. Each
+// entry replaces the scroll of one tile column of BG1 and/or BG2, from the second column on.
+// Returns the OR of the entries.
+Uint32 SnesPPURender::FetchOffset(const SnesBGInfoT *pBGInfo, SnesRender8pInfoT *pRenderInfo)
+{
+	Uint32 uKey = pBGInfo->uScrollX | (pBGInfo->uScrollY << 16);
+	Uint16 *pOffset = pRenderInfo->BGOffset;
+
+	if (pRenderInfo->uOffsetKey != uKey)
 	{
-	case 0:
-		// get pointers to screens
+		SnesPPUScreenT *pScreen[4];
+		Uint32 uShift = 3 + pBGInfo->uChrSize;
+		Uint32 uOR = 0;
+
 		_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr, pBGInfo->uScrSize);
-
-		if (bVOffset)
+		pOffset[0] = pOffset[1] = 0;
+		for (Int32 iTile = 1; iTile < 33; iTile++)
 		{
-			_FetchBG8x8Offset2(pBGInfo->uScrollX, pBGInfo->uScrollY, iLine, pTiles, nTiles, pScreen, pOffset, uOffsetMask);
-		} else
-		{
-			_FetchBG8x8Offset(pBGInfo->uScrollX, pBGInfo->uScrollY, iLine, pTiles, nTiles, pScreen, pOffset, uOffsetMask);		
+			Uint32 uX = (pBGInfo->uScrollX & ~7) + (iTile - 1) * 8;
+			pOffset[iTile * 2 + 0] = (Uint16)_FetchScreen(pScreen, uX, pBGInfo->uScrollY, uShift, uShift);
+			pOffset[iTile * 2 + 1] = (Uint16)_FetchScreen(pScreen, uX, pBGInfo->uScrollY + 8, uShift, uShift);
+			uOR |= pOffset[iTile * 2 + 0] | pOffset[iTile * 2 + 1];
 		}
-		break;
-	case 1:
-		break;
-
-	default:
-		assert(0);
-		break;
-
+		pRenderInfo->uOffsetOR = uOR;
+		pRenderInfo->uOffsetKey = uKey;
 	}
-
-	return SNPPU_BGFLAGS_FETCHCHR | SNPPU_BGFLAGS_FETCHPAL | SNPPU_BGFLAGS_OFFSET;
+	return pRenderInfo->uOffsetOR;
 }
 
 
-Uint32 SnesPPURender::FetchOffset(SnesBGInfoT *pBGInfo, Uint16 *pOffset, Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset)
+// Fetches the tiles of a line one at a time: the general case, for offset-per-tile (pOffset, with
+// uOffsetMask the background's enable bit in its entries, and bOneRow for mode 4, whose entries
+// say in bit 15 which scroll they replace) and for modes 5 and 6, whose tiles are always 16 half
+// pixels, thus 8 pixels, wide.
+void SnesPPURender::FetchBGTiles(const SnesBGInfoT *pBGInfo, SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,
+	const Uint16 *pOffset, Uint32 uOffsetMask, Bool bOneRow, Bool bHires)
 {
-	Uint32 uScrollX, uScrollY;
-	Uint32 uTileX, uTileY;
-	Uint32 uVramAddr = 0;
 	SnesPPUScreenT *pScreen[4];
-	Uint32 uOffsetOR = 0;
+	Uint32 bWide = pBGInfo->uChrSize && !bHires;
+	Uint32 bTall = pBGInfo->uChrSize;
 
-	uScrollX = pBGInfo->uScrollX;
-	uScrollY = pBGInfo->uScrollY; // + iLine;
+	_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr, pBGInfo->uScrSize);
 
-	// fetch tiles (8x8)
-	// calculate tile x/y
-	uTileX = (uScrollX >> 3) & 63;
-	uTileY = (uScrollY >> 3) & 63;
-
-	// calculate vram tile address (ssyyyyyxxxxx)
-	uVramAddr = (uTileX & 0x1F) << 0 ;
-	uVramAddr|= (uTileY & 0x1F) << 5 ;
-	uVramAddr|= (uTileX >>   5) << 10;
-	uVramAddr|= (uTileY >>   5) << 11;
-
-	switch (pBGInfo->uScrSize)
+	for (Int32 iTile = 0; iTile < nTiles; iTile++, pTiles++)
 	{
-	case 0:
-	case 1:
-		if (uVramAddr != uOldVramAddr)
+		Uint32 uX = pBGInfo->uScrollX;
+		Uint32 uY = pBGInfo->uScrollY;
+
+		if (pOffset)
 		{
-			// get pointers to screens
-			_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr, pBGInfo->uScrSize);
-
-			// fetch h-offsets
-			uOffsetOR = _FetchOffset(uVramAddr, pOffset, 32, pScreen);
-
-			if (bVOffset)
+			Uint32 uH = pOffset[iTile * 2 + 0];
+			Uint32 uV = pOffset[iTile * 2 + 1];
+			if (bOneRow)
 			{
-				// fetch v-offsets
-				uOffsetOR |= _FetchOffset(uVramAddr + 32, pOffset + 1, 32, pScreen);
+				// one entry for either scroll
+				uV = (uH & 0x8000) ? uH : 0;
+				uH = (uH & 0x8000) ? 0 : uH;
 			}
-
-			uOldVramAddr = uVramAddr;
-
-			pOffset[64] = uOffsetOR;
-		} else
-		{
-			uOffsetOR = pOffset[64];
+			if (uH & uOffsetMask) uX = uH;
+			if (uV & uOffsetMask) uY = uV;
 		}
-		break;
-		// 16x16 offsets ?
-//		break;
-	}
+		uX = (uX & 0x3F8) + iTile * 8;
+		uY = (uY & 0x3FF) + iLine;
 
-	return  uOffsetOR;
+		// screen data is of format: YXpcccNNNNNNNNNN
+		Uint32 uScrData = _FetchScreen(pScreen, uX, uY, 3 + bWide, 3 + bTall);
+		Uint32 uFlip = (uScrData >> 14) & 3;
+		Uint32 uTile = uScrData & 0x3FF;
+		if (bWide) uTile += ((uX >> 3) ^ uFlip) & 1;
+		if (bTall) uTile += (((uY >> 3) ^ (uFlip >> 1)) & 1) << 4;
+
+		pTiles->uFlip    = uFlip;
+		pTiles->uPal     = (uScrData >> 10) & 0xF;
+		pTiles->uTile    = uTile;
+		pTiles->uOffsetY = uY & 7;
+	}
 }
 
 
-
-
-
-
-
-
-
-
-
-
-
-void _SetBGMask(SNMaskT *pMask, SNMaskT *pWindow, Uint8 uWSel, Uint8 uWLog)
+static void _SetBGMask(SNMaskT *pMask, SNMaskT *pWindow, Uint8 uWSel, Uint8 uWLog)
 {
 	SNMaskT *pWindow1=NULL;
 	SNMaskT *pWindow2 = NULL;
@@ -660,6 +445,13 @@ void SnesPPURender::DecodeBGInfo(SnesBGInfoT *pBGInfo)
 	pBGInfo[3].uChrSize =  (pRegs->bgmode >> 7) & 1;
 	pBGInfo[3].uMosaic  = (pRegs->mosaic&8) ? (pRegs->mosaic>>4) : 0;
 
+	for (Int32 iBG = 0; iBG < 4; iBG++)
+	{
+		pBGInfo[iBG].uBitDepth = 0;
+		pBGInfo[iBG].uPalBase  = 0;
+		pBGInfo[iBG].Priority  = 0;
+	}
+
 	switch (pRegs->bgmode & 7)
 	{
 	case 0:
@@ -729,8 +521,8 @@ void SnesPPURender::DecodeBGInfo(SnesBGInfoT *pBGInfo)
 		pBGInfo[1].Priority  =  4;
 		break;
 
-	case 6: // hi-res
-		pBGInfo[0].uBitDepth= 8;
+	case 6: // hi-res, with offset per tile
+		pBGInfo[0].uBitDepth= 4;
 		pBGInfo[1].uBitDepth= 0;
 		pBGInfo[0].Priority  =  5;
 		pBGInfo[1].Priority  =  4;
@@ -738,17 +530,17 @@ void SnesPPURender::DecodeBGInfo(SnesBGInfoT *pBGInfo)
 
 	case 7:
 		pBGInfo[0].uBitDepth= 8;
-		pBGInfo[1].uBitDepth= 0;
-		pBGInfo[2].uBitDepth= 0;
-		pBGInfo[3].uBitDepth= 0;
+		pBGInfo[0].Priority  =  5;
+		if (pRegs->setini & 0x40)
+		{
+			// EXTBG: BG2 is the same picture with 7-bit pixels, the 8th being their priority
+			pBGInfo[1].uBitDepth= 7;
+			pBGInfo[1].Priority  =  4;
+		}
 		pBGInfo[0].uScrollX = 0;
 		pBGInfo[0].uScrollY = 0;
-		
-		pBGInfo[0].Priority  =  
-		pBGInfo[1].Priority  =  
-		pBGInfo[2].Priority  =  
-		pBGInfo[3].Priority  =  7;
-		
+		pBGInfo[1].uScrollX = 0;
+		pBGInfo[1].uScrollY = 0;
 		break;
 
 	default:

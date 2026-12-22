@@ -23,6 +23,7 @@
 #include "snes.h"
 #include "snstate.h"
 #include "snppublend_c.h"
+#include "snppucolor.h"
 #include "pspme.h"
 
 #if PSP_HAVE_MECORE
@@ -118,18 +119,21 @@ struct MeBlendJobT
 	Uint8			Sub8[256];
 	SNMaskT			Mask[3];
 	Uint32			*pOut;
-	Uint32			uFixed32;
+	Uint32			uFixed;
+	const Uint32	*pColors;			// output pixel of each color
+	Uint32			bNewColors;			// the first line that uses pColors
+	Uint32			bSub;				// FALSE: the sub screen is empty
 	Uint32			bAddSub;
 	Uint32			uIntensity;
 	Int32			iPalette;
 	Uint32			bNewPalette;		// the first line of the frame with this palette
 } ME_ALIGN;
 
-// a palette at full and half intensity (written by the main CPU)
+// a palette as output pixels and as SNPPUBlendSpread (written by the main CPU)
 struct MeBlendPaletteT
 {
 	Uint32			Full[256];
-	Uint32			Half[256];
+	Uint32			Spread[256];
 } ME_ALIGN;
 
 static MeBlendJobT		_BlendJobs[ME_MAXBLEND];
@@ -231,7 +235,7 @@ static void _RunBlendJob(const MeBlendJobT *pJob)
 {
 	const MeBlendPaletteT *pPalette = &_BlendPalettes[pJob->iPalette];
 
-	SNPPUBlendMathLine(pJob->pOut, pJob->Main8, pJob->Sub8, pPalette->Full, pPalette->Half, pJob->Mask, pJob->uFixed32, pJob->bAddSub);
+	SNPPUBlendMathLine(pJob->pOut, pJob->Main8, pJob->bSub ? pJob->Sub8 : NULL, pPalette->Full, pPalette->Spread, pJob->Mask, pJob->uFixed, pJob->bAddSub, pJob->pColors);
 	if (pJob->uIntensity < 15) SNPPUApplyBrightness(pJob->pOut, 256, pJob->uIntensity);
 }
 
@@ -256,6 +260,7 @@ static __attribute__((noinline)) void _MeLoop()
 			MeBlendJobT *pJob = &_BlendJobs[uBlendDone & (ME_MAXBLEND - 1)];
 
 			meLibDcacheInvalidateRange((u32)pJob, sizeof(*pJob));
+			if (pJob->bNewColors) meLibDcacheInvalidateRange((u32)pJob->pColors, SNPPUCOLOR_NUM * sizeof(Uint32));
 			if (pJob->bNewPalette) meLibDcacheInvalidateRange((u32)&_BlendPalettes[pJob->iPalette], sizeof(MeBlendPaletteT));
 			_RunBlendJob(pJob);
 			meLibDcacheWritebackInvalidateRange((u32)pJob->pOut, 256 * sizeof(Uint32));
@@ -682,9 +687,11 @@ Bool PspMeBlendUsingMe()
 	return _bBlendEnabled && _bUseMe;
 }
 
-Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
-	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial)
+Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pSpread,
+	const SNMaskT *pColorMask, Uint32 uFixed, Bool bAddSub, const Uint32 *pColors, Uint32 uIntensity, Uint32 uPaletteSerial)
 {
+	static Uint32 _uColorsSerial;
+	static const Uint32 *_pColors;
 	Uint32 uSubmitted = _uBlendSubmitted;
 	Bool bNewPalette = FALSE;
 
@@ -697,7 +704,7 @@ Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const
 		if (_nBlendPalettes >= ME_MAXBLENDPAL) return FALSE;
 		MeBlendPaletteT *pPalette = &_BlendPalettes[_nBlendPalettes];
 		memcpy(pPalette->Full, pFull, sizeof(pPalette->Full));
-		memcpy(pPalette->Half, pHalf, sizeof(pPalette->Half));
+		memcpy(pPalette->Spread, pSpread, sizeof(pPalette->Spread));
 		sceKernelDcacheWritebackRange(pPalette, sizeof(*pPalette));
 		_nBlendPalettes++;
 		_uBlendSerial = uPaletteSerial;
@@ -706,10 +713,21 @@ Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const
 
 	MeBlendJobT *pJob = &_BlendJobs[uSubmitted & (ME_MAXBLEND - 1)];
 	memcpy(pJob->Main8, pMain8, sizeof(pJob->Main8));
-	memcpy(pJob->Sub8, pSub8, sizeof(pJob->Sub8));
+	if (pSub8) memcpy(pJob->Sub8, pSub8, sizeof(pJob->Sub8));
+	pJob->bSub        = pSub8 ? TRUE : FALSE;
 	memcpy(pJob->Mask, pColorMask, sizeof(pJob->Mask));
 	pJob->pOut        = pOut;
-	pJob->uFixed32    = uFixed32;
+	pJob->uFixed      = uFixed;
+	pJob->pColors     = pColors;
+	pJob->bNewColors  = FALSE;
+	if (_pColors != pColors || _uColorsSerial != SNPPUColorGetSerial())
+	{
+		// the color table was written by the main CPU: make sure it is in memory
+		sceKernelDcacheWritebackRange(pColors, SNPPUCOLOR_NUM * sizeof(Uint32));
+		_pColors = pColors;
+		_uColorsSerial = SNPPUColorGetSerial();
+		pJob->bNewColors = TRUE;
+	}
 	pJob->bAddSub     = bAddSub;
 	pJob->uIntensity  = uIntensity;
 	pJob->iPalette    = _nBlendPalettes - 1;

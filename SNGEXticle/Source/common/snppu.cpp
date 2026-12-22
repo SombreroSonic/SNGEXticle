@@ -14,28 +14,21 @@
 
 void SnesPPU::WriteCGDATA(Uint8 uData)
 {
-	Uint32 uCGAddr;
-
-	uCGAddr = m_Regs.cgadd.w >> 1;
-	uCGAddr&= SNESPPU_CGRAM_NUM-1;
-	if (!(m_Regs.cgadd.w&1))
+	if (!(m_Regs.cgadd.w & 1))
 	{
-		// lower byte
-		m_CGRAM[uCGAddr] &= 0xFF00;
-		m_CGRAM[uCGAddr] |= uData;
+		// lower byte: only latched, the word is written with the upper byte
+		m_Regs.cglatch = uData;
 	} else
 	{
-		// upper byte
-		m_CGRAM[uCGAddr] &= 0x00FF;
-		m_CGRAM[uCGAddr] |= uData << 8;
+		Uint32 uCGAddr = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
+		m_CGRAM[uCGAddr] = (SnesColor16T)(((uData & 0x7F) << 8) | m_Regs.cglatch);
+
+		// update palette for surface
+		m_pRender->UpdateCGRAM(uCGAddr, m_CGRAM[uCGAddr]);
 	}
 
 	// increment color address
 	m_Regs.cgadd.w++;
-
-	// update palette for surface
-//	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_PAL);
-	m_pRender->UpdateCGRAM(uCGAddr, m_CGRAM[uCGAddr]);
 }
 
 
@@ -95,9 +88,6 @@ void SnesPPU::WriteVMDATAL(Uint8 uData)
 	// calculate vram address
 	uVramAddr = _SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3);
 
-	// set read latch
-	m_Regs.vmreadlatch.w  = m_Regs.vmaddr.w;
-
 	// write to vram
 	pVram[uVramAddr].b.l = uData;
 	StaleTiles(uVramAddr);
@@ -105,7 +95,7 @@ void SnesPPU::WriteVMDATAL(Uint8 uData)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[0];
 
-	m_pRender->UpdateVRAM(uVramAddr);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
 }
 
 void SnesPPU::WriteVMDATAH(Uint8 uData)
@@ -116,9 +106,6 @@ void SnesPPU::WriteVMDATAH(Uint8 uData)
 	// calculate vram address
 	uVramAddr = _SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3);
 
-	// set read latch
-	m_Regs.vmreadlatch.w  = m_Regs.vmaddr.w;
-
 	// write to vram
 	pVram[uVramAddr].b.h = uData;
 	StaleTiles(uVramAddr);
@@ -126,7 +113,7 @@ void SnesPPU::WriteVMDATAH(Uint8 uData)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
 
-	m_pRender->UpdateVRAM(uVramAddr);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
 }
 
 
@@ -159,7 +146,7 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
 
-	m_pRender->UpdateVRAM(uVramAddr);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
 }
 
 
@@ -179,12 +166,12 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nWords)
 			Uint32 uVramAddr = uAddr & 0x7FFF;
 			m_VRAM[uVramAddr] = (Uint16)(pData[0] | (pData[1] << 8));
 			StaleTiles(uVramAddr);
-			m_pRender->UpdateVRAM(uVramAddr);
 			uAddr = (Uint16)(uAddr + uInc);
 			pData += 2;
 			nWords--;
 		}
 		m_Regs.vmaddr.w = uAddr;
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR);
 	}
 	else
 	{
@@ -197,99 +184,110 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nWords)
 	}
 }
 
+// VRAM reads return a prefetched word, which is loaded when the address is set and, before the
+// address increments, when a read increments it
+void SnesPPU::PrefetchVRAM()
+{
+	m_Regs.vmreadlatch.w = m_VRAM[_SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3)];
+}
+
 Uint8 SnesPPU::ReadVMDATAL()
 {
-	Uint8 uData;
-	SnesReg16T *pVram = (SnesReg16T *)m_VRAM;
-	Uint32 uVramAddr;
-
-	// calculate vram address
-	uVramAddr = _SwizzleVramAddr(m_Regs.vmreadlatch.w, (m_Regs.vmain >> 2) & 3);
+	Uint8 uData = m_Regs.vmreadlatch.b.l;
 
 	if (m_Regs.vminc[0])
 	{
-		m_Regs.vmreadlatch.w  = m_Regs.vmaddr.w;
-
-		// increment vram addr
+		PrefetchVRAM();
 		m_Regs.vmaddr.w += m_Regs.vminc[0];
 	}
-
-	// fetch data from latch
-	uData = pVram[uVramAddr].b.l;
-
 	return uData;
 }
 
 Uint8 SnesPPU::ReadVMDATAH()
 {
-	Uint8 uData;
-	SnesReg16T *pVram = (SnesReg16T *)m_VRAM;
-	Uint32 uVramAddr;
-
-	// calculate vram address
-	uVramAddr = _SwizzleVramAddr(m_Regs.vmreadlatch.w, (m_Regs.vmain >> 2) & 3);
+	Uint8 uData = m_Regs.vmreadlatch.b.h;
 
 	if (m_Regs.vminc[1])
 	{
-		m_Regs.vmreadlatch.w  = m_Regs.vmaddr.w;
-
-		// increment vram addr
+		PrefetchVRAM();
 		m_Regs.vmaddr.w += m_Regs.vminc[1];
 	}
-
-	// fetch data from latch
-	uData = pVram[uVramAddr].b.h;
-
 	return uData;
 }
 
 
+// With priority rotation on, sprite priority starts at the sprite that the OAM address points to
+void SnesPPU::UpdateFirstOBJ()
+{
+	Uint16 uFirst = (m_Regs.oamaddr.w & 0x8000) ? ((m_Regs.oamaddr.w >> 2) & 0x7F) : 0;
+	if (m_Regs.oampri.w != uFirst)
+	{
+		m_Regs.oampri.w = uFirst;
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ);
+	}
+}
 
+// the 544 bytes of OAM in a 10-bit address space: the last 32 bytes repeat
+static _INLINE Uint32 _OamIndex(Uint32 uAddr)
+{
+	return (uAddr & 0x200) ? (0x200 | (uAddr & 0x1F)) : (uAddr & 0x1FF);
+}
 
 void SnesPPU::WriteOAMDATA(Uint8 uData)
 {
-	Uint8	*pOamData = (Uint8 *)&m_OAM;
-	Uint32 oamaddr;
+	Uint8 *pOamData = (Uint8 *)&m_OAM;
+	Uint32 uAddr = m_Regs.oamaddr.w & 0x3FF;
 
-	// get oam addr
-	oamaddr =  m_Regs.oamaddr.w & 0x3FF;
-	
-	if (oamaddr >= sizeof(m_OAM))
+	if (!(uAddr & 1)) m_Regs.oamlatch = uData;
+
+	if (uAddr & 0x200)
 	{
-		oamaddr &= (sizeof(m_OAM) - 1);
+		// the high table is written byte by byte
+		pOamData[_OamIndex(uAddr)] = uData;
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ);
+	} else
+	if (uAddr & 1)
+	{
+		// the low table is written a word at a time, with the second byte
+		pOamData[uAddr - 1] = m_Regs.oamlatch;
+		pOamData[uAddr]     = uData;
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ);
 	}
 
-	assert(oamaddr < sizeof(m_OAM));
-
-	// write data to OAM
-	pOamData[oamaddr] = uData;
-
-	// set oam addr
-	m_Regs.oamaddr.w++;
-
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ);
+	m_Regs.oamaddr.w = (m_Regs.oamaddr.w & 0x8000) | ((uAddr + 1) & 0x3FF);
+	if (m_Regs.oamaddr.w & 0x8000) UpdateFirstOBJ();
 }
 
 Uint8 SnesPPU::ReadOAMDATA()
 {
-	Uint8	*pOamData = (Uint8 *)&m_OAM;
-	Uint32 oamaddr;
+	Uint32 uAddr = m_Regs.oamaddr.w & 0x3FF;
 
-	// get oam addr
-	oamaddr =  m_Regs.oamaddr.w & 0x3FF;
+	m_Regs.oamaddr.w = (m_Regs.oamaddr.w & 0x8000) | ((uAddr + 1) & 0x3FF);
+	if (m_Regs.oamaddr.w & 0x8000) UpdateFirstOBJ();
+	return ((Uint8 *)&m_OAM)[_OamIndex(uAddr)];
+}
 
-	if (oamaddr >= sizeof(m_OAM))
-	{
-		oamaddr &= (sizeof(m_OAM) - 1);
-	}
 
-	assert(oamaddr < sizeof(m_OAM));
+// The scroll registers are written low byte first, through latches shared by all of them: the low
+// three bits of a horizontal scroll come from the last horizontal scroll write only.
+void SnesPPU::WriteBGHOFS(SnesReg16T *pReg, Uint8 uData)
+{
+	pReg->w = (uData << 8) | (m_Regs.bgofslo & ~7) | (m_Regs.bghofslo & 7);
+	m_Regs.bgofslo  = uData;
+	m_Regs.bghofslo = uData;
+}
 
-	// set oam addr
-	m_Regs.oamaddr.w++;
+void SnesPPU::WriteBGVOFS(SnesReg16T *pReg, Uint8 uData)
+{
+	pReg->w = (uData << 8) | m_Regs.bgofslo;
+	m_Regs.bgofslo = uData;
+}
 
-	// write data to OAM
-	return pOamData[oamaddr];
+// the mode 7 registers (and M7HOFS/M7VOFS) share another latch
+void SnesPPU::WriteM7(SnesReg16T *pReg, Uint8 uData)
+{
+	pReg->w = (uData << 8) | m_Regs.m7latch;
+	m_Regs.m7latch = uData;
 }
 
 
@@ -333,23 +331,14 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x2102:	// oamaddl (oam address low)
-		m_Regs.oamaddr.w &= 0x8000; 
-		m_Regs.oamaddr.w |= (uData &0xFF) << 1;  
-
-		if (m_Regs.oamaddr.w & 0x8000)	
-			m_Regs.oampri.w   = (m_Regs.oamaddr.w & 0x1FF) >> 2;
-
-		m_Regs.oamaddrlatch.w = m_Regs.oamaddr.w;
+		m_Regs.oamaddrlatch.w = (m_Regs.oamaddrlatch.w & 0x8200) | (uData << 1);
+		m_Regs.oamaddr.w = m_Regs.oamaddrlatch.w;
+		UpdateFirstOBJ();
 		break;
-	case 0x2103:	// oamaddh (oam address high)
-		m_Regs.oamaddr.w &= 0x1FF; 
-		m_Regs.oamaddr.w |= (uData&0x01) << 9; 
-		m_Regs.oamaddr.w |= (uData&0x80) << 8; 
-
-		if (m_Regs.oamaddr.w & 0x8000)	
-			m_Regs.oampri.w   = (m_Regs.oamaddr.w & 0x1FF) >> 2;
-
-		m_Regs.oamaddrlatch.w = m_Regs.oamaddr.w;
+	case 0x2103:	// oamaddh (oam address high, priority rotation)
+		m_Regs.oamaddrlatch.w = (m_Regs.oamaddrlatch.w & 0x01FE) | ((uData & 0x01) << 9) | ((uData & 0x80) << 8);
+		m_Regs.oamaddr.w = m_Regs.oamaddrlatch.w;
+		UpdateFirstOBJ();
 		break;
 
 	case 0x2104:	// oamdata (oam data)
@@ -363,6 +352,8 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x2106:	// mosaic (screen pixelation)
+		if (m_Regs.mosaic != uData)
+			m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGCHR);
 		m_Regs.mosaic = uData;
 		break;
 
@@ -397,37 +388,33 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		m_Regs.bg34nba = uData;
 		break;
 
-	case 0x210D:	// bg1hofs 
-		m_Regs.bg1hofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x210D:	// bg1hofs
+		m_Regs.m7hofslo = m_Regs.m7latch;
+		m_Regs.m7latch = uData;
+		WriteBGHOFS(&m_Regs.bg1hofs, uData);
 		break;
-	case 0x210E:	// bg1vofs 
-		m_Regs.bg1vofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x210E:	// bg1vofs
+		m_Regs.m7vofslo = m_Regs.m7latch;
+		m_Regs.m7latch = uData;
+		WriteBGVOFS(&m_Regs.bg1vofs, uData);
 		break;
-	case 0x210F:	// bg2hofs 
-		m_Regs.bg2hofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x210F:	// bg2hofs
+		WriteBGHOFS(&m_Regs.bg2hofs, uData);
 		break;
-	case 0x2110:	// bg2vofs 
-		m_Regs.bg2vofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x2110:	// bg2vofs
+		WriteBGVOFS(&m_Regs.bg2vofs, uData);
 		break;
-	case 0x2111:	// bg3hofs 
-		m_Regs.bg3hofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x2111:	// bg3hofs
+		WriteBGHOFS(&m_Regs.bg3hofs, uData);
 		break;
-	case 0x2112:	// bg3vofs 
-		m_Regs.bg3vofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x2112:	// bg3vofs
+		WriteBGVOFS(&m_Regs.bg3vofs, uData);
 		break;
-	case 0x2113:	// bg4hofs 
-		m_Regs.bg4hofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x2113:	// bg4hofs
+		WriteBGHOFS(&m_Regs.bg4hofs, uData);
 		break;
-	case 0x2114:	// bg4vofs 
-		m_Regs.bg4vofs.w = (uData << 8) | m_Regs.bgofslo;
-		m_Regs.bgofslo = uData;
+	case 0x2114:	// bg4vofs
+		WriteBGVOFS(&m_Regs.bg4vofs, uData);
 		break;
 
 	case 0x2115:	// vmain (video port control)
@@ -449,11 +436,11 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 
 	case 0x2116:	// vmaddl (video port address low)
 		m_Regs.vmaddr.b.l = uData;
-		m_Regs.vmreadlatch.b.l  = uData;
+		PrefetchVRAM();
 		break;
 	case 0x2117:	// vmaddh (video port address hi)
 		m_Regs.vmaddr.b.h = uData;
-		m_Regs.vmreadlatch.b.h  = uData;
+		PrefetchVRAM();
 		break;
 
 	case 0x2118:	// vmdatal (video port data low)
@@ -468,24 +455,24 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x211B:	// m7a
-		m_Regs.m7a.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7a, uData);
 		UpdateMatMul();
 		break;
 	case 0x211C:	// m7b
-		m_Regs.m7b.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7b, uData);
 		UpdateMatMul();
 		break;
 	case 0x211D:	// m7c
-		m_Regs.m7c.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7c, uData);
 		break;
 	case 0x211E:	// m7d
-		m_Regs.m7d.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7d, uData);
 		break;
 	case 0x211F:	// m7x
-		m_Regs.m7x.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7x, uData);
 		break;
 	case 0x2120:	// m7y
-		m_Regs.m7y.Write8LoHi(uData);
+		WriteM7(&m_Regs.m7y, uData);
 		break;
 
 	case 0x2121:	// cgadd (color address)
@@ -585,6 +572,8 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x2133:	// SETINI (screen mode)
+		if (m_Regs.setini != uData)
+			m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ | SNESPPURENDER_UPDATE_BGSCR);
 		m_Regs.setini = uData;
 		break;
 
@@ -667,6 +656,7 @@ void SnesPPU::EndFrame()
         // reset oam addr to latched value
         // RTYPE-3 needs this
         m_Regs.oamaddr.w = m_Regs.oamaddrlatch.w;
+        UpdateFirstOBJ();
     }
 }
 

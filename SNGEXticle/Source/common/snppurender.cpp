@@ -116,60 +116,18 @@ static void _BuildPlaneLookup()
 	}
 }
 
-void _DrawMask(Uint32 *pDest, SNMaskT *pMask, Int32 nPixels)
-{
-	Int32 iPixel;
-
-	for (iPixel=0; iPixel < nPixels; iPixel++)
-	{
-		Uint8 uMask;
-
-		uMask =	pMask->uMask8[iPixel >> 3] & (1<<(iPixel&7));
-
-		pDest[iPixel] = uMask ? 0 : 0xFFFFFFF;
-	}
-}
-
-void _DrawMask2(Uint32 *pDest, SNMaskT *pMask1, SNMaskT *pMask2, Int32 nPixels)
-{
-	Int32 iPixel;
-	static Uint32 Lookup[4]= { 0x0, 0xFF, 0xFF00, 0xFFFFFF};
-
-	for (iPixel=0; iPixel < nPixels; iPixel++)
-	{
-		Uint8 uMask1, uMask2;
-		Uint32 uColor;
-
-		uMask1 =	pMask1->uMask8[iPixel >> 3] & (1<<(iPixel&7));
-		uMask2 =	pMask2->uMask8[iPixel >> 3] & (1<<(iPixel&7));
-
-		uColor=0;
-		if (uMask1) uColor+=1;
-		if (uMask2) uColor+=2;
-
-		pDest[iPixel] = Lookup[uColor];
-	}
-}
-
 void SnesPPURender::RenderLine(Int32 iLine)
 {
 	if (m_pTarget)
 	{
 		switch (m_pTarget->GetFormat()->uBitDepth)
 		{
-		case 16:
-			RenderLine16(iLine);
-			break;
 		case 32:
-	   		RenderLine32(iLine, 0);
+	   		RenderLine32(iLine);
 			break;
 
 		}
 	}
-}
-
-void SnesPPURender::RenderLine16(Int32 iLine)
-{
 }
 
 void SnesPPURender::UpdateCGRAM(Uint32 uAddr, Uint16 uData)
@@ -180,7 +138,7 @@ void SnesPPURender::UpdateCGRAM(Uint32 uAddr, Uint16 uData)
 	}
 }
 
-void SnesPPURender::RenderLine32(Int32 iLine, Bool bPlanar)
+void SnesPPURender::RenderLine32(Int32 iLine)
 {
 	SnesRender8pInfoT *pRenderInfo;
     SNPPUBlendInfoT *pBlendInfo;
@@ -189,20 +147,6 @@ void SnesPPURender::RenderLine32(Int32 iLine, Bool bPlanar)
 	pRenderInfo = m_pRenderInfo;
     pBlendInfo = &pRenderInfo->BlendInfo;
 
-
-#if CODE_DEBUG && CODE_PLATFORM==CODE_PS2
-static Bool bPrint = TRUE;
-	if (bPrint)
-	{
-		printf("BlendInfo: %X\n", (Uint32)&pRenderInfo->BlendInfo);
-		printf("Main: %X\n", (Uint32)pRenderInfo->Main);
-		printf("Sub: %X\n", (Uint32)pRenderInfo->Sub);
-		printf("BGPlanes: %X\n", (Uint32)pRenderInfo->BGPlanes);
-		printf("Tiles: %X\n", (Uint32)pRenderInfo->Tiles);
-		printf("Size= %X\n", sizeof(pRenderInfo));
-		bPrint=FALSE;
-	}
-#endif
 
 	if ((pRegs->inidisp & 0x80) || (pRegs->inidisp & 0x0F) == 0)
 	{
@@ -221,23 +165,22 @@ static Bool bPrint = TRUE;
 
 		if (m_UpdateFlags & SNESPPURENDER_UPDATE_OBJ)
 		{
-			UpdateOBJ(pRenderInfo->uObjY, pRenderInfo->uObjSize);
-
-            PROF_ENTER("UpdateOBJVisibility");
-            UpdateOBJVisibility(pRenderInfo->uObjY, pRenderInfo->uObjSize, pRegs->oampri.w, SNESPPU_OBJ_NUM);
-            PROF_LEAVE("UpdateOBJVisibility");
+            PROF_ENTER("UpdateOBJ");
+			UpdateOBJ();
+            PROF_LEAVE("UpdateOBJ");
 
 			m_UpdateFlags &= ~SNESPPURENDER_UPDATE_OBJ;
 		}
 
-		if (m_UpdateFlags & SNESPPURENDER_UPDATE_BGSCR)
+		if (m_UpdateFlags & (SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_BGCHR))
 		{
+            pRenderInfo->uOffsetKey = 0xFFFFFFFF;
             pRenderInfo->uBGVramAddr[0] = 0xFFFFFFFF;
             pRenderInfo->uBGVramAddr[1] = 0xFFFFFFFF; 
             pRenderInfo->uBGVramAddr[2] = 0xFFFFFFFF; 
             pRenderInfo->uBGVramAddr[3] = 0xFFFFFFFF; 
 
-			m_UpdateFlags &= ~SNESPPURENDER_UPDATE_BGSCR;
+			m_UpdateFlags &= ~(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_BGCHR);
 		}
 
 	    if (m_UpdateFlags & SNESPPURENDER_UPDATE_WINDOW)
@@ -246,66 +189,8 @@ static Bool bPrint = TRUE;
     		m_UpdateFlags &= ~SNESPPURENDER_UPDATE_WINDOW;
         }
 
-		// render line
-		RenderLine8(iLine, pRenderInfo);
-
-		// determine color window mask for main screen
-		// 0 = disabled (masked)
-        // 1 = enabled
-		switch ((pRegs->cgwsel >> 6) & 3)
-		{
-		case 0:	// all the time
-			SNMaskSet(&ColorMask[0]);
-			break;
-		case 1: // inside color window
-			SNMaskCopy(&ColorMask[0], &pRenderInfo->BGWindow[SNPPU_BGWINDOW_COLOR]); 
-			break;
-		case 2:	// outside color window
-			SNMaskNOT(&ColorMask[0], &pRenderInfo->BGWindow[SNPPU_BGWINDOW_COLOR]);
-			break;
-		case 3: // confirmed: never.
-		default:
-			SNMaskClear(&ColorMask[0]);
-			break;
-		}
-
-		// determine color window mask for sub screen
-		// 0 = disabled (masked)
-        // 1 = enabled
-		switch ((pRegs->cgwsel >> 4) & 3)
-		{
-		case 0:	// enabled all the time (only when add/sub layers of main screen are opaque)
-			SNMaskCopy(&ColorMask[1], &pRenderInfo->MainAddSubMask);
-			break;
-		case 1: // inside color window
-			SNMaskAND(&ColorMask[1], &pRenderInfo->MainAddSubMask, &pRenderInfo->BGWindow[SNPPU_BGWINDOW_COLOR]);
-			break;
-		case 2:	// outside color window
-			SNMaskANDN(&ColorMask[1], &pRenderInfo->MainAddSubMask, &pRenderInfo->BGWindow[SNPPU_BGWINDOW_COLOR]);
-			break;
-		case 3: // confirmed: never
-		default:
-			SNMaskClear(&ColorMask[1]);
-			break;
-		}
-
-		// determine pixels that are subject to 1/2 color add/sub
-		// these are the:
-		//      layers of the mainscreen that are set in the cgadsub register that are not obscured by color window
-		//      ANDed with the enabled pixels of the subscreen (opaque, fixed color, and windowed)
-		// Quoth: "in the back color constant area on the sub screen, it does not	become 1/2"
-		// there will never be a case where 1/2 is applied to a main or subscreen color that has been masked by color window
-		if (pRegs->cgadsub & 0x40)
-		{
-			// 0 = disabled
-			// 1 = 1/2 add sub enabled
-			SNMaskAND(&ColorMask[2], &pRenderInfo->SubAddSubMask, &ColorMask[1]); 
-			SNMaskAND(&ColorMask[2], &ColorMask[2], &ColorMask[0]); 
-		} else
-		{
-			// 1/2 disabled
-			SNMaskClear(&ColorMask[2]);
-		}
+		// render the main and sub screens, and find out where color math applies
+		RenderLine8(iLine, pRenderInfo, ColorMask);
 
         // perform color blending of main+sub
         m_pBlend->Exec(
@@ -386,12 +271,3 @@ void SnesPPURender::EndRender()
     m_pRenderInfo=NULL;
 	m_pTarget=NULL;
 }
-
-
-
-void SnesPPURender::UpdateVRAM(Uint32 uVramAddr)
-{
-}
-
-
-
