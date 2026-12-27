@@ -23,6 +23,7 @@
 // Game Boy ROMs (.gb, or any file with a Game Boy header) run on the Game Boy core. For them only:
 //     --serial               print what the game sends over the link cable
 //     --regs                 print the cpu registers at the end
+//     --rawcolors            pictures with the console's own colours, not those of a TV
 //     --peek ADDR,BYTES      print memory at the end (hexadecimal)
 //     --time N               the time of day the cartridge's clock starts at (default 0)
 //
@@ -196,14 +197,14 @@ int main(int argc, char **argv)
 	int iSaveFrame = -1, iLoadFrame = -1;
 	std::vector<Uint8> State;
 	std::vector<InputEventT> Inputs;
-	Bool bSerial = FALSE, bRegs = FALSE;
+	Bool bSerial = FALSE, bRegs = FALSE, bRawColors = FALSE;
 	unsigned uPeekAddr = 0, uPeekBytes = 0;
 	Uint32 uUnixTime = 0;
 	int i, iArg = 2;
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--serial] [--regs] [--peek ADDR,BYTES] [--time N]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--serial] [--regs] [--rawcolors] [--peek ADDR,BYTES] [--time N]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
@@ -221,6 +222,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--detmode")) eMode = Emu::System::MODE_ACCURATEDETERMINISTIC;
 		else if (!strcmp(argv[i], "--serial")) bSerial = TRUE;
 		else if (!strcmp(argv[i], "--regs")) bRegs = TRUE;
+		else if (!strcmp(argv[i], "--rawcolors")) bRawColors = TRUE;
 		else if (!strcmp(argv[i], "--peek") && i + 1 < argc) sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes);
 		else if (!strcmp(argv[i], "--time") && i + 1 < argc) uUnixTime = (Uint32)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
@@ -292,6 +294,16 @@ int main(int argc, char **argv)
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
 	SNSPCSetExecuteFunc(SNSPCExecute_C);
 	SNPPUColorCalibrate(&ColorCalib);
+	if (bRawColors)
+	{
+		// the console's 5 bits of each component, times 8: for comparing with other pictures
+		static Uint32 Colors[0x8000];
+		for (Uint32 uColor = 0; uColor < 0x8000; uColor++)
+		{
+			Colors[uColor] = ((uColor & 0x1F) << 3) | ((uColor & 0x3E0) << 6) | ((uColor & 0x7C00) << 9);
+		}
+		SNPPUColorSetColors(Colors, 0x8000);
+	}
 
 	pSystem->SetRom(pRom);
 	Gb.SetUnixTime(uUnixTime);		// repeatable runs

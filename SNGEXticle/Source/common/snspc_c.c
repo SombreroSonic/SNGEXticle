@@ -1,12 +1,8 @@
 
 
 /*
-Todo: 
-Half carry support
+	Not emulated: the memory reads that instructions make without using the result
 
-Read 16-bit value from dp does not wrap!
-
- 
  */
 
 
@@ -30,7 +26,6 @@ Read 16-bit value from dp does not wrap!
 
 
 #define SNSPC_STATEDEBUG (SNES_DEBUG && 1)
-#define SNSPC_HALFFLAG FALSE
 #define SNSPC_PROFILE FALSE
 
 //#define SNSPC_SUBCYCLES(_nCycles)			pCpu->Cycles-= ((_nCycles)*SNSPC_CYCLE) >> pCpu->uCycleShift;
@@ -44,6 +39,10 @@ Read 16-bit value from dp does not wrap!
 
 #define SNSPC_READ8(_Addr, _x)  _x = _SNSPCRead8(pCpu, _Addr, nCycles);
 #define SNSPC_READ16(_Addr, _x) _x = _SNSPCRead16(pCpu, _Addr, nCycles);
+
+// words in the direct page: the high byte of the last one is at the start of the page
+#define SNSPC_READDP16(_Addr, _x) _x = _SNSPCReadDP16(pCpu, _Addr, nCycles);
+#define SNSPC_WRITEDP16(_Addr, _Data) _SNSPCWriteDP16(pCpu, _Addr, _Data, nCycles);
 
 #define SNSPC_PUSH8(_Data)	_SNSPCPush8(pCpu, _Data);  
 #define SNSPC_PUSH16(_Data)	_SNSPCPush16(pCpu, _Data);  
@@ -87,11 +86,7 @@ Read 16-bit value from dp does not wrap!
 #define SNSPC_SETFLAG_D() r_P |= SNSPC_FLAG_D;
 #define SNSPC_CLRFLAG_D() r_P &= ~SNSPC_FLAG_D;
 #define SNSPC_SETFLAGI_V(__V) r_P &= ~SNSPC_FLAG_V; r_P |= ((__V) & 1) << 6;
-#if SNSPC_HALFFLAG
 #define SNSPC_SETFLAG_H(__H) r_P &= ~SNSPC_FLAG_H; r_P |= ((__H) & 1) << 3;
-#else
-#define SNSPC_SETFLAG_H(__H) r_P &= ~SNSPC_FLAG_H; 
-#endif
 
 #define SNSPC_SETFLAG_P() r_P |= SNSPC_FLAG_P; r_DP=0x100;
 #define SNSPC_CLRFLAG_P() r_P &= ~SNSPC_FLAG_P; r_DP=0x000;
@@ -163,68 +158,35 @@ Read 16-bit value from dp does not wrap!
 #define SNSPC_SHLI(_Dest, _Src) _Dest<<=_Src;
 #define SNSPC_SHRI(_Dest, _Src) _Dest>>=_Src;
 
-#if SNSPC_HALFFLAG
+// the half carry is the carry into bit 4 (bit 12 of a word): the bit where the sum differs from an
+// addition without carries. For subtractions _Src is inverted
+#define SNSPC_ADDFLAGS(_Dest, _Target, _Src, _Shift)					\
+		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);						\
+		r_P |= (~(_Target ^ (_Src)) & (_Target ^ _Dest) & (0x80 << (_Shift))) >> ((_Shift) + 1);	\
+		r_P |= ((_Target ^ (_Src) ^ _Dest) & (0x10 << (_Shift))) >> ((_Shift) + 1);
 
 #define SNSPC_ADC8(_Dest,_Src)						\
 		{											\
-			Uint32 _Target = _Dest;					\
-			_Dest = _Target + _Src;					\
-			r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x80 )	\
-					r_P |= SNSPC_FLAG_V;		\
-			if (((_Target&0xF) + (_Src & 0xF))&0x10) r_P|=SNSPC_FLAG_H; \
+		Uint32 _Target = _Dest;						\
+		_Dest = _Target + _Src + (fC&1);			\
+		SNSPC_ADDFLAGS(_Dest, _Target, _Src, 0)		\
 		}
+
+#define SNSPC_SBC8(_Dest,_Src) SNSPC_ADC8(_Dest,_Src)
 
 #define SNSPC_ADC16(_Dest,_Src)						\
 		{											\
-			Uint32 _Target = _Dest;					\
-			_Dest = _Target + _Src;					\
-			r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x8000 )	\
-					r_P |= SNSPC_FLAG_V;		\
-			if (((_Target&0xF) + (_Src & 0xF))&0x10) r_P|=SNSPC_FLAG_H; \
+		Uint32 _Target = _Dest;						\
+		_Dest = _Target + _Src;						\
+		SNSPC_ADDFLAGS(_Dest, _Target, _Src, 8)		\
 		}
-#else
 
-#define SNSPC_ADC8(_Dest,_Src)						\
+#define SNSPC_SBC16(_Dest,_Src)						\
 		{											\
-		Uint32 _Target = _Dest;					\
-		_Dest = _Target + _Src + (fC&1);					\
-		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-		if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x80 )	\
-		r_P |= SNSPC_FLAG_V;		\
+		Uint32 _Target = _Dest;						\
+		_Dest = _Target + _Src + 1;					\
+		SNSPC_ADDFLAGS(_Dest, _Target, _Src, 8)		\
 		}
-
-#define SNSPC_ADC16(_Dest,_Src)						\
-		{											\
-		Uint32 _Target = _Dest;					\
-		_Dest = _Target + _Src;					\
-		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-		if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x8000 )	\
-		r_P |= SNSPC_FLAG_V;		\
-		}
-
-
-#define SNSPC_SBC8(_Dest,_Src)						\
-		{											\
-		Uint32 _Target = _Dest;					\
-		_Dest = _Target + _Src + (fC&1);					\
-		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-		if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x80 )	\
-		r_P |= SNSPC_FLAG_V;		\
-		}
-
-/*
-#define SNSPC_SUB16(_Dest,_Src)						\
-		{											\
-		Uint32 _Target = _Dest;					\
-		_Dest = _Target + _Src);					\
-		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);	\
-		if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x8000 )	\
-		r_P |= SNSPC_FLAG_V;		\
-		}
-*/
-#endif
 
 
 
@@ -249,6 +211,12 @@ Read 16-bit value from dp does not wrap!
 			rPC+= iRel;				\
 		}
 
+
+// the bit of a memory bit operand: 13 bits of address, 3 bits for the bit's number
+#define SNSPC_READBIT(_x)			\
+	SNSPC_FETCH16(t0);				\
+	SNSPC_READ8(t0 & 0x1FFF, _x);	\
+	_x = (_x >> (t0 >> 13)) & 1;
 
 #define SNSPC_BBC(_Bit)			\
 	SNSPC_FETCH8(t0);		\
@@ -359,6 +327,20 @@ static __inline void  _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int3
 {
 	__SNSPCWrite8(pCpu, Addr + 0, (Uint8)(Data >> 0), nCycles);
 	__SNSPCWrite8(pCpu, Addr + 1, (Uint8)(Data >> 8), nCycles);
+}
+
+static __inline Uint16 _SNSPCReadDP16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
+{
+	Uint32 uData;
+	uData =  __SNSPCRead8(pCpu, Addr, nCycles);
+	uData|= (__SNSPCRead8(pCpu, (Addr & 0xFF00) | ((Addr + 1) & 0xFF), nCycles) << 8);
+	return  (Uint16)uData;
+}
+
+static __inline void  _SNSPCWriteDP16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
+{
+	__SNSPCWrite8(pCpu, Addr, (Uint8)(Data >> 0), nCycles);
+	__SNSPCWrite8(pCpu, (Addr & 0xFF00) | ((Addr + 1) & 0xFF), (Uint8)(Data >> 8), nCycles);
 }
 
 static __inline void _SNSPCPush8(SNSpcT *pCpu, Uint8 Data)
@@ -565,30 +547,62 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 
 
 	SNSPC_OP(0x9E, 12);
+		// DIV YA,X
 		SNSPC_GET_YA16(t0);
 		SNSPC_GET_X8(t1);
-		SNSPC_CLRFLAG_V();
+		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);
+		if (r_Y >= t1) r_P |= SNSPC_FLAG_V;		// the quotient has more than 8 bits
+		if ((r_Y & 0xF) >= (t1 & 0xF)) r_P |= SNSPC_FLAG_H;
 
-		if (t1!=0)
+		if (r_Y < t1 * 2)
 		{
+			// the quotient fits in 9 bits
 			t2 = t0 / t1;
 			t1 = t0 % t1;
-		} else 
-		{	
-			t1 = 0x0000;
-			t2 = 0xFFFF;
-		}
-		// set flag on overflow ??
-		if (t2 >= 0x100) 
+		} else
 		{
-			SNSPC_SETFLAG_V();
+			// what the divider leaves behind when it does not
+			t0 -= t1 * 0x200;
+			t2 = 0xFF - t0 / (0x100 - t1);
+			t1 = t1 + t0 % (0x100 - t1);
 		}
 
+		t2 &= 0xFF;
 		SNSPC_SET_A8(t2);
 		SNSPC_SET_Y8(t1);
 		SNSPC_SETFLAG_N8(t2);
 		SNSPC_SETFLAG_Z8(t2);
         SNSPC_ENDOP(12);
+
+	SNSPC_OP(0xDF, 3);
+		// DAA
+		SNSPC_GET_A8(t0);
+		if ((fC & 1) || t0 > 0x99)
+		{
+			t0 += 0x60;
+			fC = 1;
+		}
+		if ((r_P & SNSPC_FLAG_H) || (t0 & 0xF) > 9) t0 += 6;
+		t0 &= 0xFF;
+		SNSPC_SET_A8(t0);
+		SNSPC_SETFLAG_N8(t0);
+		SNSPC_SETFLAG_Z8(t0);
+        SNSPC_ENDOP(3);
+
+	SNSPC_OP(0xBE, 3);
+		// DAS
+		SNSPC_GET_A8(t0);
+		if (!(fC & 1) || t0 > 0x99)
+		{
+			t0 -= 0x60;
+			fC = 0;
+		}
+		if (!(r_P & SNSPC_FLAG_H) || (t0 & 0xF) > 9) t0 -= 6;
+		t0 &= 0xFF;
+		SNSPC_SET_A8(t0);
+		SNSPC_SETFLAG_N8(t0);
+		SNSPC_SETFLAG_Z8(t0);
+        SNSPC_ENDOP(3);
 
 	SNSPC_OP(0x03, 5);
 		SNSPC_BBS(0);
@@ -668,6 +682,38 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 
 
 
+	SNSPC_OP(0x0A, 5);
+		// OR1 C, membit
+		SNSPC_READBIT(t1);
+		fC |= t1;
+		SNSPC_ENDOP(5);
+
+	SNSPC_OP(0x2A, 5);
+		// OR1 C, /membit
+		SNSPC_READBIT(t1);
+		fC |= t1 ^ 1;
+		SNSPC_ENDOP(5);
+
+	SNSPC_OP(0x4A, 4);
+		// AND1 C, membit
+		SNSPC_READBIT(t1);
+		fC &= t1;
+		SNSPC_ENDOP(4);
+
+	SNSPC_OP(0x6A, 4);
+		// AND1 C, /membit
+		SNSPC_READBIT(t1);
+		fC &= t1 ^ 1;
+		SNSPC_ENDOP(4);
+
+	SNSPC_OP(0x7F, 6);
+		// RETI
+		SNSPC_POP8(t0);
+		SNSPC_SET_PSW8(t0);
+		SNSPC_POP16(t0);
+		SNSPC_SET_PC16(t0);
+		SNSPC_ENDOP(6);
+
 		// MOV1 membit, C
 	SNSPC_OP(0x0ca,5)
 		SNSPC_FETCH16(t0);
@@ -693,12 +739,12 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 
 	SNSPC_OP(0x0F, 8);
 		// BRK
-		SNSPC_SETFLAG_I();
-		SNSPC_SETFLAG_B();
 		SNSPC_GET_PC(t0);
 		SNSPC_PUSH16(t0);
 		SNSPC_GET_PSW8(t1);
 		SNSPC_PUSH8(t1);
+		SNSPC_CLRFLAG_I();
+		SNSPC_SETFLAG_B();
 		SNSPC_READ16(SNSPC_VECTOR_BRK,t0);
 		SNSPC_SET_PC16(t0);
         SNSPC_ENDOP(8);

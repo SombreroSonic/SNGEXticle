@@ -68,6 +68,20 @@ script joypad input and save the audio as WAV. It is useful for regression tests
 PSP build uses. `--softreset N` presses the reset button before frame N; `--savestate N` and
 `--loadstate N` save a state before frame N and load it before a later frame.
 
+`--rawcolors` writes screenshots with the console's own 5-bit colours, without the TV colour
+calibration, for comparison with reference pictures.
+
+### Results with SNES test ROMs
+
+| Tests | Result | What is left |
+| --- | --- | --- |
+| [gilyon/snes-tests](https://github.com/gilyon/snes-tests) `cputest-basic` (65816) | 1106 of 1107 | An instruction that crosses the end of a bank does not go on at the start of the same bank |
+| `cputest-full` (with emulation mode) | 1609 of 1610 | The same |
+| `spctest` (SPC700) | 1368 of 1368 | |
+| [PeterLemon/SNES](https://github.com/PeterLemon/SNES) (demos with a reference picture) | 112 of 148 match | Three Super FX demos stop their transfer two lines late; the others are pictures taken at another moment of an animation or with other input, high resolution and interlace (drawn at 256 pixels, one field), MSU-1 (not supported) |
+
+The test ROMs are not part of this repository.
+
 ### snpputest (picture accuracy)
 
 ```bash

@@ -1,7 +1,8 @@
 /*
 	Problems:
 
-		PC can does not wrap to 16-bits. 
+		PC does not wrap to 16 bits when it is incremented past the end of a bank
+		(branches, jumps and returns do wrap).
 		The Program Bank register is not affected by the Relative, Relative Long,
 		Absolute, Absolute Indirect, and Absolute Indexed Indirect addressing modes
 		or by incrementing the Program Counter from FFFF. The only instructions that
@@ -174,6 +175,26 @@
 #define SNCPU_POP16(_x)	_x = _SNCPUPop16(pCpu); 
 #define SNCPU_POP24(_x)	_x = _SNCPUPop24(pCpu); 
 
+// the instructions that the 6502 does not have use a 16-bit stack pointer even in emulation mode, and
+// only put it back in page 1 when they are done
+#define SNCPU_NEWSTACKOP(_Op) \
+	if (SNCPU_UNLIKELY(pCpu->Regs.rE)) {pCpu->Regs.rE = FALSE; _Op; pCpu->Regs.rE = TRUE; R_S16 = 0x100 | R_S8;} \
+	else {_Op;}
+#define SNCPU_PUSHN16(_Data) SNCPU_NEWSTACKOP(_SNCPUPush16(pCpu, _Data))
+#define SNCPU_PUSHN24(_Data) SNCPU_NEWSTACKOP(_SNCPUPush24(pCpu, _Data))
+#define SNCPU_POPN8(_x)	SNCPU_NEWSTACKOP(_x = _SNCPUPop8(pCpu))
+#define SNCPU_POPN16(_x) SNCPU_NEWSTACKOP(_x = _SNCPUPop16(pCpu))
+#define SNCPU_POPN24(_x) SNCPU_NEWSTACKOP(_x = _SNCPUPop24(pCpu))
+
+// 16-bit pointers in the direct page. In emulation mode the high byte can come from the start of the
+// same page: always with (dp,X), else if the direct page starts at the start of a page
+#define SNCPU_READPTRX(_Addr, _x) \
+	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E)) _x = _SNCPUReadPtrWrap(pCpu, _Addr); \
+	else SNCPU_READ16(_Addr, _x)
+#define SNCPU_READPTR(_Addr, _x) \
+	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E) && !(R_DP & 0xFF)) _x = _SNCPUReadPtrWrap(pCpu, _Addr); \
+	else SNCPU_READ16(_Addr, _x)
+
 
 //
 // register defines
@@ -236,10 +257,10 @@
 #define SNCPU_SET_PC16(_Addr)	\
 		R_PC--;					\
 		R_PC&= ~0xFFFF;			\
-		R_PC|= _Addr;
+		R_PC|= (_Addr) & 0xFFFF;
 
 #define SNCPU_SET_PC24(_Addr)	\
-		R_PC= _Addr & 0xFFFFFF;
+		R_PC= (_Addr) & 0xFFFFFF;
 
 #define SNCPU_SET_P(_x) R_P = _x; SNCPU_UNPACKFLAGS(); 
 #define SNCPU_GET_P(_x) SNCPU_PACKFLAGS(); _x = R_P; 
@@ -275,12 +296,9 @@
 		uOpcodeMod		= SNCPU_OPCODE_E;				\
 		R_P |= (SNCPU_FLAG_M | SNCPU_FLAG_X);			\
 		pCpu->Regs.rS.b.h = 1;							\
-		R_DP			= 0;							\
-		R_DPMASK		= 0x00FF;						\
 	} else												\
 	{													\
 		uOpcodeMod = (R_P << 4) & 0x300;				\
-		R_DPMASK    = 0xFFFF;							\
 	}
 
 #define	SNCPU_CHECKIRQ()	
@@ -305,6 +323,12 @@
 //
 // operations
 //
+
+// a direct page address with an index stays in bank 0. In emulation mode it stays in the direct page
+// too, but only if that starts at the start of a page, as on the 6502
+#define SNCPU_DPWRAP(_x) \
+	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E) && !(R_DP & 0xFF)) _x = (R_DP & 0xFF00) | ((_x) & 0xFF); \
+	else _x &= 0xFFFF;
 
 #define SNCPU_NOT8(_Dest) _Dest^=0xFF;
 #define SNCPU_NOT16(_Dest) _Dest^=0xFFFF;
@@ -335,7 +359,7 @@
 			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x80 )	\
 					R_P |= SNCPU_FLAG_V;		\
 			else	R_P &= ~SNCPU_FLAG_V;		\
-			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalADC8((fC&1), _Target, _Src);				\
+			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalADC(pCpu, (fC&1), _Target, _Src, 8);				\
 		}
 
 #define SNCPU_ADC16(_Dest,_Src)					\
@@ -345,7 +369,7 @@
 			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x8000 )	\
 					R_P |= SNCPU_FLAG_V;		\
 			else	R_P &= ~SNCPU_FLAG_V;		\
-			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalADC16((fC&1),_Target, _Src);				\
+			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalADC(pCpu, (fC&1), _Target, _Src, 16);				\
 		}
 
 #define SNCPU_SBC8(_Dest,_Src)					\
@@ -355,7 +379,7 @@
 			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x80 )	\
 					R_P |= SNCPU_FLAG_V;		\
 			else	R_P &= ~SNCPU_FLAG_V;		\
-			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalSBC8((fC&1),_Target, _Src);				\
+			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalSBC((fC&1), _Target, _Src, 8);				\
 		}
 
 #define SNCPU_SBC16(_Dest,_Src)					\
@@ -365,7 +389,7 @@
 			if ( ~(_Target ^ _Src) & (_Target ^ _Dest) & 0x8000 )	\
 					R_P |= SNCPU_FLAG_V;		\
 			else	R_P &= ~SNCPU_FLAG_V;		\
-			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalSBC16((fC&1),_Target, _Src);				\
+			if (R_P & SNCPU_FLAG_D)	_Dest = _SNCpuDecimalSBC((fC&1), _Target, _Src, 16);				\
 		}
 
 
@@ -376,88 +400,51 @@
 		if (_bTest)					\
 			{							\
 			iRel = (Int8)iRel;			\
-			rPC+= iRel;				\
+			/* a branch stays in its bank */ \
+			rPC = (rPC & 0xFF0000) | ((rPC + iRel) & 0xFFFF);	\
 			SNCPU_SUBCYCLES(1);		\
 			}							\
 		}
 
 #include "sndebug.h"
 
-static Uint32 _SNCpuDecimalADC8(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
+// decimal mode, digit by digit. The result has the carry above its top digit, as the binary results do.
+// Digits above 9 are not valid but give the same results as on the cpu
+static Uint32 _SNCpuDecimalADC(SNCpuT *pCpu, Uint32 uCarry, Uint32 uTarget, Uint32 uSrc, Uint32 nBits)
 {
-	uDest += (uTarget&0x0F) + (uSrc&0x0F);
-	if (uDest >=0x000A) {uDest-=0x000A; uDest&=0x000F; uDest+=0x0010;}
+	Uint32 uDest = 0, uDigit = 0, uShift;
 
-	uDest += (uTarget&0xF0) + (uSrc&0xF0);
-	if (uDest >=0x00A0) {uDest-=0x00A0; uDest&=0x00FF; uDest+=0x0100;}
-	return uDest;
+	for (uShift = 0; uShift < nBits; uShift += 4)
+	{
+		uDigit = ((uTarget >> uShift) & 0xF) + ((uSrc >> uShift) & 0xF) + uCarry;
+		uCarry = (uDigit > 9);
+		if (uShift + 4 == nBits)
+		{
+			// overflow: from the sum before the top digit is corrected
+			Uint32 uSum = uDigit << uShift;
+			if (~(uTarget ^ uSrc) & (uTarget ^ uSum) & (1u << (nBits - 1))) pCpu->Regs.rP |= SNCPU_FLAG_V;
+			else pCpu->Regs.rP &= ~SNCPU_FLAG_V;
+		}
+		if (uCarry) uDigit += 6;
+		uDest |= (uDigit & 0xF) << uShift;
+	}
+	return uDest | (uCarry << nBits);
 }
 
-static Uint32 _SNCpuDecimalADC16(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
+// uSrc is inverted, as for the binary subtraction
+static Uint32 _SNCpuDecimalSBC(Uint32 uCarry, Uint32 uTarget, Uint32 uSrc, Uint32 nBits)
 {
-	uDest += (uTarget&0x000F) + (uSrc&0x000F);
-	if (uDest >=0x000A) {uDest-=0x000A; uDest&=0x000F; uDest+=0x00010;}
+	Uint32 uDest = 0, uShift;
 
-	uDest += (uTarget&0x00F0) + (uSrc&0x00F0);
-	if (uDest >=0x00A0) {uDest-=0x00A0; uDest&=0x00FF; uDest+=0x00100;}
-
-	uDest += (uTarget&0x0F00) + (uSrc&0x0F00);
-	if (uDest >=0x0A00) {uDest-=0x0A00; uDest&=0x0FFF; uDest+=0x01000;}
-
-	uDest += (uTarget&0xF000) + (uSrc&0xF000);
-	if (uDest >=0xA000) {uDest-=0xA000; uDest&=0xFFFF; uDest+=0x10000;}
-
-
-	return uDest;
+	for (uShift = 0; uShift < nBits; uShift += 4)
+	{
+		Uint32 uDigit = ((uTarget >> uShift) & 0xF) + ((uSrc >> uShift) & 0xF) + uCarry;
+		uCarry = (uDigit > 0xF);
+		if (!uCarry) uDigit -= 6;		// a borrow
+		uDest |= (uDigit & 0xF) << uShift;
+	}
+	return uDest | (uCarry << nBits);
 }
-
-static Uint32 _SNCpuDecimalSBC8(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
-{
-    //int c = uDest;
-    uDest += 0xFFFFFFFF;
-    uSrc^=0xFF;
-	uDest += (uTarget&0x0F) - (uSrc&0x0F);
-    if (uDest >=0x000A) {uDest+=0x000A; uDest&=0x000F; uDest-=0x00010;}
-
-	uDest += (uTarget&0xF0) - (uSrc&0xF0);
-    if (uDest >=0x00A0) {uDest+=0x00A0; uDest&=0x00FF; uDest-=0x00100;}
-
-    uDest^=0x100;
-    //SnesDebug("SC sbc8 %04X - %04X + %d= %04X\n", uTarget, uSrc, c, uDest);
-	return uDest;
-}
-
-
-static Uint32 _SNCpuDecimalSBC16(Uint32 uDest, Uint32 uTarget, Uint32 uSrc)
-{
-    //int c = uDest;
-    uDest += 0xFFFFFFFF;
-    uSrc ^=0xFFFF;
-
-    uDest += (uTarget&0x000F) - (uSrc&0x000F);
-    if (uDest >=0x000A) {uDest+=0x000A; uDest&=0x000F; uDest-=0x00010;}
-
-	uDest += (uTarget&0x00F0) - (uSrc&0x00F0);
-    if (uDest >=0x00A0) {uDest+=0x00A0; uDest&=0x00FF; uDest-=0x00100;}
-
-	uDest += (uTarget&0x0F00) - (uSrc&0x0F00);
-    if (uDest >=0x0A00) {uDest+=0x0A00; uDest&=0x0FFF; uDest-=0x01000;}
-
-	uDest += (uTarget&0xF000) - (uSrc&0xF000);
-    if (uDest >=0xA000) {uDest+=0xA000; uDest&=0xFFFF; uDest-=0x10000;}
-
-    uDest^=0x10000;
-
-    //SnesDebug("SC sbc16 %04X - %04X + %d= %04X\n", uTarget, uSrc, c, uDest);
-
-	return uDest;
-}
-
-
-
-
-
-
 
 //
 // memory i/o
@@ -489,6 +476,15 @@ static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 	uData =  __SNCPURead8(pCpu, Addr);
 	uData|= (__SNCPURead8(pCpu, Addr+1)<<8);
 	return  uData;
+}
+
+static Uint16 _SNCPUReadPtrWrap(SNCpuT *pCpu, Uint32 Addr)
+{
+	Uint32 uData;
+	SNCPU_SUBMEMCYCLES(Addr,2); 
+	uData =  __SNCPURead8(pCpu, Addr);
+	uData|= (__SNCPURead8(pCpu, (Addr & ~0xFF) | ((Addr + 1) & 0xFF)) << 8);
+	return (Uint16)uData;
 }
 
 static Uint32 _SNCPURead24(SNCpuT *pCpu, Uint32 Addr)
@@ -711,7 +707,6 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 //	Int32	nCycles;
 	Uint32	rPC;
 	Uint32 uOpcodeMod;
-	Uint32 R_DPMASK;
 	Uint32 fN; // N??????? ????????
 	Uint32 fZ; // ZZZZZZZZ ZZZZZZZZ
 	Uint32 fC; // 00000000 0000000C

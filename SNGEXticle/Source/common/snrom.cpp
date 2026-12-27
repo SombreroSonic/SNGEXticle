@@ -268,6 +268,22 @@ static Bool _SNRomIsValidCartInfo(SNRomInfoT *pCartInfo)
 	return pCartInfo && ((pCartInfo->InverseChecksum ^ pCartInfo->Checksum) == 0xFFFF);
 }
 
+// homebrew is often released without a checksum. Its header counts if everything in it makes sense
+static Bool _SNRomIsPlausibleCartInfo(const SNRomInfoT *pCartInfo, Uint8 uMapping)
+{
+	const Uint8 *pVectors = (const Uint8 *)pCartInfo + 0x20;	// (they are within the same 64 bytes)
+	Uint32 i;
+
+	if (!pCartInfo) return FALSE;
+	for (i = 0; i < sizeof(pCartInfo->Title); i++)
+	{
+		if (pCartInfo->Title[i] < 0x20 || pCartInfo->Title[i] > 0x7E) return FALSE;
+	}
+	if ((pCartInfo->RomMakeup & 0xEF) != uMapping) return FALSE;	// bit 4 is the rom's speed
+	if (pCartInfo->RomSize > 0x0D || pCartInfo->SRAMSize > 0x08 || pCartInfo->Country > 0x14) return FALSE;
+	return pVectors[0x1D] >= 0x80;		// the program starts in rom
+}
+
 //
 //
 //
@@ -292,7 +308,8 @@ SNRomInfoT *SnesRom::GetCartInfo(Uint32 uOffset)
 	if (m_pRomData)
 	{
 		// make sure offset doest go past end of rom data
-		if ((uOffset + sizeof(SNRomInfoT)) <= m_uRomBytes)
+		// (the interrupt vectors follow it)
+		if ((uOffset + 64) <= m_uRomBytes)
 		{
 			// return cartinfo at offset
 			return (SNRomInfoT *)(m_pRomData + uOffset);
@@ -319,6 +336,7 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 		// sram size is 1K << n bytes (stored here in kilobits)
 		m_uSRAMSize = (pCartInfo->SRAMSize >= 1 && pCartInfo->SRAMSize <= 8) ? (8u << pCartInfo->SRAMSize) : 0;
 
+		m_Flags = SNROM_FLAG_ROM;
 		switch (pCartInfo->RomType)
 		{
 		case 0:
@@ -542,6 +560,16 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 		if (_SNRomIsValidCartInfo(pCartInfo))
 		{
 			// cart mapping found in hi-rom
+			m_eMapping = SNROM_MAPPING_HIROM;
+		} else
+		if (_SNRomIsPlausibleCartInfo(GetCartInfo(32704), 0x20))
+		{
+			pCartInfo = GetCartInfo(32704);
+			m_eMapping = SNROM_MAPPING_LOROM;
+		} else
+		if (_SNRomIsPlausibleCartInfo(GetCartInfo(65472), 0x21))
+		{
+			pCartInfo = GetCartInfo(65472);
 			m_eMapping = SNROM_MAPPING_HIROM;
 		} else
 		{

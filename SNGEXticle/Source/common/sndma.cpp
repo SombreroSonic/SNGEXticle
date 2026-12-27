@@ -626,6 +626,9 @@ Uint32 SnesDMAC::ProcessHDMACh(Uint32 uChan)
 
 
 
+	// an HDMA transfer ends an ordinary DMA that is running, or waiting, on the same channel
+	m_MDMAEnable &= ~(1 << uChan);
+
 	switch (pChan->dmapx & 7)
 	{
 	case 0:	// 1 address				(1)

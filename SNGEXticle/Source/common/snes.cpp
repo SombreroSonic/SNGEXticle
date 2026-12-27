@@ -392,7 +392,9 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
 
     case 0x4210:	// RDNMI
         {
-            Uint8 uData = pIO->m_Regs.rdnmi;
+            // the bits that are not connected read as the last byte on the bus, normally the high byte
+            // of the address
+            Uint8 uData = (pIO->m_Regs.rdnmi & 0x8F) | 0x40;
 
             // clear RDNMI on read
             pIO->m_Regs.rdnmi &= ~0x80;
@@ -404,13 +406,13 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
 
     case 0x4211:	// TIMEUP 
         {
-            Uint8 uData = pIO->m_Regs.timeup;
+            Uint8 uData = (pIO->m_Regs.timeup & 0x80) | 0x42;
             pIO->m_Regs.timeup &= ~0x80;
             pSnes->UpdateIRQ();
             return uData;
         }
     case 0x4212:	// HVBJOY
-        return pIO->m_Regs.hvbjoy;
+        return (pIO->m_Regs.hvbjoy & 0xC1) | 0x02;
 
     case 0x4213:	// RDIO
         return 0;
