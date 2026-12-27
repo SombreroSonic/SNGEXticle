@@ -25,6 +25,7 @@
 //     --serial               print what the game sends over the link cable
 //     --regs                 print the cpu registers at the end
 //     --sgb                  run on a Super Game Boy (colours and border)
+//     --gbc                  run on a Game Boy Color
 //     --peek ADDR,BYTES      print memory at the end (hexadecimal)
 //     --time N               the time of day the cartridge's clock starts at (default 0)
 //
@@ -198,7 +199,8 @@ int main(int argc, char **argv)
 	int iSaveFrame = -1, iLoadFrame = -1;
 	std::vector<Uint8> State;
 	std::vector<InputEventT> Inputs;
-	Bool bSerial = FALSE, bRegs = FALSE, bRawColors = FALSE, bSgb = FALSE;
+	Bool bSerial = FALSE, bRegs = FALSE, bRawColors = FALSE;
+	GbModelE eModel = GBMODEL_GB;
 	unsigned uPeekAddr = 0, uPeekBytes = 0;
 	Uint32 uUnixTime = 0;
 	int i, iArg = 2;
@@ -224,7 +226,8 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--serial")) bSerial = TRUE;
 		else if (!strcmp(argv[i], "--regs")) bRegs = TRUE;
 		else if (!strcmp(argv[i], "--rawcolors")) bRawColors = TRUE;
-		else if (!strcmp(argv[i], "--sgb")) bSgb = TRUE;
+		else if (!strcmp(argv[i], "--sgb")) eModel = GBMODEL_SGB;
+		else if (!strcmp(argv[i], "--gbc")) eModel = GBMODEL_GBC;
 		else if (!strcmp(argv[i], "--peek") && i + 1 < argc) sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes);
 		else if (!strcmp(argv[i], "--time") && i + 1 < argc) uUnixTime = (Uint32)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
@@ -310,7 +313,7 @@ int main(int argc, char **argv)
 	pSystem->SetRom(pRom);
 	Gb.SetUnixTime(uUnixTime);		// repeatable runs
 	if (bSerial) Gb.SetSerialFunc(_PrintSerial);
-	Gb.SetSgb(bSgb);
+	Gb.SetModel(eModel);
 	pSystem->Reset();
 	printf("title: %.21s\n", pRom->GetRomTitle() ? pRom->GetRomTitle() : "?");
 

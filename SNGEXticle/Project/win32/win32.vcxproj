@@ -214,6 +214,7 @@
     <ClCompile Include="..\..\Source\common\gbppu.cpp" />
     <ClCompile Include="..\..\Source\common\gbrom.cpp" />
     <ClCompile Include="..\..\Source\common\gbsgb.cpp" />
+    <ClCompile Include="..\..\Source\common\gbcgb.cpp" />
     <ClCompile Include="..\..\Source\common\gbsnes.cpp" />
     <ClCompile Include="..\..\Source\common\snrom.cpp" />
     <ClCompile Include="..\..\Source\common\snspc.c">

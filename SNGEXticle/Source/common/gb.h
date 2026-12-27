@@ -1,5 +1,5 @@
 //
-// Game Boy (DMG) emulator core.
+// Game Boy emulator core: Game Boy, Super Game Boy and Game Boy Color.
 //
 // Written from Pan Docs (https://gbdev.io/pandocs/, CC0) and checked against test roms that were
 // verified on real consoles.
@@ -29,8 +29,7 @@ class GbRom;
 
 // time is counted in half dots (8.39 MHz)
 #define GB_DOT				2
-#define GB_HALTAHEAD	4
-#define GB_MCYCLE			(4 * GB_DOT)
+#define GB_MCYCLE			(4 * GB_DOT)		// at normal speed; a Game Boy Color can run at twice that
 #define GB_LINECLOCKS		(456 * GB_DOT)
 #define GB_FRAMELINES		154
 #define GB_FRAMECLOCKS		(GB_FRAMELINES * GB_LINECLOCKS)
@@ -44,6 +43,16 @@ class GbRom;
 #define GB_MAXSAMPLES		4096
 #define GB_MAXRAMBYTES		0x20000
 #define GB_CLOCKBYTES		48			// clock data after the ram in a battery file
+
+// colour sets for games without colour on a Game Boy Color
+#define GBCGB_PALETTES		5
+
+enum GbModelE
+{
+	GBMODEL_GB,
+	GBMODEL_SGB,		// Super Game Boy
+	GBMODEL_GBC,		// Game Boy Color
+};
 
 enum GbIrqE
 {
@@ -84,6 +93,22 @@ enum GbRegE
 	GBREG_OBP1 = 0x49,
 	GBREG_WY   = 0x4A,
 	GBREG_WX   = 0x4B,
+
+	// Game Boy Color
+	GBREG_KEY1 = 0x4D,		// speed
+	GBREG_VBK  = 0x4F,		// video ram bank
+	GBREG_VDMA = 0x51,		// video ram dma: source, target (high byte first), length
+	GBREG_RP   = 0x56,		// infrared port
+	GBREG_BCPS = 0x68,		// background palettes: index,
+	GBREG_BCPD = 0x69,		// data
+	GBREG_OCPS = 0x6A,		// sprite palettes
+	GBREG_OCPD = 0x6B,
+	GBREG_OPRI = 0x6C,		// sprite priority
+	GBREG_SVBK = 0x70,		// work ram bank
+	GBREG_FF72 = 0x72,		// (no known function)
+	GBREG_FF75 = 0x75,
+	GBREG_PCM12 = 0x76,		// output of the sound channels
+	GBREG_PCM34 = 0x77,
 };
 
 struct GbCpuRegsT
@@ -119,7 +144,8 @@ struct GbApuT
 	Uint16	uSweepShadow;
 	Uint16	uLfsr;
 	Uint8	uWaveByte;		// last byte read from wave ram
-	Uint8	uPad[3];
+	Uint8	uFresh;			// pulse channels that have not advanced since the sound was turned on
+	Uint8	uPad[2];
 	Int32	iWaveRead;		// when that was
 	Int32	iSync;			// the channels are computed up to here
 	Int32	iLevel[2];		// sum of the output changes so far
@@ -216,7 +242,7 @@ struct GbStateT
 	Uint8		ObjLine[GB_SCREEN_WIDTH + 16];	// sprite pixels of the line; [8] is the first
 	Uint8		Wram[0x2000];
 	Uint8		Vram[0x2000];
-	Uint8		Picture[2][GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];	// shades 0-3
+	Uint8		Picture[2][GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];	// shades 0-3; on a Color + 4 * GbLayerE
 };
 
 // Super Game Boy (gbsgb.cpp)
@@ -229,7 +255,7 @@ struct GbStateT
 struct GbSgbStateT
 {
 	Uint32	uMagic;
-	Uint8	bEnabled;			// the cartridge may use the functions
+	Uint8	bEnabled;			// the cartridge may use the functions (GbSgbEnabledE)
 	Uint8	bReady;				// both lines were high since the last pulse
 	Uint8	uBit;				// next bit of the packet; 0xFF: none is being received
 	Uint8	nPackets;			// packets of the command that are complete
@@ -275,6 +301,55 @@ struct GbSgbT
 	Uint8	Border[GB_FRAME_HEIGHT][GB_FRAME_WIDTH];
 };
 
+// Game Boy Color (gbcgb.cpp)
+#define GBCGB_WRAMBYTES		0x6000		// banks 2-7; 0 and 1 are GbStateT's
+#define GBCGB_COLORS		32			// 8 palettes of 4
+
+// a game without colour: which of three palettes a pixel uses
+enum GbLayerE
+{
+	GBLAYER_BG,
+	GBLAYER_OBJ0,
+	GBLAYER_OBJ1,
+
+	GBLAYER_NUM
+};
+
+struct GbCgbStateT
+{
+	Uint32	uMagic;
+	Uint8	bColor;				// the game uses the functions of the Color; else it runs as on a Game Boy
+	Uint8	bDouble;			// the cpu runs at double speed
+	Uint8	bArmed;				// the next stop changes the speed
+	Uint8	uVramBank;
+	Uint8	uWramBank;			// 1-7
+	Uint8	uBgIndex;			// palette index registers
+	Uint8	uObjIndex;
+	Uint8	uWramReg;			// registers as written
+	Uint8	uPriority;
+	Uint8	uInfrared;
+	Uint8	Extra[4];			// FF72-FF75
+	Uint8	bVdma;				// a transfer in the horizontal blanks is running
+	Uint8	bVdmaWaits;			// ... and a block is due when the cpu leaves its halt
+	Uint8	uVdmaBlocks;		// blocks left - 1
+	Uint8	uPad[3];
+	Int32	iWake;				// when the pause after a speed change ends; GB_NEVER: there is none
+	Uint16	uVdmaSource;
+	Uint16	uVdmaTarget;
+	Uint16	BgColors[GBCGB_COLORS];		// 15 bits: blue, green, red
+	Uint16	ObjColors[GBCGB_COLORS];
+	Uint8	Wram[GBCGB_WRAMBYTES];
+	Uint8	Vram[0x2000];				// bank 1
+	Uint16	Picture[2][GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];
+};
+
+struct GbCgbT
+{
+	GbCgbStateT	State;
+	Uint32	uTableKey;			// what Table was made for
+	Uint32	Table[0x8000];		// the pixel for each colour (16-bit pixels: two in each entry)
+};
+
 class GbSystem : public Emu::System
 {
 	GbRom		*m_pRom;
@@ -294,6 +369,7 @@ class GbSystem : public Emu::System
 	Uint32		m_uRamBytes;
 	GbClockT	m_Clock;
 	Uint32		m_ShadeRgb[4];		// 0xRRGGBB
+	Int32		m_iPalette;			// see SetPalette
 
 	// sound output of the frame: changes of the level, by sample
 	Int32		m_nSamples;
@@ -303,7 +379,15 @@ class GbSystem : public Emu::System
 
 	void		(*m_pSerialFunc)(Uint8 uData);
 
-	GbSgbT		*m_pSgb;			// NULL: a plain Game Boy
+	GbSgbT		*m_pSgb;			// a Super Game Boy, or NULL
+	GbCgbT		*m_pCgb;			// a Game Boy Color, or NULL
+
+	// what follows from the Color's registers; constant on other models
+	Int32		m_iCycle;			// a machine cycle
+	Uint32		m_uDouble;			// 1 at double speed
+	Uint8		*m_pVram;			// the video ram bank that the cpu sees
+	Uint32		m_uWindowBits;		// LCDC bits that have to be set for the window
+	Bool		m_bLcdColors;		// show colours as the Color's screen does
 
 private:
 	// gbcpu.cpp
@@ -325,7 +409,9 @@ private:
 	Uint8	ReadJoypad();
 	void	DmaEvent();
 
-	Uint32	DivCount(Int32 iTime) {return (Uint32)(iTime - m_State.iDivBase) / GB_DOT;}
+	// the divider counts at the cpu's speed
+	Uint32	DivCount(Int32 iTime) {return (Uint32)(iTime - m_State.iDivBase) >> (1 - m_uDouble);}
+	Int32	DivTime(Uint32 uCount) {return m_State.iDivBase + (Int32)(uCount << (1 - m_uDouble));}
 	void	SyncTimer(Int32 iTime);
 	void	IncTima(Int32 iTime);
 	void	ScheduleTimer();
@@ -361,6 +447,19 @@ private:
 	void	SgbPresent(CRenderSurface *pTarget);
 	Bool	IsSgbStateValid(const GbSgbStateT *pState);
 
+	// gbcgb.cpp
+	void	CgbReset();
+	void	CgbUpdate();
+	Uint8	*CgbWram(Uint32 uBank);
+	Uint8	CgbRead(Uint32 uReg);
+	void	CgbWrite(Uint32 uReg, Uint8 uData);
+	void	CgbVdmaCopy();
+	void	CgbHBlank();
+	Bool	CgbSwitchSpeed();
+	Bool	CgbPause();
+	void	CgbPresent(CRenderSurface *pTarget);
+	Bool	IsCgbStateValid(const GbCgbStateT *pState);
+
 	// gbppu.cpp
 	void	PpuEvent();
 	void	PpuUpdateStat();
@@ -372,6 +471,7 @@ private:
 	void	PpuCatchUp();
 	void	PpuDrawTo(Int32 iEnd);
 	void	PpuDrawTiles(Int32 iX, Int32 iEnd, Bool bWindow, Uint8 *pOut);
+	void	PpuDrawColors(Int32 iX, Int32 iEnd, const Uint8 *pLine);
 
 	// gbapu.cpp
 	void	ApuReset();
@@ -415,9 +515,20 @@ public:
 	// the screen's four shades, 0xRRGGBB, lightest first
 	void			SetShades(const Uint32 *pRgb);
 
-	// Super Game Boy or plain Game Boy (set before Reset). Returns whether it is a Super Game Boy
-	Bool			SetSgb(Bool bSgb);
+	// which console it is (set before Reset). Returns FALSE if there is not enough memory; it is a
+	// plain Game Boy then
+	Bool			SetModel(GbModelE eModel);
+	GbModelE		GetModel() {return m_pSgb ? GBMODEL_SGB : m_pCgb ? GBMODEL_GBC : GBMODEL_GB;}
 	Bool			IsSgb() {return m_pSgb != NULL;}
+	Bool			IsCgb() {return m_pCgb != NULL;}
+
+	// Game Boy Color: colours as its screen showed them, or as they are in the game's data
+	void			SetLcdColors(Bool bLcdColors) {m_bLcdColors = bLcdColors;}
+	// ... the colours for games that have none (0 to GBCGB_PALETTES - 1)
+	void			SetPalette(Int32 iPalette);
+	static const Char *GetPaletteName(Int32 iPalette);
+	// ... the game has its own colours
+	Bool			HasColors() {return m_pCgb && m_pCgb->State.bColor;}
 	// the game has sent a border: the whole 256x224 frame is the picture
 	Bool			HasSgbBorder();
 	// the picture is that of a program that the game runs on the SNES: also the whole frame
@@ -444,6 +555,7 @@ enum GbPhaseE
 	GBPHASE_VBLANK,			// mode 1, or another line of it
 	GBPHASE_LAST,			// last line: LY reads 0
 	GBPHASE_LASTCOMPARE,	// ... and is compared
+	GBPHASE_VDMA,			// mode 0, a block of the video ram dma (Game Boy Color)
 
 	GBPHASE_NUM
 };

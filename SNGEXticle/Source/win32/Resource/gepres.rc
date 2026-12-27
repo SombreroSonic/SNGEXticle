@@ -66,7 +66,13 @@ BEGIN
         MENUITEM "&Frame Step\tF11",            ID_EMU_STEPFRAME
         MENUITEM "&Reset\tF10",                 ID_EMU_RESET
         MENUITEM "Soft Reset",                  ID_EMU_SOFTRESET
-        MENUITEM "Super &Game Boy",             ID_EMU_SUPERGAMEBOY
+        POPUP "&Game Boy Model"
+        BEGIN
+            MENUITEM "&Automatic",                  ID_EMU_GBAUTO, CHECKED
+            MENUITEM "&Game Boy",                   ID_EMU_GAMEBOY
+            MENUITEM "&Super Game Boy",             ID_EMU_SUPERGAMEBOY
+            MENUITEM "Game Boy &Color",             ID_EMU_GAMEBOYCOLOR
+        END
         MENUITEM SEPARATOR
         MENUITEM "&Save State\tF5",             ID_EMU_SAVESTATE
         MENUITEM "&Load State\tF7",             ID_EMU_RESTORESTATE

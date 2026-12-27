@@ -12,8 +12,9 @@
 //   F4            Load state         Esc         Quit
 // The first game controller is also mapped to pad 1.
 //
-// Game Boy ROMs run too: A and X are the console's A button, B and Y its B button. --sgb runs them
-// on a Super Game Boy, with the colours and the border the game has for it.
+// Game Boy ROMs run too: A and X are the console's A button, B and Y its B button. Colour games run on
+// a Game Boy Color, others on a Game Boy. --gb, --gbc and --sgb choose the console instead; the last is
+// a Super Game Boy, with the colours and the border the game has for it.
 //
 // Battery RAM is loaded from and saved to "<rom name>.srm" (Game Boy: ".sav") next to the ROM.
 //
@@ -186,7 +187,8 @@ int main(int argc, char **argv)
 {
 	const char *pRomFile = NULL;
 	int iScale = 3;
-	Bool bFullscreen = FALSE, bMute = FALSE, bSgb = FALSE;
+	Bool bFullscreen = FALSE, bMute = FALSE, bModel = FALSE;
+	GbModelE eModel = GBMODEL_GB;
 	int i;
 
 	for (i = 1; i < argc; i++)
@@ -194,7 +196,9 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "--scale") && i + 1 < argc) iScale = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--fullscreen")) bFullscreen = TRUE;
 		else if (!strcmp(argv[i], "--mute")) bMute = TRUE;
-		else if (!strcmp(argv[i], "--sgb")) bSgb = TRUE;
+		else if (!strcmp(argv[i], "--gb"))  {eModel = GBMODEL_GB;  bModel = TRUE;}
+		else if (!strcmp(argv[i], "--sgb")) {eModel = GBMODEL_SGB; bModel = TRUE;}
+		else if (!strcmp(argv[i], "--gbc")) {eModel = GBMODEL_GBC; bModel = TRUE;}
 		else if (argv[i][0] != '-') pRomFile = argv[i];
 		else
 		{
@@ -204,7 +208,7 @@ int main(int argc, char **argv)
 	}
 	if (!pRomFile)
 	{
-		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--sgb]\n");
+		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--gb | --sgb | --gbc]\n");
 		return 1;
 	}
 	if (iScale < 1) iScale = 1;
@@ -245,12 +249,22 @@ int main(int argc, char **argv)
 	SNPPUColorCalibrate(&ColorCalib);
 
 	pSystem->SetRom(pRom);
-	if (bGb && bSgb && !Gb.SetSgb(TRUE)) fprintf(stderr, "out of memory for the Super Game Boy\n");
+	if (bGb)
+	{
+		// colour games run on a Color unless told otherwise. Some refuse to run on anything else
+		if (CartRom.IsColorOnly() || (!bModel && CartRom.IsColorGame())) eModel = GBMODEL_GBC;
+		if (!Gb.SetModel(eModel))
+		{
+			fprintf(stderr, "out of memory\n");
+			return 1;
+		}
+		Gb.SetLcdColors(TRUE);
+	}
 	pSystem->Reset();
 
 	// battery ram
 	std::string SramFile  = _ReplaceExtension(pRomFile, bGb ? ".sav" : ".srm");
-	std::string StateFile = _ReplaceExtension(pRomFile, bGb ? (Gb.IsSgb() ? ".sgs" : ".gst") : ".sst");
+	std::string StateFile = _ReplaceExtension(pRomFile, !bGb ? ".sst" : Gb.IsSgb() ? ".sgs" : Gb.IsCgb() ? ".gcs" : ".gst");
 	Int32 nSramBytes = pSystem->GetSRAMBytes();
 	std::vector<Uint8> SavedSram;
 	if (nSramBytes > 0)

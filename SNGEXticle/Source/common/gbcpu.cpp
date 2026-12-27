@@ -13,13 +13,13 @@
 #define GBF_PACK()		((uZero ? 0 : 0x80) | (uSub << 6) | (uHalf << 5) | (uCarry << 4))
 #define GBF_UNPACK(_f)	{uZero = ((_f) & 0x80) ^ 0x80; uSub = ((_f) >> 6) & 1; uHalf = ((_f) >> 5) & 1; uCarry = ((_f) >> 4) & 1;}
 
-#define IDLE()			Tick(GB_MCYCLE)
+#define IDLE()			Tick(iCycle)
 
 #define READ8(_dst, _addr)									\
 	{														\
 		Uint32 _a = (_addr);								\
 		const Uint8 *_p;									\
-		Tick(GB_MCYCLE);									\
+		Tick(iCycle);									\
 		_p = m_pRead[_a >> 12];								\
 		_dst = _p ? _p[_a & 0xFFF] : ReadSlow(_a);			\
 	}
@@ -29,7 +29,7 @@
 		Uint32 _a = (_addr);								\
 		Uint8 _d = (Uint8)(_data);							\
 		Uint8 *_p;											\
-		Tick(GB_MCYCLE);									\
+		Tick(iCycle);									\
 		_p = m_pWrite[_a >> 12];							\
 		if (_p) _p[_a & 0xFFF] = _d; else WriteSlow(_a, _d);	\
 	}
@@ -137,6 +137,7 @@ void GbSystem::Execute()
 	Uint32 uSP = S.Cpu.SP, uPC = S.Cpu.PC;
 	Uint32 uZero, uSub, uHalf, uCarry;
 	Uint32 uOp;
+	Int32 iCycle = m_iCycle;		// a machine cycle; shorter at double speed
 
 	GBF_UNPACK(S.Cpu.F);
 
@@ -149,21 +150,26 @@ void GbSystem::Execute()
 			if (S.bHalt == 1)
 			{
 				S.bHalt = 2;
-				Tick(GB_MCYCLE - GB_HALTAHEAD);
+				Tick(iCycle - iCycle / 2);
 			}
 			// nothing happens until the next event: go straight to it
 			while (!(S.uIF & S.uIE) && !m_bFrameDone)
 			{
 				Int32 iWait = m_iNextEvent - S.iNow;
-				Tick(iWait > GB_MCYCLE ? (iWait + GB_MCYCLE - 1) & ~(GB_MCYCLE - 1) : GB_MCYCLE);
+				Tick(iWait > iCycle ? (iWait + iCycle - 1) & ~(iCycle - 1) : iCycle);
 			}
 			if (!(S.uIF & S.uIE)) break;
 			S.bHalt = FALSE;
-			Tick(GB_HALTAHEAD);
+			Tick(iCycle / 2);
+			if (m_pCgb)
+			{
+				CgbHBlank();
+				Tick(0);
+			}
 		} else
 		{
 			// fetching the opcode
-			Tick(GB_MCYCLE);
+			Tick(iCycle);
 		}
 
 		if (S.uIF & S.uIE)
@@ -403,13 +409,21 @@ void GbSystem::Execute()
 		case 0x10:	// stop: until a button is pressed
 			{
 				Uint32 uSkipped;
+				if (m_pCgb && CgbSwitchSpeed())
+				{
+					// the byte behind it is only skipped if the cpu stops for the change, which
+					// may last into the next frame
+					iCycle = m_iCycle;
+					if (!(S.uIF & S.uIE)) uPC = CgbPause() ? (uPC + 1) & 0xFFFF : (uPC - 1) & 0xFFFF;
+					break;
+				}
 				FETCH8(uSkipped);
 				(void)uSkipped;
 				WriteTimer(GBREG_DIV, 0);
 				if ((ReadJoypad() & 15) == 15)
 				{
 					S.bStop = TRUE;
-					while (S.bStop && !m_bFrameDone) Tick(GB_MCYCLE);
+					while (S.bStop && !m_bFrameDone) Tick(iCycle);
 					if (S.bStop) uPC = (uPC - 2) & 0xFFFF;		// again in the next frame
 				}
 			}

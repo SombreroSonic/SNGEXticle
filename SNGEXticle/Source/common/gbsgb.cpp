@@ -37,6 +37,7 @@ enum GbSgbCommandE
 	GBSGB_ATTR_CHR = 0x07,
 	GBSGB_PAL_SET  = 0x0A,
 	GBSGB_PAL_TRN  = 0x0B,
+	GBSGB_ICON_EN  = 0x0E,
 	GBSGB_DATA_SND = 0x0F,
 	GBSGB_DATA_TRN = 0x10,
 	GBSGB_MLT_REQ  = 0x11,
@@ -46,6 +47,13 @@ enum GbSgbCommandE
 	GBSGB_ATTR_TRN = 0x15,
 	GBSGB_ATTR_SET = 0x16,
 	GBSGB_MASK_EN  = 0x17,
+};
+
+enum GbSgbEnabledE
+{
+	GBSGBENABLED_NONE,
+	GBSGBENABLED_ALL,
+	GBSGBENABLED_PADS,			// the game has turned the commands off; reading more joypads still works
 };
 
 enum GbSgbMaskE
@@ -64,21 +72,6 @@ static inline Uint16 _Get16(const Uint8 *pData)
 	return (Uint16)(pData[0] | (pData[1] << 8));
 }
 
-Bool GbSystem::SetSgb(Bool bSgb)
-{
-	if (bSgb && !m_pSgb)
-	{
-		m_pSgb = (GbSgbT *)calloc(1, sizeof(GbSgbT));
-	} else
-	if (!bSgb && m_pSgb)
-	{
-		GbSnes::Destroy(m_pSgb->pSnes);
-		free(m_pSgb);
-		m_pSgb = NULL;
-	}
-	return m_pSgb != NULL;
-}
-
 Bool GbSystem::HasSgbBorder()
 {
 	return m_pSgb && m_pSgb->State.bBorder;
@@ -93,7 +86,7 @@ void GbSystem::SgbReset()
 	G.uMagic = GBSGB_MAGIC;
 	G.uBit   = GBSGB_IDLE;
 	// the functions are only there for cartridges that ask for them
-	G.bEnabled = m_pRom->GetHeader(0x146) == 0x03 && m_pRom->GetHeader(0x14B) == 0x33;
+	G.bEnabled = (m_pRom->GetHeader(0x146) == 0x03 && m_pRom->GetHeader(0x14B) == 0x33) ? GBSGBENABLED_ALL : GBSGBENABLED_NONE;
 }
 
 //
@@ -111,6 +104,7 @@ void GbSystem::SgbWriteLines(Uint8 uOld, Uint8 uNew)
 
 	// deselecting the buttons goes on to the next joypad
 	if (!(uOld & 0x20) && (uNew & 0x20)) G.uPlayer = (G.uPlayer + 1) & G.uPlayers;
+	if (G.bEnabled != GBSGBENABLED_ALL) return;
 
 	switch (uNew)
 	{
@@ -154,14 +148,23 @@ static void _SetColors(GbSgbStateT *pState, Uint32 uPalette, const Uint8 *pData)
 	for (Int32 i = 1; i < 4; i++) pState->Palette[uPalette][i] = _Get16(pData + (i - 1) * 2) & 0x7FFF;
 }
 
+// The first colours of a game: palettes that it has not set yet are grey
+static void _StartColors(GbSgbStateT *pState)
+{
+	static const Uint16 _Grey[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
+	if (pState->bColors) return;
+	for (Int32 i = 0; i < 4; i++) memcpy(pState->Palette[i], _Grey, sizeof(_Grey));
+	pState->bColors = TRUE;
+}
+
 static void _SetPalettes(GbSgbStateT *pState, Uint32 uFirst, Uint32 uSecond)
 {
 	const Uint8 *pData = pState->Packet + 1;
+	_StartColors(pState);
 	// colour 0 is the backdrop, which all palettes share
 	pState->uBackdrop = _Get16(pData) & 0x7FFF;
 	_SetColors(pState, uFirst, pData + 2);
 	_SetColors(pState, uSecond, pData + 8);
-	pState->bColors = TRUE;
 }
 
 static void _SetAttrFile(GbSgbStateT *pState, Uint32 uFile)
@@ -189,13 +192,13 @@ void GbSystem::SgbCommand()
 	case GBSGB_PAL12: _SetPalettes(&G, 1, 2); break;
 
 	case GBSGB_PAL_SET:
+		_StartColors(&G);
 		for (i = 3; i >= 0; i--)
 		{
 			const Uint8 *pPalette = G.SysPalette[_Get16(pData + i * 2) & 0x1FF];
 			G.uBackdrop = _Get16(pPalette) & 0x7FFF;
 			_SetColors(&G, i, pPalette + 2);
 		}
-		G.bColors = TRUE;
 		if (pData[8] & 0x80) _SetAttrFile(&G, pData[8] & 0x3F);
 		if (pData[8] & 0x40) G.uMask = GBSGBMASK_OFF;
 		break;
@@ -287,8 +290,7 @@ void GbSystem::SgbCommand()
 	case GBSGB_MASK_EN:
 		if ((pData[0] & 3) == GBSGBMASK_FREEZE && G.uMask != GBSGBMASK_FREEZE)
 		{
-			if (m_State.bBlank) memset(G.Frozen, 0, sizeof(G.Frozen));
-			else memcpy(G.Frozen, m_State.Picture[m_State.uFront], sizeof(G.Frozen));
+			memcpy(G.Frozen, m_State.Picture[m_State.uFront], sizeof(G.Frozen));
 		}
 		G.uMask = pData[0] & 3;
 		break;
@@ -297,6 +299,11 @@ void GbSystem::SgbCommand()
 		G.uPlayers = pData[0] & 3;
 		if (G.uPlayers == 2) G.uPlayer++;		// (not a useful setting, but this is what it does)
 		G.uPlayer &= G.uPlayers;
+		break;
+
+	case GBSGB_ICON_EN:
+		// bit 2 ends all commands; the others are about the adapter's own menus
+		if (pData[0] & 4) G.bEnabled = GBSGBENABLED_PADS;
 		break;
 
 	case GBSGB_DATA_SND:
@@ -326,10 +333,11 @@ void GbSystem::SgbCommand()
 	case GBSGB_CHR_TRN:
 	case GBSGB_PCT_TRN:
 	case GBSGB_ATTR_TRN:
-		// the data is in the first picture that starts after the command
+		// the data is in the first picture that starts after the command. If the display is off, or
+		// was just turned on, that is the next one that is shown
 		G.uTransfer     = (Uint8)uCommand;
 		G.uTransferArg  = pData[0];
-		G.nTransferWait = 2;
+		G.nTransferWait = ((m_State.Io[GBREG_LCDC] & 0x80) && !m_State.bFirstFrame) ? 2 : 1;
 		break;
 
 	default:
@@ -350,7 +358,7 @@ void GbSystem::SgbVBlank()
 	Uint8 *pOut = Data;
 	Int32 iTile, iRow, x;
 
-	if (!G.nTransferWait || --G.nTransferWait) return;
+	if (m_State.bBlank || !G.nTransferWait || --G.nTransferWait) return;
 
 	// 256 tiles, 20 in a row; the shades are the tile data's two bit planes
 	for (iTile = 0; iTile < 256; iTile++)
@@ -509,7 +517,7 @@ void GbSystem::SgbPresent(CRenderSurface *pTarget)
 	{
 		pPicture = (const Uint8 *)G.Frozen;
 	} else
-	if (G.uMask != GBSGBMASK_OFF || m_State.bBlank)
+	if (G.uMask != GBSGBMASK_OFF)
 	{
 		Uint32 uPixel = (G.uMask == GBSGBMASK_BLACK) ? 0 : Screen[0][0];
 		for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) Screen[i][j] = uPixel;
@@ -704,7 +712,7 @@ Bool GbSystem::IsSgbStateValid(const GbSgbStateT *pState)
 
 	if (G.uMagic != GBSGB_MAGIC) return FALSE;
 	if ((G.uBit > 128 && G.uBit != GBSGB_IDLE) || G.nPackets >= GBSGB_MAXPACKETS) return FALSE;
-	if (G.uPlayers > 3 || G.uPlayer > 3 || G.uMask > 3) return FALSE;
+	if (G.bEnabled > GBSGBENABLED_PADS || G.uPlayers > 3 || G.uPlayer > 3 || G.uMask > 3) return FALSE;
 	for (i = 0; i < GBSGB_CELLS; i++) if (G.Attr[i] > 3) return FALSE;
 	for (i = 0; i < (Int32)sizeof(G.Frozen); i++) if (pFrozen[i] > 3) return FALSE;
 	return TRUE;

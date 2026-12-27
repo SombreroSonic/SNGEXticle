@@ -76,7 +76,8 @@ void GbSystem::ApuOutput(Int32 iChan, Int32 iTime)
 		{
 		case CH_PULSE1:
 		case CH_PULSE2:
-			if ((_GbApu_Duty[CHREG(iChan, 1) >> 6] >> C.uStep) & 1) uDigital = C.uVolume;
+			// (the first step after the sound was turned on is silent)
+			if (((_GbApu_Duty[CHREG(iChan, 1) >> 6] >> C.uStep) & 1) && !((m_State.Apu.uFresh >> iChan) & 1)) uDigital = C.uVolume;
 			break;
 		case CH_WAVE:
 			{
@@ -116,7 +117,8 @@ void GbSystem::ApuSync(Int32 iTime)
 		if (C.bOn && C.iNext <= iTime)
 		{
 			Uint32 uDuty = _GbApu_Duty[CHREG(i, 1) >> 6];
-			Uint32 uLast = (uDuty >> C.uStep) & 1;
+			Uint32 uLast = ((A.uFresh >> i) & 1) ? 0 : (uDuty >> C.uStep) & 1;
+			A.uFresh &= ~(1 << i);
 			do
 			{
 				Uint32 uBit;
@@ -341,11 +343,11 @@ void GbSystem::ApuTrigger(Int32 iChan, Int32 iTime)
 		}
 		// fall through
 	case CH_PULSE2:
-		C.iNext = iTime + _PulseClocks(C);
+		C.iNext = iTime + _PulseClocks(C) + (bWasOn ? 4 : 8) * GB_DOT;
 		break;
 
 	case CH_WAVE:
-		if (bWasOn && C.iNext - iTime == 2 * GB_DOT)
+		if (bWasOn && !m_pCgb && C.iNext - iTime == 2 * GB_DOT)
 		{
 			// triggering it while it reads wave ram damages the start of the ram
 			Uint8 *pWave = &m_State.Io[GBREG_WAVE];
@@ -359,7 +361,7 @@ void GbSystem::ApuTrigger(Int32 iChan, Int32 iTime)
 
 	case CH_NOISE:
 		A.uLfsr = 0x7FFF;
-		C.iNext = iTime + _NoiseClocks(CHREG(CH_NOISE, 3));
+		C.iNext = iTime + _NoiseClocks(CHREG(CH_NOISE, 3)) + (bWasOn ? 8 : 4) * GB_DOT;
 		break;
 
 	default:
@@ -376,9 +378,10 @@ Uint8 GbSystem::ApuRead(Uint32 uReg)
 	{
 		if (S.Apu.Chan[CH_WAVE].bOn)
 		{
-			// the channel owns the ram; the cpu sees the byte only while the channel reads it
+			// the channel owns the ram; the cpu sees the byte only while the channel reads it, but
+			// always on a Color
 			ApuSync(S.iNow);
-			if (S.iNow - S.Apu.iWaveRead >= GB_DOT) return 0xFF;
+			if (!m_pCgb && S.iNow - S.Apu.iWaveRead >= GB_DOT) return 0xFF;
 			return S.Io[GBREG_WAVE + (S.Apu.Chan[CH_WAVE].uStep >> 1)];
 		}
 		return S.Io[uReg];
@@ -405,7 +408,7 @@ void GbSystem::ApuWrite(Uint32 uReg, Uint8 uData)
 	{
 		if (A.Chan[CH_WAVE].bOn)
 		{
-			if (iNow - A.iWaveRead >= GB_DOT) return;
+			if (!m_pCgb && iNow - A.iWaveRead >= GB_DOT) return;
 			uReg = GBREG_WAVE + (A.Chan[CH_WAVE].uStep >> 1);
 		}
 		S.Io[uReg] = uData;
@@ -416,7 +419,7 @@ void GbSystem::ApuWrite(Uint32 uReg, Uint8 uData)
 	{
 		if (!(uData & 0x80) && (S.Io[GBREG_NR52] & 0x80))
 		{
-			// off: everything is cleared but the length counters and wave ram
+			// off: everything is cleared but wave ram, and the length counters (not on a Color)
 			memset(&S.Io[GBREG_NR10], 0, GBREG_NR52 - GBREG_NR10);
 			for (i = 0; i < 4; i++)
 			{
@@ -424,6 +427,7 @@ void GbSystem::ApuWrite(Uint32 uReg, Uint8 uData)
 				C.bOn = C.bDac = C.bLength = FALSE;
 				C.uPeriod = 0;
 				C.uVolume = 0;
+				if (m_pCgb) C.uLength = 0;
 				ApuOutput(i, iNow);
 			}
 		} else
@@ -431,6 +435,7 @@ void GbSystem::ApuWrite(Uint32 uReg, Uint8 uData)
 		{
 			A.uSequence = 0;
 			A.uWaveByte = 0;
+			A.uFresh    = 3;
 			for (i = 0; i < 4; i++) A.Chan[i].uStep = 0;
 		}
 		S.Io[GBREG_NR52] = uData & 0x80;
@@ -442,8 +447,8 @@ void GbSystem::ApuWrite(Uint32 uReg, Uint8 uData)
 
 	if (!(S.Io[GBREG_NR52] & 0x80))
 	{
-		// while off, only the length counters can be written
-		if (uReg >= GBREG_NR50 || (uReg - GBREG_NR10) % 5 != 1) return;
+		// while off, only the length counters can be written, and nothing on a Color
+		if (m_pCgb || uReg >= GBREG_NR50 || (uReg - GBREG_NR10) % 5 != 1) return;
 		if (iChan == CH_WAVE) A.Chan[iChan].uLength = 256 - uData;
 		else A.Chan[iChan].uLength = 64 - (uData & 63);
 		return;

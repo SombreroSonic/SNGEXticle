@@ -151,8 +151,11 @@ void CSnesWin::OnMenuCommand(Uint32 uCmd)
 		SoftReset();
 		break;
 
+	case ID_EMU_GBAUTO:
+	case ID_EMU_GAMEBOY:
 	case ID_EMU_SUPERGAMEBOY:
-		SetSuperGameBoy(!m_bSgb);
+	case ID_EMU_GAMEBOYCOLOR:
+		SetModel((SnesWinModelE)(uCmd - ID_EMU_GBAUTO));
 		break;
 
 	case ID_EMU_SAVESTATE:
@@ -318,18 +321,37 @@ void CSnesWin::Pause()
 }
 
 // a Game Boy game that is running starts again on the other console
-void CSnesWin::SetSuperGameBoy(Bool bSgb)
+void CSnesWin::SetModel(SnesWinModelE eModel)
 {
-	m_bSgb = bSgb;
-	CheckMenuItem(GetMenu(GetWnd()), ID_EMU_SUPERGAMEBOY, MF_BYCOMMAND | (bSgb ? MF_CHECKED : MF_UNCHECKED));
+	if (eModel < 0 || eModel >= SNESWIN_MODEL_NUM) return;
+	m_eModel = eModel;
+	CheckMenuRadioItem(GetMenu(GetWnd()), ID_EMU_GBAUTO, ID_EMU_GAMEBOYCOLOR, ID_EMU_GBAUTO + eModel, MF_BYCOMMAND);
 
 	if (IsRomLoaded() && m_bGb)
 	{
 		SaveBRAM();
-		m_Gb.SetSgb(bSgb);
+		ApplyModel();
 		m_pSystem->Reset();
 		LoadBRAM();
 	}
+}
+
+void CSnesWin::ApplyModel()
+{
+	GbModelE eModel = GBMODEL_GB;
+	if (m_bGb)
+	{
+		if (m_eModel == SNESWIN_MODEL_SGB) eModel = GBMODEL_SGB;
+		// some games refuse to run on anything but a Color
+		if (m_eModel == SNESWIN_MODEL_GBC || m_GbRom.IsColorOnly() ||
+		    (m_eModel == SNESWIN_MODEL_AUTO && m_GbRom.IsColorGame())) eModel = GBMODEL_GBC;
+	}
+	if (!m_Gb.SetModel(eModel))
+	{
+		ConError("ERROR: Out of memory\n");
+		m_Gb.SetModel(GBMODEL_GB);
+	}
+	m_Gb.SetLcdColors(TRUE);
 }
 
 void CSnesWin::SetActive(Bool bActive)
@@ -349,7 +371,7 @@ CSnesWin::CSnesWin()
 {
 	// (the window is painted while it is created)
 	m_bGb = FALSE;
-	m_bSgb = FALSE;
+	m_eModel = SNESWIN_MODEL_AUTO;
 	m_pSystem = &m_Snes;
 	m_eState = SNESWIN_STATE_IDLE;
 
@@ -698,7 +720,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	sprintf(Title, "%s - %s", m_Name, _SnesWin_AppName);
 	SetTitle(Title);
 
-	m_Gb.SetSgb(m_bGb && m_bSgb);
+	ApplyModel();
 	m_pSystem->Reset();
 	//m_Mixer.Reset();
 	//DSoundSetMixer(&m_Mixer);
@@ -1022,7 +1044,7 @@ void CSnesWin::SaveState()
 		Int32 nBytes = m_pSystem->GetStateSize();
 		Uint8 *pState = (Uint8 *)malloc(nBytes);
 
-		PathResolve(Path, m_Name, m_DirState, m_bGb ? (m_Gb.IsSgb() ? ".sgs" : ".gst") : ".sns");
+		PathResolve(Path, m_Name, m_DirState, !m_bGb ? ".sns" : m_Gb.IsSgb() ? ".sgs" : m_Gb.IsCgb() ? ".gcs" : ".gst");
 
 		if (pState)
 		{
@@ -1048,7 +1070,7 @@ void CSnesWin::RestoreState()
 		Uint8 *pState = NULL;
 		FILE *pFile;
 
-		PathResolve(Path, m_Name, m_DirState, m_bGb ? (m_Gb.IsSgb() ? ".sgs" : ".gst") : ".sns");
+		PathResolve(Path, m_Name, m_DirState, !m_bGb ? ".sns" : m_Gb.IsSgb() ? ".sgs" : m_Gb.IsCgb() ? ".gcs" : ".gst");
 
 		pFile = fopen(Path, "rb");
 		if (pFile)

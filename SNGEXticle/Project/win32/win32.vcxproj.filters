@@ -74,6 +74,9 @@
     <ClCompile Include="..\..\Source\common\gbsgb.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Source\common\gbcgb.cpp">
+      <Filter>Source Files\Snes</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Source\common\gbsnes.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>

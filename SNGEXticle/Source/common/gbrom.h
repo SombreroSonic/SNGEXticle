@@ -52,6 +52,10 @@ public:
 	Uint32		GetBytes() {return m_uRomBytes;}
 	Uint8		GetHeader(Uint32 uAddr) {return m_pRomData[uAddr];}	// 0x100-0x14F
 
+	// made for the Game Boy Color, and for nothing else
+	Bool		IsColorGame() {return (GetHeader(0x143) & 0x80) != 0;}
+	Bool		IsColorOnly() {return (GetHeader(0x143) & 0xC0) == 0xC0;}
+
 	virtual LoadErrorE	LoadRom(class CDataIO *pFileIO, Uint8 *pBuffer = NULL, Uint32 nBufferBytes = 0);
 	virtual void		Unload();
 

@@ -21,9 +21,12 @@ static const Uint32 _GbPpu_Spread[16] =
 
 #define GBIRQMODE_NONE	0xFF
 
-// sprite pixels: colour 1-3 in bits 0-1 (0: none), and
+// sprite pixels: colour 1-3 in bits 0-1 (0: none), the palette in bits 2-4, and
 #define GBOBJ_PALETTE	0x04
 #define GBOBJ_BEHIND	0x80
+
+// the same for background pixels of colour games, with
+#define GBBG_FRONT		0x80
 
 //
 // interrupts
@@ -148,6 +151,20 @@ void GbSystem::PpuEvent()
 		S.bFirstLine = FALSE;
 		S.uPhase    = GBPHASE_LINE;
 		S.iPpuEvent = S.iLineStart + GB_LINECLOCKS;
+		if (m_pCgb && m_pCgb->State.bVdma)
+		{
+			// the cpu's access at this moment is still carried out
+			m_pCgb->State.bVdmaWaits = TRUE;
+			S.uPhase    = GBPHASE_VDMA;
+			S.iPpuEvent = S.iNow + 1;
+		}
+		break;
+
+	case GBPHASE_VDMA:
+		S.uPhase    = GBPHASE_LINE;
+		S.iPpuEvent = S.iLineStart + GB_LINECLOCKS;
+		// not while the cpu stands still
+		if (!S.bHalt && m_pCgb && m_pCgb->State.iWake == GB_NEVER) CgbHBlank();
 		break;
 
 	case GBPHASE_VBLANK:
@@ -159,8 +176,9 @@ void GbSystem::PpuEvent()
 			S.uIrqMode = 1;
 			S.uIF |= GBIRQ_VBLANK;
 
-			// the picture is complete. The first one after turning the display on is not shown
-			if (m_bDraw) S.uFront ^= 1;
+			// the picture is complete. The first one after turning the display on is not shown; a Super
+			// Game Boy goes on showing the last one before it
+			if (m_bDraw && !(m_pSgb && S.bFirstFrame)) S.uFront ^= 1;
 			S.bBlank = S.bFirstFrame;
 			S.bFirstFrame = FALSE;
 			if (m_pSgb) SgbVBlank();
@@ -250,8 +268,8 @@ void GbSystem::PpuWrite(Uint32 uReg, Uint8 uData)
 		break;
 
 	case GBREG_STAT:
-		// for a moment all conditions are enabled, except the sprite search
-		if ((S.Io[GBREG_LCDC] & 0x80) && !S.bStatLine && (S.uIrqMode < 2 || S.uPhase == GBPHASE_OAM || S.bLycLine))
+		// for a moment all conditions are enabled, except the sprite search. Not on a Color
+		if (!m_pCgb && (S.Io[GBREG_LCDC] & 0x80) && !S.bStatLine && (S.uIrqMode < 2 || S.uPhase == GBPHASE_OAM || S.bLycLine))
 		{
 			S.uIF |= GBIRQ_STAT;
 			S.bStatLine = TRUE;
@@ -281,7 +299,8 @@ void GbSystem::PpuScanObjs()
 {
 	GbStateT &S = m_State;
 	Uint32 uHeight = (S.Io[GBREG_LCDC] & 4) ? 16 : 8;
-	const Uint8 *Found[10];
+	const Uint8 *Found[10], *InOrder[10];
+	const Uint8 * const *ppDraw = HasColors() ? InOrder : Found;
 	const Uint8 *pObj = S.Oam;
 	Int32 nFound = 0, i, j;
 
@@ -293,7 +312,7 @@ void GbSystem::PpuScanObjs()
 		// keep them sorted: the leftmost is on top, then the first in memory
 		for (j = nFound; j > 0 && Found[j - 1][1] > pObj[1]; j--) Found[j] = Found[j - 1];
 		Found[j] = pObj;
-		nFound++;
+		InOrder[nFound++] = pObj;
 	}
 
 	S.nObjs = (Uint8)nFound;
@@ -303,8 +322,9 @@ void GbSystem::PpuScanObjs()
 	memset(S.ObjLine, 0, sizeof(S.ObjLine));
 	for (i = nFound - 1; i >= 0; i--)
 	{
-		Uint32 uX = Found[i][1], uTile = Found[i][2], uAttr = Found[i][3];
-		Uint32 uRow = (Uint32)S.uLine + 16 - Found[i][0];
+		const Uint8 *pDraw = ppDraw[i];		// in colour games the first in memory is on top
+		Uint32 uX = pDraw[1], uTile = pDraw[2], uAttr = pDraw[3];
+		Uint32 uRow = (Uint32)S.uLine + 16 - pDraw[0];
 		Uint32 uLo, uHi, uFlags;
 		const Uint8 *pTile;
 		Uint8 *pOut;
@@ -312,10 +332,18 @@ void GbSystem::PpuScanObjs()
 		if (uX == 0 || uX >= GB_SCREEN_WIDTH + 8) continue;
 		if (uAttr & 0x40) uRow = uHeight - 1 - uRow;
 		if (uHeight == 16) uTile &= 0xFE;
-		pTile = S.Vram + uTile * 16 + uRow * 2;
+		if (HasColors())
+		{
+			pTile  = (uAttr & 0x08) ? m_pCgb->State.Vram : S.Vram;
+			uFlags = (uAttr & GBOBJ_BEHIND) | ((uAttr & 7) * GBOBJ_PALETTE);
+		} else
+		{
+			pTile  = S.Vram;
+			uFlags = (uAttr & GBOBJ_BEHIND) | ((uAttr & 0x10) ? GBOBJ_PALETTE : 0);
+		}
+		pTile += uTile * 16 + uRow * 2;
 		uLo = pTile[0];
 		uHi = pTile[1];
-		uFlags = (uAttr & GBOBJ_BEHIND) | ((uAttr & 0x10) ? GBOBJ_PALETTE : 0);
 		pOut = S.ObjLine + uX;
 		for (j = 0; j < 8; j++)
 		{
@@ -336,13 +364,14 @@ Int32 GbSystem::PpuMode3Dots()
 	Uint32 uLastTile = ~0u;
 	Int32 i;
 
-	if ((uLcdc & 0x21) == 0x21 && S.bWindowY && S.Io[GBREG_WX] < 167)
+	if ((uLcdc & m_uWindowBits) == m_uWindowBits && S.bWindowY && S.Io[GBREG_WX] < 167)
 	{
 		iWindow = S.Io[GBREG_WX] + 1;		// as a sprite position
 		nDots += 6;
 	}
 
-	if (uLcdc & 2)
+	// (a Color looks for sprites even if they are turned off)
+	if ((uLcdc & 2) || m_pCgb)
 	{
 		for (i = 0; i < S.nObjs; i++)
 		{
@@ -379,13 +408,20 @@ void GbSystem::PpuCatchUp()
 
 		// a window that starts left of the picture is recognised before the first pixel
 		if (S.uDrawX == 0 && !S.bWindowOn && S.bWindowY && S.Io[GBREG_WX] < 6 &&
-			(S.Io[GBREG_LCDC] & 0x21) == 0x21 && iX + 12 > (Int32)S.Io[GBREG_WX])
+			(S.Io[GBREG_LCDC] & m_uWindowBits) == m_uWindowBits && iX + 12 > (Int32)S.Io[GBREG_WX])
 		{
 			S.bWindowOn = TRUE;
 			S.uWindowX  = S.Io[GBREG_WX];
 		}
 		PpuDrawTo(iX < GB_SCREEN_WIDTH ? iX : GB_SCREEN_WIDTH);
 	}
+}
+
+static inline Uint32 _Mirror(Uint32 uByte)
+{
+	uByte = ((uByte & 0x0F) << 4) | (uByte >> 4);
+	uByte = ((uByte & 0x33) << 2) | ((uByte >> 2) & 0x33);
+	return ((uByte & 0x55) << 1) | ((uByte >> 1) & 0x55);
 }
 
 // colour numbers of background or window pixels iX to iEnd
@@ -398,6 +434,7 @@ void GbSystem::PpuDrawTiles(Int32 iX, Int32 iEnd, Bool bWindow, Uint8 *pOut)
 	Uint32 Pixels[2 * (GB_SCREEN_WIDTH / 8 + 2)];
 	Uint32 *pPixels = Pixels;
 	Int32 nPixels;
+	Bool bColor = HasColors();
 
 	if (bWindow)
 	{
@@ -416,12 +453,33 @@ void GbSystem::PpuDrawTiles(Int32 iX, Int32 iEnd, Bool bWindow, Uint8 *pOut)
 
 	for (nPixels = -(Int32)uFine; nPixels < iEnd - iX; nPixels += 8)
 	{
-		Uint32 uTile = pMap[uCol++ & 31];
+		const Uint8 *pEntry = pMap + (uCol++ & 31);
+		Uint32 uTile = *pEntry;
 		const Uint8 *pTile;
 		Uint32 uLo, uHi;
 
 		if (!(uLcdc & 0x10)) uTile = 0x100 + (Uint32)(Int32)(Int8)uTile;	// tiles 0x080-0x17F
 		pTile = S.Vram + uTile * 16 + (uSrcY & 7) * 2;
+		if (bColor)
+		{
+			// the attributes are at the same place in the second bank
+			Uint32 uAttr = m_pCgb->State.Vram[pEntry - S.Vram];
+			Uint32 uFlags = ((uAttr & 7) * GBOBJ_PALETTE + (uAttr & GBBG_FRONT)) * 0x01010101;
+
+			if (uAttr & 0x40) pTile += 14 - (Int32)(uSrcY & 7) * 4;
+			if (uAttr & 0x08) pTile = m_pCgb->State.Vram + (pTile - S.Vram);
+			uLo = pTile[0];
+			uHi = pTile[1];
+			if (uAttr & 0x20)
+			{
+				uLo = _Mirror(uLo);
+				uHi = _Mirror(uHi);
+			}
+			pPixels[0] = _GbPpu_Spread[uLo >> 4] | (_GbPpu_Spread[uHi >> 4] << 1) | uFlags;
+			pPixels[1] = _GbPpu_Spread[uLo & 15] | (_GbPpu_Spread[uHi & 15] << 1) | uFlags;
+			pPixels += 2;
+			continue;
+		}
 		uLo = pTile[0];
 		uHi = pTile[1];
 		pPixels[0] = _GbPpu_Spread[uLo >> 4] | (_GbPpu_Spread[uHi >> 4] << 1);
@@ -445,7 +503,7 @@ void GbSystem::PpuDrawTo(Int32 iEnd)
 	if (iEnd <= iX || S.uLine >= GB_SCREEN_HEIGHT) return;
 
 	// where the window starts, or goes on
-	if ((uLcdc & 0x21) != 0x21)
+	if ((uLcdc & m_uWindowBits) != m_uWindowBits)
 	{
 		// turned off within the line: it only comes back where it starts again
 		if (S.bWindowOn) S.bWindowOn = 2;
@@ -472,13 +530,19 @@ void GbSystem::PpuDrawTo(Int32 iEnd)
 	S.uDrawX = (Uint8)iEnd;
 	if (!m_bDraw) return;
 
-	if (uLcdc & 1)
+	if ((uLcdc & 1) || HasColors())
 	{
 		if (iWindow > iX)   PpuDrawTiles(iX, iWindow, FALSE, Line);
 		if (iWindow < iEnd) PpuDrawTiles(iWindow, iEnd, TRUE, Line + (iWindow - iX));
 	} else
 	{
 		memset(Line, 0, iEnd - iX);
+	}
+
+	if (HasColors())
+	{
+		PpuDrawColors(iX, iEnd, Line);
+		return;
 	}
 
 	for (x = 0; x < 4; x++) Shade[x] = (uBgp >> (x * 2)) & 3;
@@ -488,13 +552,14 @@ void GbSystem::PpuDrawTo(Int32 iEnd)
 	if (S.nObjs && (uLcdc & 2))
 	{
 		const Uint8 *pObj = S.ObjLine + 8;
+		Uint32 uLayer0 = m_pCgb ? GBLAYER_OBJ0 * 4 : 0, uLayer1 = m_pCgb ? GBLAYER_OBJ1 * 4 : 0;
 		for (x = iX; x < iEnd; x++)
 		{
 			Uint32 uColor = Line[x - iX], uObj = pObj[x];
 			if (uObj && !((uObj & GBOBJ_BEHIND) && uColor))
 			{
 				Uint32 uPalette = S.Io[(uObj & GBOBJ_PALETTE) ? GBREG_OBP1 : GBREG_OBP0];
-				pOut[x] = (uPalette >> ((uObj & 3) * 2)) & 3;
+				pOut[x] = (Uint8)(((uPalette >> ((uObj & 3) * 2)) & 3) | ((uObj & GBOBJ_PALETTE) ? uLayer1 : uLayer0));
 			} else
 			{
 				pOut[x] = Shade[uColor];
@@ -503,5 +568,31 @@ void GbSystem::PpuDrawTo(Int32 iEnd)
 	} else
 	{
 		for (x = iX; x < iEnd; x++) pOut[x] = Shade[Line[x - iX]];
+	}
+}
+
+// the pixels of a colour game
+void GbSystem::PpuDrawColors(Int32 iX, Int32 iEnd, const Uint8 *pLine)
+{
+	const GbStateT &S = m_State;
+	const GbCgbStateT &C = m_pCgb->State;
+	Uint16 *pOut = m_pCgb->State.Picture[S.uFront ^ 1][S.uLine];
+	Uint32 uLcdc = S.Io[GBREG_LCDC];
+	Int32 x;
+
+	if (S.nObjs && (uLcdc & 2))
+	{
+		const Uint8 *pObj = S.ObjLine + 8;
+		// without LCDC bit 0, sprites are always in front
+		Uint32 uBehind = (uLcdc & 1) ? 0x80 : 0;
+		for (x = iX; x < iEnd; x++)
+		{
+			Uint32 uColor = *pLine++, uObj = pObj[x];
+			if (uObj && !((uColor & 3) && ((uColor | uObj) & uBehind))) pOut[x] = C.ObjColors[uObj & 31];
+			else pOut[x] = C.BgColors[uColor & 31];
+		}
+	} else
+	{
+		for (x = iX; x < iEnd; x++) pOut[x] = C.BgColors[*pLine++ & 31];
 	}
 }

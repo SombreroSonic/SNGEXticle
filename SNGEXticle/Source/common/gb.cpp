@@ -26,6 +26,9 @@ GbSystem::GbSystem()
 	m_uRamBytes = 0;
 	m_pSerialFunc = NULL;
 	m_pSgb = NULL;
+	m_pCgb = NULL;
+	m_bLcdColors = FALSE;
+	m_iPalette = 0;
 	m_iNextEvent = 0;
 	m_iFrameEnd = GB_NEVER;
 	m_bFrameDone = FALSE;
@@ -38,12 +41,13 @@ GbSystem::GbSystem()
 	memset(m_pRead, 0, sizeof(m_pRead));
 	memset(m_pWrite, 0, sizeof(m_pWrite));
 	SetShades(_Grey);
+	CgbUpdate();
 }
 
 GbSystem::~GbSystem()
 {
 	free(m_pRam);
-	SetSgb(FALSE);
+	SetModel(GBMODEL_GB);
 }
 
 void GbSystem::SetShades(const Uint32 *pRgb)
@@ -73,12 +77,31 @@ Char *GbSystem::GetString(StringE eString)
 {
 	switch (eString)
 	{
-	case STRING_SHORTNAME: return (Char *)(m_pSgb ? "SGB" : "GB");
-	case STRING_FULLNAME:  return (Char *)(m_pSgb ? "Super Game Boy" : "Game Boy");
+	case STRING_SHORTNAME: return (Char *)(m_pSgb ? "SGB" : m_pCgb ? "GBC" : "GB");
+	case STRING_FULLNAME:  return (Char *)(m_pSgb ? "Super Game Boy" : m_pCgb ? "Game Boy Color" : "Game Boy");
 	case STRING_SRAMEXT:   return (Char *)"sav";
-	case STRING_STATEEXT:  return (Char *)(m_pSgb ? "sgs" : "gst");
+	case STRING_STATEEXT:  return (Char *)(m_pSgb ? "sgs" : m_pCgb ? "gcs" : "gst");
 	}
 	return (Char *)"";
+}
+
+Bool GbSystem::SetModel(GbModelE eModel)
+{
+	if (m_pSgb && eModel != GBMODEL_SGB)
+	{
+		GbSnes::Destroy(m_pSgb->pSnes);
+		free(m_pSgb);
+		m_pSgb = NULL;
+	}
+	if (m_pCgb && eModel != GBMODEL_GBC)
+	{
+		free(m_pCgb);
+		m_pCgb = NULL;
+	}
+	if (eModel == GBMODEL_SGB && !m_pSgb) m_pSgb = (GbSgbT *)calloc(1, sizeof(GbSgbT));
+	if (eModel == GBMODEL_GBC && !m_pCgb) m_pCgb = (GbCgbT *)calloc(1, sizeof(GbCgbT));
+	CgbUpdate();
+	return GetModel() == eModel;
 }
 
 //
@@ -155,6 +178,7 @@ void GbSystem::ResetConsole()
 		}
 		S.iDivBase = -(0xDC84 - nOnes * 4) * GB_DOT;
 	}
+	if (m_pCgb) CgbReset();
 	S.iTimerSync   = 0;
 	S.iTimerEvent  = GB_NEVER;
 	S.iReloadTime  = -GB_FRAMECLOCKS;
@@ -174,6 +198,16 @@ void GbSystem::ResetConsole()
 	S.bBlank       = FALSE;
 	S.iPpuEvent    = 60 * GB_DOT;
 	S.iLineStart   = S.iPpuEvent - GB_LINECLOCKS;
+	if (HasColors())
+	{
+		// in the first line of it
+		S.uLine        = GB_SCREEN_HEIGHT;
+		S.Io[GBREG_LY] = GB_SCREEN_HEIGHT;
+		S.uCompareLine = GB_SCREEN_HEIGHT;
+		S.bLycLine     = FALSE;
+		S.iLineStart   = -164 * GB_DOT;
+		S.iPpuEvent    = S.iLineStart + GB_LINECLOCKS;
+	}
 
 	S.Mapper.uRomBank = 1;
 	ApuReset();
@@ -287,6 +321,7 @@ void GbSystem::Rebase(Int32 iClocks)
 	_Shift(&S.iLineStart, iClocks);
 	_Shift(&S.iPpuEvent, iClocks);
 	_Shift(&S.iDrawStart, iClocks);
+	if (m_pCgb) _Shift(&m_pCgb->State.iWake, iClocks);
 	_Shift(&S.Apu.iSync, iClocks);
 	_Shift(&S.Apu.iWaveRead, iClocks);
 	for (i = 0; i < 4; i++) _Shift(&S.Apu.Chan[i].iNext, iClocks);
@@ -375,6 +410,11 @@ void GbSystem::Present(CRenderSurface *pTarget)
 	if (m_pSgb)
 	{
 		SgbPresent(pTarget);
+		return;
+	}
+	if (m_pCgb)
+	{
+		CgbPresent(pTarget);
 		return;
 	}
 
@@ -505,7 +545,7 @@ void GbSystem::ScheduleTimer()
 	{
 		Uint32 uShift = _Gb_TimerShift[S.Io[GBREG_TAC] & 3];
 		Uint32 uCount = ((DivCount(S.iTimerSync) >> uShift) + 256 - S.uTima) << uShift;
-		S.iTimerEvent = S.iDivBase + (Int32)uCount * GB_DOT;
+		S.iTimerEvent = DivTime(uCount);
 	} else
 	{
 		S.iTimerEvent = GB_NEVER;
@@ -529,7 +569,7 @@ void GbSystem::TimerEvent()
 	{
 		// TIMA is 0 for a machine cycle before it is reloaded
 		S.bReload = TRUE;
-		S.iTimerEvent = iTime + GB_MCYCLE;
+		S.iTimerEvent = iTime + m_iCycle;
 	}
 }
 
@@ -541,7 +581,7 @@ void GbSystem::IncTima(Int32 iTime)
 	if (S.uTima == 0 && !S.bReload)
 	{
 		S.bReload = TRUE;
-		S.iTimerEvent = iTime + GB_MCYCLE;
+		S.iTimerEvent = iTime + m_iCycle;
 	}
 }
 
@@ -560,7 +600,7 @@ void GbSystem::WriteTimer(Uint32 uReg, Uint8 uData)
 		S.iDivBase = iNow;
 		if (bOldBit) IncTima(iNow);
 		ScheduleSequence();
-		if (uCount & 0x1000) ApuSequence(iNow);
+		if (uCount & (0x1000 << m_uDouble)) ApuSequence(iNow);
 		break;
 
 	case GBREG_TIMA:
@@ -585,9 +625,9 @@ void GbSystem::WriteTimer(Uint32 uReg, Uint8 uData)
 
 void GbSystem::ScheduleSequence()
 {
-	// the 512 Hz sound sequencer: falling edges of divider bit 12
-	Uint32 uCount = ((DivCount(m_State.iNow) >> 13) + 1) << 13;
-	m_State.iSequenceEvent = m_State.iDivBase + (Int32)uCount * GB_DOT;
+	// the 512 Hz sound sequencer: falling edges of divider bit 12, or 13 at double speed
+	Uint32 uShift = 13 + m_uDouble;
+	m_State.iSequenceEvent = DivTime(((DivCount(m_State.iNow) >> uShift) + 1) << uShift);
 }
 
 //
@@ -605,7 +645,7 @@ void GbSystem::DmaEvent()
 		if (uSource >= 0xE000) uSource -= 0x2000;		// echo ram
 		for (i = 0; i < 0xA0; i++) S.Oam[i] = Peek(uSource + i);
 		S.uDmaState = 2;
-		S.iDmaEvent += 160 * GB_MCYCLE;
+		S.iDmaEvent += 160 * m_iCycle;
 	} else
 	{
 		S.uDmaState = 0;
@@ -621,11 +661,11 @@ void GbSystem::DmaEvent()
 Uint8 GbSystem::Peek(Uint32 uAddr)
 {
 	uAddr &= 0xFFFF;
-	if (uAddr >= 0x8000 && uAddr < 0xA000) return m_State.Vram[uAddr & 0x1FFF];
+	if (uAddr >= 0x8000 && uAddr < 0xA000) return m_pVram[uAddr & 0x1FFF];
 	if (m_pRead[uAddr >> 12]) return m_pRead[uAddr >> 12][uAddr & 0xFFF];
 	if (uAddr < 0x8000) return 0xFF;
 	if (uAddr < 0xC000) return ReadCartRam(uAddr);
-	if (uAddr < 0xFE00) return m_State.Wram[uAddr & 0x1FFF];
+	if (uAddr < 0xFE00) return m_pRead[13][uAddr & 0xFFF];
 	if (uAddr < 0xFEA0) return m_State.Oam[uAddr & 0xFF];
 	if (uAddr >= 0xFF80 && uAddr < 0xFFFF) return m_State.Hram[uAddr & 0x7F];
 	return 0xFF;
@@ -640,11 +680,12 @@ Uint8 GbSystem::ReadSlow(Uint32 uAddr)
 	if (uAddr >= 0xFE00)
 	{
 		if ((S.uOamLock & 1) || (S.uDmaState & 2)) return 0xFF;
-		return (uAddr < 0xFEA0) ? S.Oam[uAddr & 0xFF] : 0x00;
+		if (uAddr < 0xFEA0) return S.Oam[uAddr & 0xFF];
+		return m_pCgb ? (Uint8)((uAddr & 0xF0) | ((uAddr >> 4) & 15)) : 0x00;
 	}
-	if (uAddr >= 0xC000) return S.Wram[uAddr & 0x1FFF];
+	if (uAddr >= 0xC000) return m_pRead[13][uAddr & 0xFFF];		// echo of the second half
 	if (uAddr >= 0xA000) return ReadCartRam(uAddr);
-	if (uAddr >= 0x8000) return (S.uVramLock & 1) ? 0xFF : S.Vram[uAddr & 0x1FFF];
+	if (uAddr >= 0x8000) return (S.uVramLock & 1) ? 0xFF : m_pVram[uAddr & 0x1FFF];
 	return 0xFF;
 }
 
@@ -666,7 +707,7 @@ void GbSystem::WriteSlow(Uint32 uAddr, Uint8 uData)
 	} else
 	if (uAddr >= 0xC000)
 	{
-		S.Wram[uAddr & 0x1FFF] = uData;
+		m_pWrite[13][uAddr & 0xFFF] = uData;
 	} else
 	if (uAddr >= 0xA000)
 	{
@@ -674,7 +715,7 @@ void GbSystem::WriteSlow(Uint32 uAddr, Uint8 uData)
 	} else
 	if (uAddr >= 0x8000)
 	{
-		if (!(S.uVramLock & 2)) S.Vram[uAddr & 0x1FFF] = uData;
+		if (!(S.uVramLock & 2)) m_pVram[uAddr & 0x1FFF] = uData;
 	} else
 	{
 		WriteMapper(uAddr, uData);
@@ -689,7 +730,7 @@ Uint8 GbSystem::ReadIo(Uint32 uReg)
 	{
 	case GBREG_P1:   return ReadJoypad();
 	case GBREG_SB:   return S.Io[GBREG_SB];
-	case GBREG_SC:   return S.Io[GBREG_SC] | 0x7E;
+	case GBREG_SC:   return S.Io[GBREG_SC] | (HasColors() ? 0x7C : 0x7E);
 	case GBREG_DIV:  return (Uint8)(DivCount(S.iNow) >> 8);
 	case GBREG_TIMA: SyncTimer(S.iNow); return S.uTima;
 	case GBREG_TMA:  return S.Io[GBREG_TMA];
@@ -704,7 +745,7 @@ Uint8 GbSystem::ReadIo(Uint32 uReg)
 		return S.Io[uReg];
 	}
 	if (uReg >= GBREG_NR10 && uReg < GBREG_LCDC) return ApuRead(uReg);
-	return 0xFF;
+	return m_pCgb ? CgbRead(uReg) : 0xFF;
 }
 
 void GbSystem::WriteIo(Uint32 uReg, Uint8 uData)
@@ -727,12 +768,13 @@ void GbSystem::WriteIo(Uint32 uReg, Uint8 uData)
 		break;
 
 	case GBREG_SC:
-		S.Io[GBREG_SC] = uData & 0x81;
+		S.Io[GBREG_SC] = uData & (HasColors() ? 0x83 : 0x81);
 		S.iSerialEvent = GB_NEVER;
 		if ((uData & 0x81) == 0x81)
 		{
-			// eight periods of the 8192 Hz clock, which is a divider bit
-			S.iSerialEvent = S.iDivBase + (Int32)(((DivCount(S.iNow) >> 9) + 8) << 9) * GB_DOT;
+			// eight periods of the 8192 Hz clock, which is a divider bit; the fast clock is another one
+			Uint32 uShift = (S.Io[GBREG_SC] & 2) ? 4 : 9;
+			S.iSerialEvent = DivTime(((DivCount(S.iNow) >> uShift) + 8) << uShift);
 			if (m_pSerialFunc) m_pSerialFunc(S.Io[GBREG_SB]);
 		}
 		UpdateNextEvent();
@@ -751,7 +793,7 @@ void GbSystem::WriteIo(Uint32 uReg, Uint8 uData)
 		S.uDmaSource = uData;
 		// starts after one machine cycle; a transfer that is running goes on until then
 		S.uDmaState |= 1;
-		S.iDmaEvent = S.iNow + GB_MCYCLE + 1;
+		S.iDmaEvent = S.iNow + m_iCycle + 1;
 		UpdateNextEvent();
 		break;
 
@@ -763,6 +805,7 @@ void GbSystem::WriteIo(Uint32 uReg, Uint8 uData)
 
 	default:
 		if (uReg >= GBREG_NR10 && uReg < GBREG_LCDC) ApuWrite(uReg, uData);
+		else if (m_pCgb) CgbWrite(uReg, uData);
 		break;
 	}
 }
@@ -882,7 +925,7 @@ void GbSystem::UpdateBanks()
 	m_pRead[11] = m_pWrite[11] = pRam ? pRam + 0x1000 : NULL;
 
 	m_pRead[12] = m_pWrite[12] = S.Wram;
-	m_pRead[13] = m_pWrite[13] = S.Wram + 0x1000;
+	m_pRead[13] = m_pWrite[13] = m_pCgb ? CgbWram(m_pCgb->State.uWramBank) : S.Wram + 0x1000;
 	m_pRead[14] = m_pWrite[14] = S.Wram;
 }
 
@@ -1038,12 +1081,12 @@ void GbSystem::LoadSRAM()
 //
 // states: GbStateT, the cartridge's clock and its ram. For a Super Game Boy also GbSgbStateT,
 // GbSgbSnesT, and GbSnesStateT if the game runs a program on the SNES. States from before there were
-// such programs end with GbSgbStateT
+// such programs end with GbSgbStateT. For a Game Boy Color also GbCgbStateT
 //
 
 Int32 GbSystem::GetBaseStateSize()
 {
-	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes + (m_pSgb ? sizeof(GbSgbStateT) : 0));
+	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes + (m_pSgb ? sizeof(GbSgbStateT) : m_pCgb ? sizeof(GbCgbStateT) : 0));
 }
 
 Int32 GbSystem::GetStateSize()
@@ -1075,6 +1118,7 @@ void GbSystem::SaveState(void *pState, Int32 nStateBytes)
 		memcpy(pEnd - sizeof(GbSgbStateT), &m_pSgb->State, sizeof(GbSgbStateT));
 		SgbSaveSnes(pEnd);
 	}
+	if (m_pCgb) memcpy((Uint8 *)pState + GetBaseStateSize() - sizeof(GbCgbStateT), &m_pCgb->State, sizeof(GbCgbStateT));
 }
 
 // a state file may be damaged: everything used as an index or a loop's limit must be in range
@@ -1117,7 +1161,7 @@ Bool GbSystem::IsStateValid(const GbStateT *pState)
 		// the changes that are still to come lead to the channels' present output
 		if (S.Apu.iLevel[i] != iLevel) return FALSE;
 	}
-	for (i = 0; i < (Int32)sizeof(S.Picture); i++) if (pPicture[i] > 3) return FALSE;
+	for (i = 0; i < (Int32)sizeof(S.Picture); i++) if (pPicture[i] >= (m_pCgb ? GBLAYER_NUM * 4 : 4)) return FALSE;
 	return TRUE;
 }
 
@@ -1143,6 +1187,20 @@ void GbSystem::RestoreState(void *pState, Int32 nStateBytes)
 		}
 		if (!bValid) return;
 		m_pSgb->bBorderDrawn = FALSE;
+	}
+	if (m_pCgb)
+	{
+		GbCgbStateT *pNew = (GbCgbStateT *)malloc(sizeof(GbCgbStateT));
+		Bool bValid = FALSE;
+		if (pNew)
+		{
+			memcpy(pNew, (const Uint8 *)pState + nStateBytes - sizeof(GbCgbStateT), sizeof(GbCgbStateT));
+			bValid = IsCgbStateValid(pNew);
+			if (bValid) m_pCgb->State = *pNew;
+			free(pNew);
+		}
+		if (!bValid) return;
+		CgbUpdate();
 	}
 	memcpy(&m_State, pState, sizeof(GbStateT));
 	memcpy(&Clock, (const Uint8 *)pState + sizeof(GbStateT), sizeof(GbClockT));

@@ -15,7 +15,8 @@ Compared with SNESticle, SNGEXticle adds:
 - fixes for ROM over-reads, ROM header checks and undefined behaviour in the CPU and sound code;
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
-- the original [Game Boy](#game-boy) and the [Super Game Boy](#super-game-boy).
+- the original [Game Boy](#game-boy), the [Super Game Boy](#super-game-boy) and the
+  [Game Boy Color](#game-boy-color).
 
 Pull requests welcome.
 
@@ -41,7 +42,7 @@ on Debian/Ubuntu or `brew install sdl2` on macOS.
 ### sngexticle (SDL2)
 
 ```bash
-build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute] [--sgb]
+build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute] [--gb | --sgb | --gbc]
 ```
 
 | Key | SNES | Key | Function |
@@ -126,7 +127,7 @@ the file browser. L and R change the page:
 |---|---|---|---|
 | SNES | `ROMS/SNES` | `.sfc` `.smc` `.swc` `.fig` `.bin` | Cross: open |
 | Game Boy | `ROMS/GB` | `.gb` `.gbc` `.sgb` | Cross: Game Boy, Square: Super Game Boy |
-| Game Boy Color | `ROMS/GBC` | `.gb` `.gbc` `.sgb` | Not supported yet |
+| Game Boy Color | `ROMS/GBC` | `.gb` `.gbc` `.sgb` | Cross: open |
 
 Triangle goes up a folder, so ROMs can be anywhere on the memory stick; each page remembers its folder.
 
@@ -283,7 +284,7 @@ the Windows version).
   not used for Game Boy games. In PPSSPP at 333 MHz they run at about 260 to 400 fps, with one test
   that changes the scroll position all through every line at 150.
 
-What it does not do yet: games that need a Game Boy Color, and the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
+What it does not do: the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
 corrupted by the 16-bit increments that do so on the console. Register changes in the middle of a line
 take effect close to, but not always at, the right pixel.
 
@@ -302,13 +303,13 @@ half a minute each, up to the first level. Test ROMs:
 
 `snheadless` runs Game Boy games too. `--serial` prints what the game sends to the link port, which is
 how many test ROMs report their results, `--regs` prints the CPU's registers at the end,
-`--peek ADDR,BYTES` prints memory, and `--time N` sets the cartridge clock's time of day.
+`--sgb` and `--gbc` choose the console, `--peek ADDR,BYTES` prints memory, and `--time N` sets the cartridge clock's time of day.
 
 ### Super Game Boy
 
 Game Boy games can run on a Super Game Boy, the SNES adapter. Games made for it then have colours and
 a border around the picture; others look as they do on a Game Boy. On the PSP, open the game with Square
-instead of Cross; on Windows, choose Emu, Super Game Boy (a running game starts again); with the SDL2
+instead of Cross; on Windows, choose Emu, Game Boy Model (a running game starts again); with the SDL2
 version and `snheadless`, add `--sgb`.
 
 - Colours (all palette commands), which parts of the screen use them (all attribute commands),
@@ -329,8 +330,43 @@ Space Invaders does. The SNES then runs next to the Game Boy, with a small firmw
 SNGEXticle in place of the adapter's (`gbsnes.cpp`). On the PSP this takes more time: 94 fps with the
 Media Engine and 84 without, in PPSSPP at 333 MHz.
 
+The commands were checked one by one against Pan Docs, with random data, down to the pixels of the border.
+While a game has its display off, the last picture stays, as on the adapter. These commands do nothing: the
+two for the adapter's own sounds, those about its menus and screen saver, and two that do nothing on the
+console either.
+
 Tested with Donkey Kong, Pokemon Yellow and Space Invaders. The two joypad tests of SameSuite pass, and 93 of 94 tests of
 the Mooneye suite for this console: the other is for the first Super Game Boy.
+
+### Game Boy Color
+
+Colour games run on a Game Boy Color: on the PSP, those opened from the Game Boy Color page; elsewhere,
+all games that have colours. To choose another console, use Emu, Game Boy Model on Windows, or `--gb`,
+`--sgb` or `--gbc` with the SDL2 version. `snheadless` only uses it with `--gbc`. Games that run on nothing else
+always get a Color, except in `snheadless`.
+
+- Both CPU speeds, the video RAM DMA, all palettes, tile attributes and priorities, the second bank of video
+  RAM, and the work RAM banks.
+- Games without colour also run. The console has a table that picks colours for them by name; it is not
+  included. Instead there are five sets of colours of our own to choose from: "Game Boy colours" in the
+  PSP's menu.
+- Games with colour are shown in the softer colours of the Color's screen. "Colours" in the PSP's menu
+  switches to the full, bright ones.
+- Save states are separate again: `.gcs`, or `.cs0` to `.cs9` on the PSP. Battery saves are shared.
+- In PPSSPP at 333 MHz games run at 150 to 300 fps.
+
+What it does not do: infrared and the link cable. The bus conflicts during sprite DMA are not emulated.
+
+Of the commercial games only Pokemon Yellow has been tested in colour. Test ROMs:
+
+| Tests | Passed | |
+|---|---|---|
+| cgb-acid2 | Identical picture | |
+| cgb-acid-hell | 2 pixels differ | |
+| Mooneye test suite (those for the Color) | 85 of 86 | |
+| Blargg's `cgb_sound` | All | |
+| SameSuite | 43 of 74 | Most of the others test the pulse channels to the clock cycle |
+| Gambatte's tests (hexadecimal results) | 2112 of 3023 | About 290 of the others test bus conflicts |
 
 ## Cartridge coprocessors
 

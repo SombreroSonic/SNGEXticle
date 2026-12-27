@@ -20,12 +20,23 @@ enum SnesWinStateE
 	SNESWIN_STATE_STEPFRAME,
 };
 
+// the console for Game Boy games
+enum SnesWinModelE
+{
+	SNESWIN_MODEL_AUTO,			// a Color for colour games, else a Game Boy
+	SNESWIN_MODEL_GB,
+	SNESWIN_MODEL_SGB,
+	SNESWIN_MODEL_GBC,
+
+	SNESWIN_MODEL_NUM
+};
+
 class CSnesWin : public CGepWin
 {
 	SnesSystem		m_Snes;
 	GbSystem		m_Gb;
 	Bool			m_bGb;			// the loaded game is for the Game Boy
-	Bool			m_bSgb;			// Game Boy games run on a Super Game Boy
+	SnesWinModelE	m_eModel;		// see SetModel
 	Emu::System		*m_pSystem;		// what runs the loaded game
 
 
@@ -83,7 +94,8 @@ public:
 	void SaveState();
 	void RestoreState();
 	void Pause();
-	void SetSuperGameBoy(Bool bSgb);
+	void SetModel(SnesWinModelE eModel);
+	void ApplyModel();
 	void StepFrame();
 
 	void SaveBRAM();

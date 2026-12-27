@@ -131,6 +131,8 @@ struct SettingsT
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
 	int		iGbColors;		// Game Boy shades: 0..GBCOLORS_NUM-1
 	int		bSgbBorder;		// show the Super Game Boy's border
+	int		iGbcPalette;	// Game Boy Color: the colours for games that have none
+	int		bGbcScreen;		// ... and colours as on its screen, for games that have their own
 };
 
 #define GBCOLORS_NUM	3
@@ -145,7 +147,7 @@ static const Uint32 _GbColors[GBCOLORS_NUM][4] =
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1, 0, 1
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
@@ -245,6 +247,8 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
 		else if (!strcmp(Line, "gbcolors")) _Settings.iGbColors = atoi(pValue);
 		else if (!strcmp(Line, "sgbborder")) _Settings.bSgbBorder = atoi(pValue);
+		else if (!strcmp(Line, "gbcpalette")) _Settings.iGbcPalette = atoi(pValue);
+		else if (!strcmp(Line, "gbcscreen")) _Settings.bGbcScreen = atoi(pValue);
 		else if (!strcmp(Line, "system")) _Settings.iSystem = atoi(pValue);
 		else for (int i = 0; i < SYSTEM_NUM; i++)
 		{
@@ -257,6 +261,7 @@ static void _LoadSettings()
 	if (_Settings.iFrameSkip < -1 || _Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
 	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
 	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GBCOLORS_NUM) _Settings.iGbColors = 0;
+	if (_Settings.iGbcPalette < 0 || _Settings.iGbcPalette >= GBCGB_PALETTES) _Settings.iGbcPalette = 0;
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
 	if (_Settings.iSystem < 0 || _Settings.iSystem >= SYSTEM_NUM) _Settings.iSystem = SYSTEM_SNES;
 }
@@ -265,10 +270,10 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nsgbborder=%d\nsystem=%d\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nsgbborder=%d\ngbcpalette=%d\ngbcscreen=%d\nsystem=%d\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
 		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.iGbColors,
-		_Settings.bSgbBorder, _Settings.iSystem);
+		_Settings.bSgbBorder, _Settings.iGbcPalette, _Settings.bGbcScreen, _Settings.iSystem);
 	for (int i = 0; i < SYSTEM_NUM; i++) fprintf(pFile, "%s=%s\n", _DirKeys[i], _Settings.Dir[i]);
 	fclose(pFile);
 }
@@ -427,7 +432,16 @@ static void _UpdateView()
 		PspVideoSetSource(0, 0, 256, SCREEN_LINES);
 }
 
-static Bool _LoadRom(const std::string &Path, Bool bSgb, std::string *pError)
+static void _ApplyGbColors()
+{
+	// (the same colours in every benchmark)
+	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
+	_Gb.SetPalette(_bBenchMode ? 0 : _Settings.iGbcPalette);
+	_Gb.SetLcdColors(!_bBenchMode && _Settings.bGbcScreen);
+}
+
+// eModel: the console for a Game Boy game
+static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pError)
 {
 	Uint32 nBytes = 0;
 	Uint8 *pData;
@@ -462,11 +476,18 @@ static Bool _LoadRom(const std::string &Path, Bool bSgb, std::string *pError)
 	// the other console's rom is not needed any more
 	if (bGb) _Rom.Unload(); else _GbRom.Unload();
 	_pSystem->SetRom(_pRom);
-	_Gb.SetSgb(bGb && bSgb);
+	// some games refuse to run on anything but a Color
+	if (bGb && !_bBenchMode && _GbRom.IsColorOnly()) eModel = GBMODEL_GBC;
+	if (!_Gb.SetModel(bGb ? eModel : GBMODEL_GB))
+	{
+		*pError = "Out of memory";
+		_bRomLoaded = FALSE;
+		return FALSE;
+	}
+	_ApplyGbColors();
 	_pSystem->Reset();
 	PspMeAudioReset();
 	_UpdateView();
-	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
 	if (!_bBenchMode) _ApplyMediaEngine();
 	_RomPath = Path;
 	_SramPath = _SaveDir() + _BaseName(Path) + (bGb ? ".sav" : ".srm");
@@ -492,7 +513,7 @@ static Bool _LoadRom(const std::string &Path, Bool bSgb, std::string *pError)
 static std::string _StatePath(int iSlot)
 {
 	char Ext[8];
-	snprintf(Ext, sizeof(Ext), _bGb ? (_Gb.IsSgb() ? ".ss%d" : ".gs%d") : ".st%d", iSlot);
+	snprintf(Ext, sizeof(Ext), !_bGb ? ".st%d" : _Gb.IsSgb() ? ".ss%d" : _Gb.IsCgb() ? ".cs%d" : ".gs%d", iSlot);
 	return _SaveDir() + _BaseName(_RomPath) + Ext;
 }
 
@@ -681,15 +702,15 @@ static int _FirstEntry(const std::vector<DirEntryT> &Entries)
 }
 
 // Returns the chosen rom path, or an empty string if cancelled (only possible when a game is loaded).
-// *pbSgb: run it on a Super Game Boy
-static std::string _BrowseForRom(Bool *pbSgb)
+// *peModel: the console for a Game Boy game
+static std::string _BrowseForRom(GbModelE *peModel)
 {
 	std::vector<DirEntryT> Entries;
 	std::string Dir;
 	int iSel = 0, iTop = 0, i;
 	const int nVisible = 21;
 
-	*pbSgb = FALSE;
+	*peModel = GBMODEL_GB;
 	for (i = 0; i < SYSTEM_NUM; i++) _SystemDir(i);
 	Dir = _OpenPage(_Settings.iSystem, &Entries);
 	iSel = _FirstEntry(Entries);
@@ -722,13 +743,7 @@ static std::string _BrowseForRom(Bool *pbSgb)
 			const DirEntryT &E = Entries[iSel];
 			if (!E.bDir)
 			{
-				if (iSystem == SYSTEM_GBC)
-				{
-					_MessageBox("Game Boy Color is not supported yet", COLOR_HILITE);
-					_ReadButtons(NULL, NULL);
-					continue;
-				}
-				*pbSgb = (uPressed & PSP_CTRL_SQUARE) != 0;
+				*peModel = (iSystem == SYSTEM_GBC) ? GBMODEL_GBC : (uPressed & PSP_CTRL_SQUARE) ? GBMODEL_SGB : GBMODEL_GB;
 				return Dir + E.Name;
 			}
 			if (E.Name == "..") Dir = _ParentDir(Dir);
@@ -787,8 +802,7 @@ static std::string _BrowseForRom(Bool *pbSgb)
 			PspVideoText(20, 55, COLOR_DIM, Text);
 		}
 		{
-			std::string Help = (iSystem == SYSTEM_GB) ? "X:Game Boy  SQUARE:Super Game Boy" :
-				(iSystem == SYSTEM_GBC) ? "Not supported yet" : "X:open";
+			std::string Help = (iSystem == SYSTEM_GB) ? "X:Game Boy  SQUARE:Super Game Boy" : "X:open";
 			Help += "  TRIANGLE:up";
 			if (_bRomLoaded) Help += "  O:back";
 			PspVideoText(8, 262, COLOR_DIM, Help.c_str());
@@ -928,8 +942,10 @@ static Bool _RunMenu()
 			case MENU_GPUPALETTE:
 				if (_bGb)
 				{
-					_Settings.iGbColors = (_Settings.iGbColors + GBCOLORS_NUM + iStep) % GBCOLORS_NUM;
-					_Gb.SetShades(_GbColors[_Settings.iGbColors]);
+					if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
+					else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
+					else _Settings.iGbColors = (_Settings.iGbColors + GBCOLORS_NUM + iStep) % GBCOLORS_NUM;
+					_ApplyGbColors();
 					_Gb.Present(&_Surface);
 					break;
 				}
@@ -948,20 +964,20 @@ static Bool _RunMenu()
 			case MENU_LOADROM:
 				if (iDelta == 2)
 				{
-					Bool bSgb;
-					std::string Path = _BrowseForRom(&bSgb);
+					GbModelE eModel;
+					std::string Path = _BrowseForRom(&eModel);
 					if (!Path.empty())
 					{
 						std::string Error;
-						if (_LoadRom(Path, bSgb, &Error)) goto done;
+						if (_LoadRom(Path, eModel, &Error)) goto done;
 						_MessageBox(Error.c_str(), COLOR_BAD);
 						if (!_bRomLoaded)
 						{
 							// nothing to go back to: keep browsing until a rom loads
 							while (!_bRomLoaded && !_bExitRequested)
 							{
-								Path = _BrowseForRom(&bSgb);
-								if (!Path.empty() && !_LoadRom(Path, bSgb, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+								Path = _BrowseForRom(&eModel);
+								if (!Path.empty() && !_LoadRom(Path, eModel, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
 							}
 							goto done;
 						}
@@ -1015,7 +1031,9 @@ static Bool _RunMenu()
 					(PspMeAudioUsingMe() ? "sound" : (_Settings.iMediaEngine != PSPME_OFF ? "off (unavailable)" : "off")));
 				break;
 			case MENU_GPUPALETTE:
-				if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", _GbColorNames[_Settings.iGbColors]);
+				if (_bGb && _Gb.HasColors()) snprintf(Line, sizeof(Line), "Colours           %s", _Settings.bGbcScreen ? "as on a Game Boy Color" : "bright");
+				else if (_bGb && _Gb.IsCgb()) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
+				else if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", _GbColorNames[_Settings.iGbColors]);
 				else snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU");
 				break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
@@ -1276,7 +1294,8 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE, bSgb = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE;
+		GbModelE eModel = GBMODEL_GB;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1299,7 +1318,8 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
 			else if (Args[i] == "--meppu") bMePpu = TRUE;
-			else if (Args[i] == "--sgb") bSgb = TRUE;
+			else if (Args[i] == "--sgb") eModel = GBMODEL_SGB;
+			else if (Args[i] == "--gbc") eModel = GBMODEL_GBC;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1317,7 +1337,7 @@ static void _RunBenchmark(const std::string &ListFile)
 
 		std::string RomPath = Args[0];
 		if (RomPath.find(':') == std::string::npos) RomPath = _AppDir + RomPath;
-		if (!_LoadRom(RomPath, bSgb, &Error))
+		if (!_LoadRom(RomPath, eModel, &Error))
 		{
 			snprintf(Text, sizeof(Text), "%s: %s\n", RomPath.c_str(), Error.c_str());
 			_BenchOut(pOut, Text);
@@ -1524,9 +1544,9 @@ int main(int argc, char **argv)
 		if (pNotice) _MessageBox(pNotice, COLOR_HILITE);
 		while (!_bRomLoaded && !_bExitRequested)
 		{
-			Bool bSgb;
-			std::string Error, Path = _BrowseForRom(&bSgb);
-			if (!Path.empty() && !_LoadRom(Path, bSgb, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+			GbModelE eModel;
+			std::string Error, Path = _BrowseForRom(&eModel);
+			if (!Path.empty() && !_LoadRom(Path, eModel, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
 		}
 		_SaveSettings();
 		if (_bRomLoaded) _RunGame();
