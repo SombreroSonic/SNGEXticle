@@ -24,6 +24,7 @@ GbSystem::GbSystem()
 	m_pRam = NULL;
 	m_uRamBytes = 0;
 	m_pSerialFunc = NULL;
+	m_pSgb = NULL;
 	m_iNextEvent = 0;
 	m_iFrameEnd = GB_NEVER;
 	m_bFrameDone = FALSE;
@@ -41,6 +42,7 @@ GbSystem::GbSystem()
 GbSystem::~GbSystem()
 {
 	free(m_pRam);
+	free(m_pSgb);
 }
 
 void GbSystem::SetShades(const Uint32 *pRgb)
@@ -70,10 +72,10 @@ Char *GbSystem::GetString(StringE eString)
 {
 	switch (eString)
 	{
-	case STRING_SHORTNAME: return (Char *)"GB";
-	case STRING_FULLNAME:  return (Char *)"Game Boy";
+	case STRING_SHORTNAME: return (Char *)(m_pSgb ? "SGB" : "GB");
+	case STRING_FULLNAME:  return (Char *)(m_pSgb ? "Super Game Boy" : "Game Boy");
 	case STRING_SRAMEXT:   return (Char *)"sav";
-	case STRING_STATEEXT:  return (Char *)"gst";
+	case STRING_STATEEXT:  return (Char *)(m_pSgb ? "sgs" : "gst");
 	}
 	return (Char *)"";
 }
@@ -109,6 +111,15 @@ void GbSystem::SoftReset()
 	S.Cpu.SP = 0xFFFE;
 	S.Cpu.PC = 0x0100;
 	if (m_pRom->GetHeader(0x14D) != 0) S.Cpu.F |= 0x30;
+	if (m_pSgb)
+	{
+		// Super Game Boy 2
+		S.Cpu.A = 0xFF; S.Cpu.F = 0x00;
+		S.Cpu.B = 0x00; S.Cpu.C = 0x14;
+		S.Cpu.D = 0x00; S.Cpu.E = 0x00;
+		S.Cpu.H = 0xC0; S.Cpu.L = 0x60;
+		SgbReset();
+	}
 
 	// work ram is not cleared when the console is turned on. Games must not depend on what is in it;
 	// any mixed pattern will do
@@ -127,6 +138,18 @@ void GbSystem::SoftReset()
 	S.Io[GBREG_DMA]  = 0xFF;
 
 	S.iDivBase     = -0xABC8 * GB_DOT;
+	if (m_pSgb)
+	{
+		S.Io[GBREG_P1] = 0x30;
+
+		// the start-up program sends the cartridge's header to the SNES. A 1 bit takes less time
+		Int32 nOnes = 0;
+		for (i = 0x104; i < 0x150; i++)
+		{
+			for (Uint32 uBits = m_pRom->GetHeader(i); uBits; uBits >>= 1) nOnes += uBits & 1;
+		}
+		S.iDivBase = -(0xDC84 - nOnes * 4) * GB_DOT;
+	}
 	S.iTimerSync   = 0;
 	S.iTimerEvent  = GB_NEVER;
 	S.iReloadTime  = -GB_FRAMECLOCKS;
@@ -292,7 +315,7 @@ void GbSystem::ExecuteFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMi
 
 	if (!m_pRom) return;
 
-	SetInput(pInput ? pInput->uPad[0] : 0);
+	SetInput(pInput);
 
 	// the output frame ends just after the picture is complete. Turning the display off and on
 	// moves the picture's timing; catch up slowly, so that the sound's pitch does not change audibly
@@ -310,7 +333,7 @@ void GbSystem::ExecuteFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMi
 	}
 
 	// a skipped frame is only left out if it is the whole picture
-	m_bDraw = pTarget != NULL || !bAligned;
+	m_bDraw = pTarget != NULL || !bAligned || (m_pSgb && m_pSgb->State.nTransferWait);
 
 	m_nSamples = pMixBuf ? pMixBuf->GetOutputSamples() : 0;
 	if (m_nSamples < 0) m_nSamples = 0;
@@ -338,6 +361,12 @@ void GbSystem::Present(CRenderSurface *pTarget)
 	PixelFormatT *pFormat;
 	Uint32 Pixel[4];
 	Int32 iLine, x, i;
+
+	if (m_pSgb)
+	{
+		SgbPresent(pTarget);
+		return;
+	}
 
 	pTarget->Lock();
 	pTarget->SetLineOffset(0);
@@ -390,15 +419,20 @@ void GbSystem::Present(CRenderSurface *pTarget)
 Uint8 GbSystem::ReadJoypad()
 {
 	Uint32 uSelect = m_State.Io[GBREG_P1] & 0x30;
-	Uint32 uKeys = 0;
-	if (!(uSelect & 0x10)) uKeys |= m_State.uButtons & 15;
-	if (!(uSelect & 0x20)) uKeys |= m_State.uButtons >> 4;
+	Uint32 uKeys = 0, uButtons = m_State.uButtons;
+	if (m_pSgb && m_pSgb->State.uPlayer)
+	{
+		uButtons = m_pSgb->State.Buttons[m_pSgb->State.uPlayer];
+		if (uSelect == 0x30) uKeys = m_pSgb->State.uPlayer;		// which joypad it is
+	}
+	if (!(uSelect & 0x10)) uKeys |= uButtons & 15;
+	if (!(uSelect & 0x20)) uKeys |= uButtons >> 4;
 	return (Uint8)(0xC0 | uSelect | (uKeys ^ 15));
 }
 
-void GbSystem::SetInput(Uint16 uPad)
+static Uint8 _GetButtons(Uint16 uPad)
 {
-	Uint8 uButtons = 0, uOld = ReadJoypad();
+	Uint8 uButtons = 0;
 
 	if (uPad == EMUSYS_DEVICE_DISCONNECTED) uPad = 0;
 	if (uPad & 0x0100) uButtons |= 0x01;		// right
@@ -412,7 +446,18 @@ void GbSystem::SetInput(Uint16 uPad)
 	// the pad cannot press opposite directions
 	if ((uButtons & 0x03) == 0x03) uButtons &= ~0x03;
 	if ((uButtons & 0x0C) == 0x0C) uButtons &= ~0x0C;
-	m_State.uButtons = uButtons;
+	return uButtons;
+}
+
+void GbSystem::SetInput(const Emu::SysInputT *pInput)
+{
+	Uint8 uOld = ReadJoypad();
+
+	m_State.uButtons = pInput ? _GetButtons(pInput->uPad[0]) : 0;
+	if (m_pSgb)
+	{
+		for (Int32 i = 1; i < 4; i++) m_pSgb->State.Buttons[i] = pInput ? _GetButtons(pInput->uPad[i]) : 0;
+	}
 
 	if (uOld & ~ReadJoypad() & 15)
 	{
@@ -656,6 +701,7 @@ void GbSystem::WriteIo(Uint32 uReg, Uint8 uData)
 	case GBREG_P1:
 		{
 			Uint8 uOld = ReadJoypad();
+			if (m_pSgb) SgbWriteLines(S.Io[GBREG_P1], uData);
 			S.Io[GBREG_P1] = uData & 0x30;
 			if (uOld & ~ReadJoypad() & 15) S.uIF |= GBIRQ_JOYPAD;
 		}
@@ -975,17 +1021,18 @@ void GbSystem::LoadSRAM()
 }
 
 //
-// states: GbStateT, the cartridge's clock, then its ram
+// states: GbStateT, the cartridge's clock, its ram, then GbSgbStateT if it is a Super Game Boy
 //
 
 Int32 GbSystem::GetStateSize()
 {
-	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes);
+	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes + (m_pSgb ? sizeof(GbSgbStateT) : 0));
 }
 
 void GbSystem::SaveState(void *pState, Int32 nStateBytes)
 {
 	if (!m_pRom || nStateBytes < GetStateSize()) return;
+	nStateBytes = GetStateSize();
 	m_State.uMagic = GBSTATE_MAGIC;
 	m_State.uBytes = sizeof(GbStateT);
 	memcpy(m_State.Apu.iCarry[0], m_Delta[0], sizeof(m_State.Apu.iCarry[0]));
@@ -994,6 +1041,7 @@ void GbSystem::SaveState(void *pState, Int32 nStateBytes)
 	UpdateClock();
 	memcpy((Uint8 *)pState + sizeof(GbStateT), &m_Clock, sizeof(GbClockT));
 	memcpy((Uint8 *)pState + sizeof(GbStateT) + sizeof(GbClockT), m_pRam, m_uRamBytes);
+	if (m_pSgb) memcpy((Uint8 *)pState + nStateBytes - sizeof(GbSgbStateT), &m_pSgb->State, sizeof(GbSgbStateT));
 }
 
 // a state file may be damaged: everything used as an index or a loop's limit must be in range
@@ -1047,6 +1095,21 @@ void GbSystem::RestoreState(void *pState, Int32 nStateBytes)
 	Int32 i;
 
 	if (!m_pRom || nStateBytes != GetStateSize() || !IsStateValid((const GbStateT *)pState)) return;
+	if (m_pSgb)
+	{
+		// (copied first: the ram before it may have any size)
+		GbSgbStateT *pNew = (GbSgbStateT *)malloc(sizeof(GbSgbStateT));
+		Bool bValid = FALSE;
+		if (pNew)
+		{
+			memcpy(pNew, (const Uint8 *)pState + nStateBytes - sizeof(GbSgbStateT), sizeof(GbSgbStateT));
+			bValid = IsSgbStateValid(pNew);
+			if (bValid) m_pSgb->State = *pNew;
+			free(pNew);
+		}
+		if (!bValid) return;
+		m_pSgb->bBorderDrawn = FALSE;
+	}
 	memcpy(&m_State, pState, sizeof(GbStateT));
 	memcpy(&Clock, (const Uint8 *)pState + sizeof(GbStateT), sizeof(GbClockT));
 	memcpy(m_pRam, (const Uint8 *)pState + sizeof(GbStateT) + sizeof(GbClockT), m_uRamBytes);

@@ -114,9 +114,14 @@ if(PSP)
 	# Sound mixing and colour math on the Media Engine need mcidclan's
 	# libmecore (MIT): https://github.com/mcidclan/psp-media-engine-custom-core
 	# Without it both run on the main CPU.
+	# SNGEXTICLE_PSP_ME=OFF leaves it out even if it is there: an EBOOT.PBP
+	# for user mode only, without any kernel code.
+	option(SNGEXTICLE_PSP_ME "Use the PSP's Media Engine (needs libmecore and custom firmware)" ON)
 	find_library(MECORE_LIB me-core)
 	find_path(MECORE_INCLUDE me-core-mapper/me-core.h)
-	if(MECORE_LIB AND MECORE_INCLUDE)
+	if(NOT SNGEXTICLE_PSP_ME)
+		message(STATUS "User-mode build: sound mixing and colour math run on the main CPU")
+	elseif(MECORE_LIB AND MECORE_INCLUDE)
 		message(STATUS "libmecore found: sound mixing and colour math can run on the Media Engine")
 		target_compile_definitions(sngexticle_psp PRIVATE PSP_HAVE_MECORE=1)
 		target_link_libraries(sngexticle_psp PRIVATE ${MECORE_LIB})

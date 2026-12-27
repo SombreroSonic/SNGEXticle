@@ -163,6 +163,7 @@ void GbSystem::PpuEvent()
 			if (m_bDraw) S.uFront ^= 1;
 			S.bBlank = S.bFirstFrame;
 			S.bFirstFrame = FALSE;
+			if (m_pSgb) SgbVBlank();
 		}
 		S.uPhase    = GBPHASE_LINE;
 		S.iPpuEvent = S.iLineStart + GB_LINECLOCKS;

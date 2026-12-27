@@ -227,8 +227,25 @@ static Bool			_bMeStarted;		// the Media Engine runs our loop
 static Bool			_bUseMe;			// jobs go to the Media Engine
 static Bool			_bPpuOnMe;			// the PPU is on the Media Engine
 static Bool			_bPending;			// a job is on the Media Engine
+#if PSP_HAVE_MECORE
 static Bool			_bPrxLoaded;
+#endif
 static Uint32		_uWaitUs;			// time spent waiting for the Media Engine
+static void			(*_pBootGuard)(Bool bStarting);
+
+Bool PspMeSupported()
+{
+#if PSP_HAVE_MECORE
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
+
+void PspMeSetBootGuard(void (*pGuard)(Bool bStarting))
+{
+	_pBootGuard = pGuard;
+}
 
 //
 // runs one job (on the Media Engine, or on the main CPU)
@@ -493,7 +510,7 @@ static void _MeHalt()
 	_bMeStarted = FALSE;
 }
 
-static Bool _MeBoot()
+static Bool _MeStartUp()
 {
 	if (!_bPrxLoaded)
 	{
@@ -515,6 +532,16 @@ static Bool _MeBoot()
 	// it did not start: keep it from running whatever it found
 	kcall(_MeHoldResetKernel, 0);
 	return FALSE;
+}
+
+static Bool _MeBoot()
+{
+	Bool bFirst = !_bPrxLoaded && _pBootGuard, bStarted;
+
+	if (bFirst) _pBootGuard(TRUE);
+	bStarted = _MeStartUp();
+	if (bFirst) _pBootGuard(FALSE);
+	return bStarted;
 }
 
 #else

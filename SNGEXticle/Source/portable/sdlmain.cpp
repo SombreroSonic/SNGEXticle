@@ -1,7 +1,7 @@
 //
 // SNGEXticle SDL2 frontend (Linux, macOS, Windows, ...)
 //
-//   sngexticle <rom> [--scale N] [--fullscreen] [--mute]
+//   sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--sgb]
 //
 // Keyboard:
 //   Arrows        D-pad              Z / X       B / A
@@ -12,7 +12,8 @@
 //   F4            Load state         Esc         Quit
 // The first game controller is also mapped to pad 1.
 //
-// Game Boy ROMs run too: A and X are the console's A button, B and Y its B button.
+// Game Boy ROMs run too: A and X are the console's A button, B and Y its B button. --sgb runs them
+// on a Super Game Boy, with the colours and the border the game has for it.
 //
 // Battery RAM is loaded from and saved to "<rom name>.srm" (Game Boy: ".sav") next to the ROM.
 //
@@ -185,7 +186,7 @@ int main(int argc, char **argv)
 {
 	const char *pRomFile = NULL;
 	int iScale = 3;
-	Bool bFullscreen = FALSE, bMute = FALSE;
+	Bool bFullscreen = FALSE, bMute = FALSE, bSgb = FALSE;
 	int i;
 
 	for (i = 1; i < argc; i++)
@@ -193,6 +194,7 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "--scale") && i + 1 < argc) iScale = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--fullscreen")) bFullscreen = TRUE;
 		else if (!strcmp(argv[i], "--mute")) bMute = TRUE;
+		else if (!strcmp(argv[i], "--sgb")) bSgb = TRUE;
 		else if (argv[i][0] != '-') pRomFile = argv[i];
 		else
 		{
@@ -202,7 +204,7 @@ int main(int argc, char **argv)
 	}
 	if (!pRomFile)
 	{
-		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute]\n");
+		fprintf(stderr, "usage: sngexticle <rom> [--scale N] [--fullscreen] [--mute] [--sgb]\n");
 		return 1;
 	}
 	if (iScale < 1) iScale = 1;
@@ -243,11 +245,12 @@ int main(int argc, char **argv)
 	SNPPUColorCalibrate(&ColorCalib);
 
 	pSystem->SetRom(pRom);
+	if (bGb && bSgb && !Gb.SetSgb(TRUE)) fprintf(stderr, "out of memory for the Super Game Boy\n");
 	pSystem->Reset();
 
 	// battery ram
 	std::string SramFile  = _ReplaceExtension(pRomFile, bGb ? ".sav" : ".srm");
-	std::string StateFile = _ReplaceExtension(pRomFile, bGb ? ".gst" : ".sst");
+	std::string StateFile = _ReplaceExtension(pRomFile, bGb ? (Gb.IsSgb() ? ".sgs" : ".gst") : ".sst");
 	Int32 nSramBytes = pSystem->GetSRAMBytes();
 	std::vector<Uint8> SavedSram;
 	if (nSramBytes > 0)
@@ -276,15 +279,16 @@ int main(int argc, char **argv)
 	char Title[64];
 	snprintf(Title, sizeof(Title), "SNGEXticle - %.21s", pRom->GetRomTitle() ? pRom->GetRomTitle() : "");
 
-	// the part of the output to show: the Game Boy's picture is in the middle
-	const int iViewWidth  = bGb ? GB_SCREEN_WIDTH : SCREEN_WIDTH;
-	const int iViewHeight = bGb ? GB_SCREEN_HEIGHT : SCREEN_HEIGHT;
-	const int iViewX      = bGb ? GB_FRAME_X : 0;
-	const int iViewY      = bGb ? GB_FRAME_Y : 0;
-	const int iWindowScale = bGb ? iScale * 3 / 2 : iScale;
+	// the part of the output to show: the Game Boy's picture is in the middle. All of it is shown
+	// once a game has sent its Super Game Boy border
+	const SDL_Rect GbView = {GB_FRAME_X, GB_FRAME_Y, GB_SCREEN_WIDTH, GB_SCREEN_HEIGHT};
+	const SDL_Rect FullView = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
+	SDL_Rect View = bGb ? GbView : FullView;
+	const SDL_Rect WindowView = Gb.IsSgb() ? FullView : View;
+	const int iWindowScale = (bGb && !Gb.IsSgb()) ? iScale * 3 / 2 : iScale;
 
 	SDL_Window *pWindow = SDL_CreateWindow(Title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-		iViewWidth * iWindowScale, iViewHeight * iWindowScale,
+		WindowView.w * iWindowScale, WindowView.h * iWindowScale,
 		SDL_WINDOW_RESIZABLE | (bFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 	if (!pWindow)
 	{
@@ -298,9 +302,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
 		SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
 	}
-	SDL_RenderSetLogicalSize(pRenderer, iViewWidth, iViewHeight);
+	SDL_RenderSetLogicalSize(pRenderer, View.w, View.h);
 	// the emulator writes B,G,R,A bytes: ARGB8888 on a little-endian cpu
-	SDL_Texture *pTexture = SDL_CreateTexture(pRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, iViewWidth, iViewHeight);
+	SDL_Texture *pTexture = SDL_CreateTexture(pRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
 	if (!pTexture)
 	{
 		fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
@@ -438,15 +442,21 @@ int main(int argc, char **argv)
 			Surface.Lock();
 			if (SDL_LockTexture(pTexture, NULL, &pPixels, &iPitch) == 0)
 			{
-				for (int y = 0; y < iViewHeight; y++)
+				for (int y = 0; y < SCREEN_HEIGHT; y++)
 				{
-					memcpy((Uint8 *)pPixels + y * iPitch, Surface.GetLinePtr(y + iViewY) + iViewX * 4, iViewWidth * 4);
+					memcpy((Uint8 *)pPixels + y * iPitch, Surface.GetLinePtr(y), SCREEN_WIDTH * 4);
 				}
 				SDL_UnlockTexture(pTexture);
 			}
 			Surface.Unlock();
+			const SDL_Rect NewView = (bGb && !Gb.HasSgbBorder()) ? GbView : FullView;
+			if (NewView.w != View.w)
+			{
+				View = NewView;
+				SDL_RenderSetLogicalSize(pRenderer, View.w, View.h);
+			}
 			SDL_RenderClear(pRenderer);
-			SDL_RenderCopy(pRenderer, pTexture, NULL, NULL);
+			SDL_RenderCopy(pRenderer, pTexture, &View, NULL);
 			SDL_RenderPresent(pRenderer);
 		}
 

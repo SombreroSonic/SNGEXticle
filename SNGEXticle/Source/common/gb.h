@@ -219,6 +219,49 @@ struct GbStateT
 	Uint8		Picture[2][GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];	// shades 0-3
 };
 
+// Super Game Boy (gbsgb.cpp)
+#define GBSGB_COLUMNS		20
+#define GBSGB_ROWS			18
+#define GBSGB_CELLS			(GBSGB_COLUMNS * GBSGB_ROWS)
+#define GBSGB_MAXPACKETS	7
+#define GBSGB_ATTRFILES		45
+
+struct GbSgbStateT
+{
+	Uint32	uMagic;
+	Uint8	bEnabled;			// the cartridge may use the functions
+	Uint8	bReady;				// both lines were high since the last pulse
+	Uint8	uBit;				// next bit of the packet; 0xFF: none is being received
+	Uint8	nPackets;			// packets of the command that are complete
+	Uint8	Packet[(GBSGB_MAXPACKETS + 1) * 16];
+	Uint8	uPlayers;			// number of joypads - 1
+	Uint8	uPlayer;			// which one is read
+	Uint8	uMask;				// GbSgbMaskE
+	Uint8	uTransfer;			// a command that waits for its data
+	Uint8	uTransferArg;
+	Uint8	nTransferWait;		// pictures until the data is there; 0: nothing to do
+	Uint8	bColors;			// the game has set colours
+	Uint8	bBorder;			// ... and a border
+	Uint8	Buttons[4];			// the other joypads (from 1), as uButtons
+	Uint16	uBackdrop;			// colour 0 of all palettes
+	Uint16	Palette[4][4];
+	Uint8	Attr[GBSGB_CELLS];	// palette of each 8x8 cell of the screen
+	Uint8	SysPalette[512][8];
+	Uint8	AttrFile[GBSGB_ATTRFILES][GBSGB_CELLS / 4];
+	Uint8	BorderTiles[256 * 32];
+	Uint8	BorderMap[32 * 28 * 2];
+	Uint8	BorderPalette[4 * 16 * 2];
+	Uint8	Frozen[GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];
+};
+
+struct GbSgbT
+{
+	GbSgbStateT	State;
+	Bool	bBorderDrawn;		// what follows is up to date
+	Uint8	bCovered[GB_FRAME_HEIGHT];		// lines where the border is in front of the screen
+	Uint8	Border[GB_FRAME_HEIGHT][GB_FRAME_WIDTH];
+};
+
 class GbSystem : public Emu::System
 {
 	GbRom		*m_pRom;
@@ -247,6 +290,8 @@ class GbSystem : public Emu::System
 
 	void		(*m_pSerialFunc)(Uint8 uData);
 
+	GbSgbT		*m_pSgb;			// NULL: a plain Game Boy
+
 private:
 	// gbcpu.cpp
 	void	Execute();
@@ -261,7 +306,7 @@ private:
 	void	WriteSlow(Uint32 uAddr, Uint8 uData);
 	Uint8	ReadIo(Uint32 uReg);
 	void	WriteIo(Uint32 uReg, Uint8 uData);
-	void	SetInput(Uint16 uPad);
+	void	SetInput(const Emu::SysInputT *pInput);
 	Uint8	ReadJoypad();
 	void	DmaEvent();
 
@@ -284,6 +329,15 @@ private:
 	Bool	IsStateValid(const GbStateT *pState);
 
 	void	DrawLogo();
+
+	// gbsgb.cpp
+	void	SgbReset();
+	void	SgbWriteLines(Uint8 uOld, Uint8 uNew);
+	void	SgbCommand();
+	void	SgbVBlank();
+	void	SgbDrawBorder();
+	void	SgbPresent(CRenderSurface *pTarget);
+	Bool	IsSgbStateValid(const GbSgbStateT *pState);
 
 	// gbppu.cpp
 	void	PpuEvent();
@@ -338,6 +392,12 @@ public:
 
 	// the screen's four shades, 0xRRGGBB, lightest first
 	void			SetShades(const Uint32 *pRgb);
+
+	// Super Game Boy or plain Game Boy (set before Reset). Returns whether it is a Super Game Boy
+	Bool			SetSgb(Bool bSgb);
+	Bool			IsSgb() {return m_pSgb != NULL;}
+	// the game has sent a border: the whole 256x224 frame is the picture
+	Bool			HasSgbBorder();
 
 	// writes the last finished picture again (ExecuteFrame does it for each frame)
 	void			Present(CRenderSurface *pTarget);

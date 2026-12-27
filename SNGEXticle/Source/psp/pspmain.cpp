@@ -1,9 +1,13 @@
 //
 // SNGEXticle for PSP
 //
-// Copy EBOOT.PBP to ms0:/PSP/GAME/SNGEXticle/ and put ROMs (.sfc/.smc/.swc/.fig, and
-// Game Boy .gb) anywhere on the memory stick. Battery saves and save states are written to
-// the SAVES folder next to EBOOT.PBP; settings to SETTINGS.TXT.
+// Copy EBOOT.PBP to ms0:/PSP/GAME/SNGEXticle/ and put ROMs into the folders ROMS/SNES
+// (.sfc/.smc/.swc/.fig), ROMS/GB (.gb) and ROMS/GBC (.gbc) next to it; they are made at the first
+// start. Any other folder works too. Battery saves and save states are written to the SAVES folder;
+// settings to SETTINGS.TXT.
+//
+// Choosing a ROM: L / R = SNES, Game Boy or Game Boy Color    Cross = open
+//                 Square = open a Game Boy game on a Super Game Boy
 //
 // Controls (SNES layout):  D-pad / analog = D-pad    Cross = B    Circle = A
 //                          Square = Y   Triangle = X  L / R = L / R
@@ -18,6 +22,12 @@
 // in the same form as the desktop snheadless runner, so the two can be compared.
 // --cpumix, --cpupalette and --cpumath do that work on the main CPU instead of
 // the Media Engine or the GPU. --meppu runs the whole PPU on the Media Engine.
+// --sgb runs a Game Boy game on a Super Game Boy.
+//
+// The Media Engine needs kernel access, which custom firmware gives. Everything else runs in user
+// mode: without the Media Engine its work is done on the main CPU. That is so on a PS Vita, after a
+// start that did not survive starting the Media Engine, when L is held at the start, and in a build
+// without libmecore (SNGEXTICLE_PSP_ME=OFF), which contains no kernel code at all.
 //
 
 #include <stdio.h>
@@ -94,6 +104,16 @@ enum PspMediaEngineE
 	PSPME_NUM
 };
 
+// the pages of the rom browser
+enum SystemE
+{
+	SYSTEM_SNES,
+	SYSTEM_GB,
+	SYSTEM_GBC,
+
+	SYSTEM_NUM
+};
+
 struct SettingsT
 {
 	int		iScale;			// PspScaleE
@@ -105,10 +125,12 @@ struct SettingsT
 	int		bVsync;
 	int		bAnalog;		// analog stick drives the d-pad
 	int		iSlot;
-	char	LastDir[256];
+	char	Dir[SYSTEM_NUM][256];	// the rom browser's folders
+	int		iSystem;		// ... and page
 	int		iMediaEngine;	// PspMediaEngineE
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
 	int		iGbColors;		// Game Boy shades: 0..GBCOLORS_NUM-1
+	int		bSgbBorder;		// show the Super Game Boy's border
 };
 
 #define GBCOLORS_NUM	3
@@ -123,11 +145,12 @@ static const Uint32 _GbColors[GBCOLORS_NUM][4] =
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1, 0
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
 static volatile Bool _bExitRequested;
+static const char *_pNoMe;			// why the Media Engine cannot be used; NULL: it can be tried
 
 //
 // helpers
@@ -193,6 +216,8 @@ static void _SetCpuClock(int iMhz)
 // settings file (key=value lines)
 //
 
+static const char *_DirKeys[SYSTEM_NUM] = {"dirsnes", "dirgb", "dirgbc"};
+
 static void _LoadSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "r");
@@ -219,10 +244,11 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "meaudio"))   _Settings.iMediaEngine = atoi(pValue);
 		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
 		else if (!strcmp(Line, "gbcolors")) _Settings.iGbColors = atoi(pValue);
-		else if (!strcmp(Line, "lastdir"))
+		else if (!strcmp(Line, "sgbborder")) _Settings.bSgbBorder = atoi(pValue);
+		else if (!strcmp(Line, "system")) _Settings.iSystem = atoi(pValue);
+		else for (int i = 0; i < SYSTEM_NUM; i++)
 		{
-			strncpy(_Settings.LastDir, pValue, sizeof(_Settings.LastDir) - 1);
-			_Settings.LastDir[sizeof(_Settings.LastDir) - 1] = 0;
+			if (!strcmp(Line, _DirKeys[i])) snprintf(_Settings.Dir[i], sizeof(_Settings.Dir[i]), "%s", pValue);
 		}
 	}
 	fclose(pFile);
@@ -232,15 +258,18 @@ static void _LoadSettings()
 	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
 	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GBCOLORS_NUM) _Settings.iGbColors = 0;
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
+	if (_Settings.iSystem < 0 || _Settings.iSystem >= SYSTEM_NUM) _Settings.iSystem = SYSTEM_SNES;
 }
 
 static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nlastdir=%s\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nsgbborder=%d\nsystem=%d\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.iGbColors, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.iGbColors,
+		_Settings.bSgbBorder, _Settings.iSystem);
+	for (int i = 0; i < SYSTEM_NUM; i++) fprintf(pFile, "%s=%s\n", _DirKeys[i], _Settings.Dir[i]);
 	fclose(pFile);
 }
 
@@ -388,7 +417,16 @@ static std::string _SaveDir()
 	return Dir + "/";
 }
 
-static Bool _LoadRom(const std::string &Path, std::string *pError)
+// the part of the output that is shown: a Super Game Boy's border only if there is one
+static void _UpdateView()
+{
+	if (_bGb && !(_Settings.bSgbBorder && _Gb.HasSgbBorder()))
+		PspVideoSetSource(GB_FRAME_X, GB_FRAME_Y, GB_SCREEN_WIDTH, GB_SCREEN_HEIGHT);
+	else
+		PspVideoSetSource(0, 0, 256, SCREEN_LINES);
+}
+
+static Bool _LoadRom(const std::string &Path, Bool bSgb, std::string *pError)
 {
 	Uint32 nBytes = 0;
 	Uint8 *pData;
@@ -423,10 +461,10 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 	// the other console's rom is not needed any more
 	if (bGb) _Rom.Unload(); else _GbRom.Unload();
 	_pSystem->SetRom(_pRom);
+	_Gb.SetSgb(bGb && bSgb);
 	_pSystem->Reset();
 	PspMeAudioReset();
-	if (bGb) PspVideoSetSource(GB_FRAME_X, GB_FRAME_Y, GB_SCREEN_WIDTH, GB_SCREEN_HEIGHT);
-	else PspVideoSetSource(0, 0, 256, SCREEN_LINES);
+	_UpdateView();
 	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
 	if (!_bBenchMode) _ApplyMediaEngine();
 	_RomPath = Path;
@@ -453,7 +491,7 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 static std::string _StatePath(int iSlot)
 {
 	char Ext[8];
-	snprintf(Ext, sizeof(Ext), _bGb ? ".gs%d" : ".st%d", iSlot);
+	snprintf(Ext, sizeof(Ext), _bGb ? (_Gb.IsSgb() ? ".ss%d" : ".gs%d") : ".st%d", iSlot);
 	return _SaveDir() + _BaseName(_RomPath) + Ext;
 }
 
@@ -487,9 +525,10 @@ static Bool _LoadState(int iSlot)
 
 static void _ApplyMediaEngine()
 {
-	PspMeAudioSetUseMe(_Settings.iMediaEngine == PSPME_SOUND);
+	int iUse = _pNoMe ? (int)PSPME_OFF : _Settings.iMediaEngine;
+	PspMeAudioSetUseMe(iUse == PSPME_SOUND);
 	// (the Game Boy core does not use the Media Engine)
-	PspMePpuSetUseMe(_Settings.iMediaEngine == PSPME_PICTURE && !_bGb, PspVideoGetTexture());
+	PspMePpuSetUseMe(iUse == PSPME_PICTURE && !_bGb, PspVideoGetTexture());
 }
 
 //
@@ -507,6 +546,7 @@ static void _DrawPanel(const char *pTitle, const char *pHelp)
 
 static void _BeginUiFrame(Bool bGameBehind)
 {
+	_UpdateView();
 	if (bGameBehind && _bRomLoaded)
 		PspVideoDrawFrame((PspScaleE)_Settings.iScale, _Settings.bFilter, TRUE);
 	else
@@ -553,12 +593,13 @@ static Bool _EntryLess(const DirEntryT &A, const DirEntryT &B)
 	return strcasecmp(A.Name.c_str(), B.Name.c_str()) < 0;
 }
 
-static Bool _IsRomFile(const char *pName)
+static Bool _IsRomFile(const char *pName, int iSystem)
 {
 	const char *pDot = strrchr(pName, '.');
 	if (!pDot) return FALSE;
+	if (iSystem != SYSTEM_SNES) return GbRom::IsGbFileName(pName);
 	return !strcasecmp(pDot, ".sfc") || !strcasecmp(pDot, ".smc") || !strcasecmp(pDot, ".swc") ||
-	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin") || GbRom::IsGbFileName(pName);
+	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin");
 }
 
 // the root of a device (e.g. "ms0:/") has no parent folder
@@ -567,7 +608,7 @@ static Bool _IsDeviceRoot(const std::string &Dir)
 	return Dir.size() < 2 || Dir[Dir.size() - 2] == ':';
 }
 
-static void _ReadDir(const std::string &Dir, std::vector<DirEntryT> *pEntries)
+static void _ReadDir(const std::string &Dir, int iSystem, std::vector<DirEntryT> *pEntries)
 {
 	SceUID Fd;
 	SceIoDirent Entry;
@@ -588,7 +629,7 @@ static void _ReadDir(const std::string &Dir, std::vector<DirEntryT> *pEntries)
 		if (Entry.d_name[0] == '.') continue;
 		E.Name = Entry.d_name;
 		E.bDir = FIO_S_ISDIR(Entry.d_stat.st_mode);
-		if (E.bDir || _IsRomFile(Entry.d_name)) pEntries->push_back(E);
+		if (E.bDir || _IsRomFile(Entry.d_name, iSystem)) pEntries->push_back(E);
 		memset(&Entry, 0, sizeof(Entry));
 	}
 	sceIoDclose(Fd);
@@ -604,86 +645,153 @@ static std::string _ParentDir(const std::string &Dir)
 	return Dir.substr(0, uSlash + 1);
 }
 
-// returns the chosen rom path, or an empty string if cancelled (only possible when a game is loaded)
-static std::string _BrowseForRom()
-{
-	std::string Dir = _Settings.LastDir[0] ? _Settings.LastDir : _AppDir;
-	std::vector<DirEntryT> Entries;
-	int iSel = 0, iTop = 0;
-	const int nVisible = 22;
+static const char *_SystemNames[SYSTEM_NUM] = {"SNES", "Game Boy", "Game Boy Color"};
 
-	if (Dir.empty() || Dir[Dir.size() - 1] != '/') Dir += '/';
-	_ReadDir(Dir, &Entries);
-	if (Entries.empty() || (Entries.size() == 1 && Entries[0].Name == ".."))
+// the system's folder next to EBOOT.PBP; made if needed
+static std::string _SystemDir(int iSystem)
+{
+	static const char *_Dirs[SYSTEM_NUM] = {"SNES", "GB", "GBC"};
+	std::string Dir = _AppDir + "ROMS";
+	sceIoMkdir(Dir.c_str(), 0777);
+	Dir += std::string("/") + _Dirs[iSystem];
+	sceIoMkdir(Dir.c_str(), 0777);
+	return Dir + "/";
+}
+
+// a page of the browser: the folder used last, or the system's own if there is nothing in it
+static std::string _OpenPage(int iSystem, std::vector<DirEntryT> *pEntries)
+{
+	std::string Dir = _Settings.Dir[iSystem];
+	if (!Dir.empty())
 	{
-		// last folder no longer has roms: start from the memory stick root
-		Dir = "ms0:/";
-		_ReadDir(Dir, &Entries);
+		if (Dir[Dir.size() - 1] != '/') Dir += '/';
+		_ReadDir(Dir, iSystem, pEntries);
+		if (!pEntries->empty() && !(pEntries->size() == 1 && (*pEntries)[0].Name == "..")) return Dir;
 	}
+	Dir = _SystemDir(iSystem);
+	_ReadDir(Dir, iSystem, pEntries);
+	return Dir;
+}
+
+// where the cursor starts: after the entry for the parent folder
+static int _FirstEntry(const std::vector<DirEntryT> &Entries)
+{
+	return (Entries.size() > 1 && Entries[0].Name == "..") ? 1 : 0;
+}
+
+// Returns the chosen rom path, or an empty string if cancelled (only possible when a game is loaded).
+// *pbSgb: run it on a Super Game Boy
+static std::string _BrowseForRom(Bool *pbSgb)
+{
+	std::vector<DirEntryT> Entries;
+	std::string Dir;
+	int iSel = 0, iTop = 0, i;
+	const int nVisible = 21;
+
+	*pbSgb = FALSE;
+	for (i = 0; i < SYSTEM_NUM; i++) _SystemDir(i);
+	Dir = _OpenPage(_Settings.iSystem, &Entries);
+	iSel = _FirstEntry(Entries);
 
 	_ReadButtons(NULL, NULL);
 	while (!_bExitRequested)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
 		int nEntries = (int)Entries.size();
+		int iSystem = _Settings.iSystem;
+		Uint32 uOpen = PSP_CTRL_CROSS | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
 
+		if (uPressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))
+		{
+			_Settings.iSystem = (iSystem + ((uPressed & PSP_CTRL_RTRIGGER) ? 1 : SYSTEM_NUM - 1)) % SYSTEM_NUM;
+			Dir = _OpenPage(_Settings.iSystem, &Entries);
+			iSel = _FirstEntry(Entries);
+			iTop = 0;
+			continue;
+		}
 		if (uPressed & PSP_CTRL_UP)       iSel--;
 		if (uPressed & PSP_CTRL_DOWN)     iSel++;
 		if (uPressed & PSP_CTRL_LEFT)     iSel -= nVisible;
 		if (uPressed & PSP_CTRL_RIGHT)    iSel += nVisible;
-		if (uPressed & PSP_CTRL_LTRIGGER) iSel = 0;
-		if (uPressed & PSP_CTRL_RTRIGGER) iSel = nEntries - 1;
 		if (iSel >= nEntries) iSel = nEntries - 1;
 		if (iSel < 0) iSel = 0;
 
-		if ((uPressed & (PSP_CTRL_CROSS | PSP_CTRL_START)) && nEntries > 0)
+		if ((uPressed & uOpen) && nEntries > 0)
 		{
 			const DirEntryT &E = Entries[iSel];
-			if (E.Name == "..")
+			if (!E.bDir)
 			{
-				Dir = _ParentDir(Dir);
-				_ReadDir(Dir, &Entries);
-				iSel = iTop = 0;
-			} else
-			if (E.bDir)
-			{
-				Dir += E.Name + "/";
-				_ReadDir(Dir, &Entries);
-				iSel = iTop = 0;
-			} else
-			{
-				strncpy(_Settings.LastDir, Dir.c_str(), sizeof(_Settings.LastDir) - 1);
-				_Settings.LastDir[sizeof(_Settings.LastDir) - 1] = 0;
+				if (iSystem == SYSTEM_GBC)
+				{
+					_MessageBox("Game Boy Color is not supported yet", COLOR_HILITE);
+					_ReadButtons(NULL, NULL);
+					continue;
+				}
+				*pbSgb = (uPressed & PSP_CTRL_SQUARE) != 0;
 				return Dir + E.Name;
 			}
-			continue;
-		}
+			if (E.Name == "..") Dir = _ParentDir(Dir);
+			else Dir += E.Name + "/";
+		} else
 		if ((uPressed & PSP_CTRL_TRIANGLE) && !_IsDeviceRoot(Dir))
 		{
 			Dir = _ParentDir(Dir);
-			_ReadDir(Dir, &Entries);
-			iSel = iTop = 0;
+		} else
+		{
+			if ((uPressed & PSP_CTRL_CIRCLE) && _bRomLoaded) return "";
+			uOpen = 0;
+		}
+		if (uOpen)
+		{
+			// another folder
+			snprintf(_Settings.Dir[iSystem], sizeof(_Settings.Dir[iSystem]), "%s", Dir.c_str());
+			_ReadDir(Dir, iSystem, &Entries);
+			iSel = _FirstEntry(Entries);
+			iTop = 0;
 			continue;
 		}
-		if ((uPressed & PSP_CTRL_CIRCLE) && _bRomLoaded) return "";
 
 		if (iSel < iTop) iTop = iSel;
 		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
 
 		_BeginUiFrame(FALSE);
-		PspVideoText(8, 4, COLOR_TITLE, "SNGEXticle - choose a ROM");
-		PspVideoText(8, 16, COLOR_DIM, Dir.c_str());
-		for (int i = 0; i < nVisible && iTop + i < nEntries; i++)
+		PspVideoText(8, 4, COLOR_DIM, "L");
+		PspVideoText(464, 4, COLOR_DIM, "R");
+		for (i = 0; i < SYSTEM_NUM; i++)
+		{
+			// three pages, side by side
+			Int32 iX = 24 + i * 146;
+			if (i == iSystem) PspVideoFillRect(iX, 0, 140, 15, COLOR_PANEL);
+			PspVideoFillRect(iX, 15, 140, 1, (i == iSystem) ? COLOR_HILITE : COLOR_DIM);
+			PspVideoText(iX + 70 - PspVideoTextWidth(_SystemNames[i]) / 2, 4, (i == iSystem) ? COLOR_HILITE : COLOR_DIM, _SystemNames[i]);
+		}
+		{
+			std::string Label = Dir;
+			if (Label.size() > 58) Label = "..." + Label.substr(Label.size() - 55);
+			PspVideoText(8, 21, COLOR_DIM, Label.c_str());
+		}
+		for (i = 0; i < nVisible && iTop + i < nEntries; i++)
 		{
 			const DirEntryT &E = Entries[iTop + i];
 			std::string Label = E.bDir ? "[" + E.Name + "]" : E.Name;
 			if (Label.size() > 57) Label = Label.substr(0, 54) + "...";
 			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : COLOR_TEXT);
-			if (iTop + i == iSel) PspVideoText(8, 30 + i * 10, COLOR_HILITE, ">");
-			PspVideoText(20, 30 + i * 10, uColor, Label.c_str());
+			if (iTop + i == iSel) PspVideoText(8, 35 + i * 10, COLOR_HILITE, ">");
+			PspVideoText(20, 35 + i * 10, uColor, Label.c_str());
 		}
-		if (nEntries == 0) PspVideoText(20, 30, COLOR_DIM, "(no ROMs or folders here)");
-		PspVideoText(8, 262, COLOR_DIM, _bRomLoaded ? "X:open  TRIANGLE:up a folder  O:back to game" : "X:open  TRIANGLE:up a folder");
+		if (nEntries == 0 || (nEntries == 1 && Entries[0].Name == ".."))
+		{
+			char Text[64];
+			snprintf(Text, sizeof(Text), "Put your %s ROMs into this folder", _SystemNames[iSystem]);
+			PspVideoText(20, 55, COLOR_DIM, Text);
+		}
+		{
+			std::string Help = (iSystem == SYSTEM_GB) ? "X:Game Boy  SQUARE:Super Game Boy" :
+				(iSystem == SYSTEM_GBC) ? "Not supported yet" : "X:open";
+			Help += "  TRIANGLE:up";
+			if (_bRomLoaded) Help += "  O:back";
+			PspVideoText(8, 262, COLOR_DIM, Help.c_str());
+		}
 		_EndUiFrame();
 	}
 	return "";
@@ -707,7 +815,7 @@ enum MenuItemE
 	MENU_SHOWFPS,
 	MENU_VSYNC,
 	MENU_ANALOG,
-	MENU_MEAUDIO,
+	MENU_MEAUDIO,			// (Super Game Boy: the border)
 	MENU_GPUPALETTE,		// (Game Boy: the colours)
 	MENU_RESET,
 	MENU_LOADROM,
@@ -805,6 +913,14 @@ static Bool _RunMenu()
 				_Settings.bAnalog = !_Settings.bAnalog;
 				break;
 			case MENU_MEAUDIO:
+				if (_bGb)
+				{
+					if (!_Gb.IsSgb()) break;
+					_Settings.bSgbBorder = !_Settings.bSgbBorder;
+					_Gb.Present(&_Surface);
+					break;
+				}
+				if (_pNoMe) break;
 				_Settings.iMediaEngine = (_Settings.iMediaEngine + (iDelta < 0 ? PSPME_NUM - 1 : 1)) % PSPME_NUM;
 				_ApplyMediaEngine();
 				break;
@@ -831,19 +947,20 @@ static Bool _RunMenu()
 			case MENU_LOADROM:
 				if (iDelta == 2)
 				{
-					std::string Path = _BrowseForRom();
+					Bool bSgb;
+					std::string Path = _BrowseForRom(&bSgb);
 					if (!Path.empty())
 					{
 						std::string Error;
-						if (_LoadRom(Path, &Error)) goto done;
+						if (_LoadRom(Path, bSgb, &Error)) goto done;
 						_MessageBox(Error.c_str(), COLOR_BAD);
 						if (!_bRomLoaded)
 						{
 							// nothing to go back to: keep browsing until a rom loads
 							while (!_bRomLoaded && !_bExitRequested)
 							{
-								Path = _BrowseForRom();
-								if (!Path.empty() && !_LoadRom(Path, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+								Path = _BrowseForRom(&bSgb);
+								if (!Path.empty() && !_LoadRom(Path, bSgb, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
 							}
 							goto done;
 						}
@@ -890,7 +1007,9 @@ static Bool _RunMenu()
 			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
 			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
 			case MENU_MEAUDIO:
-				if (_bGb) snprintf(Line, sizeof(Line), "Media Engine      not needed");
+				if (_bGb && _Gb.IsSgb()) snprintf(Line, sizeof(Line), "SGB border        %s", !_Settings.bSgbBorder ? "off" : (_Gb.HasSgbBorder() ? "on" : "on (this game has none)"));
+				else if (_bGb) snprintf(Line, sizeof(Line), "Media Engine      not needed");
+				else if (_pNoMe) snprintf(Line, sizeof(Line), "Media Engine      off (%s)", _pNoMe);
 				else snprintf(Line, sizeof(Line), "Media Engine      %s", PspMePpuUsingMe() ? "picture (test)" :
 					(PspMeAudioUsingMe() ? "sound" : (_Settings.iMediaEngine != PSPME_OFF ? "off (unavailable)" : "off")));
 				break;
@@ -1024,6 +1143,7 @@ static void _RunGame()
 		{
 			nSkipped = 0;
 			nFpsDrawn++;
+			_UpdateView();
 			PspVideoDrawFrame((PspScaleE)_Settings.iScale, _Settings.bFilter, FALSE);
 			if (_Settings.bShowFps)
 			{
@@ -1155,7 +1275,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE, bSgb = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1178,6 +1298,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
 			else if (Args[i] == "--meppu") bMePpu = TRUE;
+			else if (Args[i] == "--sgb") bSgb = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1195,7 +1316,7 @@ static void _RunBenchmark(const std::string &ListFile)
 
 		std::string RomPath = Args[0];
 		if (RomPath.find(':') == std::string::npos) RomPath = _AppDir + RomPath;
-		if (!_LoadRom(RomPath, &Error))
+		if (!_LoadRom(RomPath, bSgb, &Error))
 		{
 			snprintf(Text, sizeof(Text), "%s: %s\n", RomPath.c_str(), Error.c_str());
 			_BenchOut(pOut, Text);
@@ -1207,10 +1328,10 @@ static void _RunBenchmark(const std::string &ListFile)
 		FrameRateT Rate = _GetFrameRate();
 		Uint32 uSampleFrac = 0;
 		CBenchMixBuffer BenchAudio;
-		Bool bOnMe = PspMeAudioSetUseMe(_Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
+		Bool bOnMe = PspMeAudioSetUseMe(!_pNoMe && _Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
 		PspMeBlendSetEnabled(!bCpuMath);
-		PspMePpuSetUseMe(bMePpu && !_bGb, PspVideoGetTexture());
+		PspMePpuSetUseMe(!_pNoMe && bMePpu && !_bGb, PspVideoGetTexture());
 		snprintf(Text, sizeof(Text), "ppu: %s, mixer: %s, palette: %s, color math: %s\n", PspMePpuUsingMe() ? "media engine" : "main cpu", bOnMe ? "media engine" : "main cpu",
 			PspVideoGetGpuPalette() ? "gpu" : "cpu", PspMeBlendUsingMe() ? "media engine" : "main cpu");
 		_BenchOut(pOut, Text);
@@ -1292,6 +1413,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			// show progress every 30 frames (excluded from the timing as far as possible)
 			if (bDraw && (iFrame % 30) == 0)
 			{
+				_UpdateView();
 				PspVideoDrawFrame(PSPSCALE_FIT, FALSE, FALSE);
 				PspVideoFlip(FALSE);
 			}
@@ -1318,6 +1440,57 @@ static void _RunBenchmark(const std::string &ListFile)
 }
 
 //
+// the Media Engine, or user mode
+//
+
+static std::string _MeMarkerPath()
+{
+	return _AppDir + "MESTART.TMP";
+}
+
+// a file is there while the Media Engine is being started. If the console crashes, it stays
+static void _MeBootGuard(Bool bStarting)
+{
+	std::string Path = _MeMarkerPath();
+	if (bStarting) _SaveFile(Path, "SNGEXticle was starting the Media Engine\n", 41);
+	else sceIoRemove(Path.c_str());
+	sceIoSync(Path.substr(0, Path.find(':') + 1).c_str(), 0);
+}
+
+// Decides whether the Media Engine may be started. Returns a message for the user, or NULL
+static const char *_CheckMediaEngine()
+{
+	SceCtrlData Data;
+
+	if (!PspMeSupported())
+	{
+		_pNoMe = "user-mode build";
+		return NULL;
+	}
+	// the module for the PSP emulator's own hardware in a PS Vita: there is no Media Engine to run code on
+	if (_FileExists("flash0:/kd/kermit_idstorage.prx"))
+	{
+		_pNoMe = "PS Vita";
+		return NULL;
+	}
+	if (_FileExists(_MeMarkerPath()))
+	{
+		sceIoRemove(_MeMarkerPath().c_str());
+		_Settings.iMediaEngine = PSPME_OFF;
+		_SaveSettings();
+		return "Media Engine failed last time: now off";
+	}
+	sceCtrlReadBufferPositive(&Data, 1);
+	if ((Data.Buttons & PSP_CTRL_LTRIGGER) && _Settings.iMediaEngine != PSPME_OFF)
+	{
+		_Settings.iMediaEngine = PSPME_OFF;
+		_SaveSettings();
+		return "L held: Media Engine is now off";
+	}
+	return NULL;
+}
+
+//
 // main
 //
 
@@ -1333,6 +1506,8 @@ int main(int argc, char **argv)
 	if (_AppDir.empty()) _AppDir = "ms0:/PSP/GAME/SNGEXticle/";
 
 	_LoadSettings();
+	const char *pNotice = _CheckMediaEngine();
+	PspMeSetBootGuard(_MeBootGuard);
 	PspVideoInit();
 	_InitCore();
 	PspMeAudioInit(&_Snes, FALSE);
@@ -1345,10 +1520,12 @@ int main(int argc, char **argv)
 	} else
 	{
 		PspSoundInit();
+		if (pNotice) _MessageBox(pNotice, COLOR_HILITE);
 		while (!_bRomLoaded && !_bExitRequested)
 		{
-			std::string Error, Path = _BrowseForRom();
-			if (!Path.empty() && !_LoadRom(Path, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+			Bool bSgb;
+			std::string Error, Path = _BrowseForRom(&bSgb);
+			if (!Path.empty() && !_LoadRom(Path, bSgb, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
 		}
 		_SaveSettings();
 		if (_bRomLoaded) _RunGame();

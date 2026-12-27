@@ -552,7 +552,7 @@ void GbSystem::ApuReset()
 	for (i = 0; i < 4; i++) A.Chan[i].uEnvTimer = 8;
 	A.uSweepTimer = 8;
 	A.uLfsr = 0x7FFF;
-	A.Chan[CH_PULSE1].bOn  = TRUE;
+	A.Chan[CH_PULSE1].bOn  = !m_pSgb;		// (the sound of the start-up; none on a Super Game Boy)
 	A.Chan[CH_PULSE1].bDac = TRUE;
 	A.Chan[CH_PULSE1].uPeriod = 0x7C1;
 	A.Chan[CH_PULSE1].iNext = _PulseClocks(A.Chan[CH_PULSE1]);

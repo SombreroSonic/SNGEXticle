@@ -25,6 +25,13 @@ struct SnesStateT;
 void	PspMeAudioInit(SnesSystem *pSnes, Bool bUseMe);
 void	PspMeAudioShutdown();
 
+// Whether this build can start the Media Engine at all.
+Bool	PspMeSupported();
+
+// Called with TRUE before the Media Engine is started for the first time, and with FALSE once that
+// is over. If starting it crashes the console, the second call never comes.
+void	PspMeSetBootGuard(void (*pGuard)(Bool bStarting));
+
 // Switches between the Media Engine and the main CPU (starting the Media Engine if needed).
 // Returns whether the Media Engine is now in use.
 Bool	PspMeAudioSetUseMe(Bool bUseMe);

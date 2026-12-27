@@ -25,6 +25,7 @@ class CSnesWin : public CGepWin
 	SnesSystem		m_Snes;
 	GbSystem		m_Gb;
 	Bool			m_bGb;			// the loaded game is for the Game Boy
+	Bool			m_bSgb;			// Game Boy games run on a Super Game Boy
 	Emu::System		*m_pSystem;		// what runs the loaded game
 
 
@@ -82,6 +83,7 @@ public:
 	void SaveState();
 	void RestoreState();
 	void Pause();
+	void SetSuperGameBoy(Bool bSgb);
 	void StepFrame();
 
 	void SaveBRAM();

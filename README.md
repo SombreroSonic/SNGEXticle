@@ -15,7 +15,7 @@ Compared with SNESticle, SNGEXticle adds:
 - fixes for ROM over-reads, ROM header checks and undefined behaviour in the CPU and sound code;
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
-- the original [Game Boy](#game-boy).
+- the original [Game Boy](#game-boy) and the [Super Game Boy](#super-game-boy).
 
 Pull requests welcome.
 
@@ -41,7 +41,7 @@ on Debian/Ubuntu or `brew install sdl2` on macOS.
 ### sngexticle (SDL2)
 
 ```bash
-build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute]
+build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute] [--sgb]
 ```
 
 | Key | SNES | Key | Function |
@@ -115,10 +115,20 @@ cmake --build build-psp
 To run the sound mixer and the colour math on the Media Engine (see below), first build and install
 mcidclan's [libmecore](https://github.com/mcidclan/psp-media-engine-custom-core) into the pspdev tree
 as its README describes. `psp-cmake` finds it automatically; without it both run on the main CPU.
+Add `-DSNGEXTICLE_PSP_ME=OFF` for a [user-mode build](#user-mode-ps-vita-and-psps-without-custom-firmware)
+that leaves it out.
 
-Copy `build-psp/EBOOT.PBP` to `ms0:/PSP/GAME/SNGEXticle/` and put ROMs anywhere on the memory stick.
-The XMB icon and background are in `SNGEXticle/Data/psp`.
-On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` / `.gb` / `.gbc` files.
+Copy `build-psp/EBOOT.PBP` to `ms0:/PSP/GAME/SNGEXticle/`. The XMB icon and background are in
+`SNGEXticle/Data/psp`. The first start makes three folders next to `EBOOT.PBP`, one for each page of
+the file browser. L and R change the page:
+
+| Page | Folder | Files | Buttons |
+|---|---|---|---|
+| SNES | `ROMS/SNES` | `.sfc` `.smc` `.swc` `.fig` `.bin` | Cross: open |
+| Game Boy | `ROMS/GB` | `.gb` `.gbc` `.sgb` | Cross: Game Boy, Square: Super Game Boy |
+| Game Boy Color | `ROMS/GBC` | `.gb` `.gbc` `.sgb` | Not supported yet |
+
+Triangle goes up a folder, so ROMs can be anywhere on the memory stick; each page remembers its folder.
 
 | PSP | SNES | | |
 |---|---|---|---|
@@ -182,8 +192,38 @@ The Media Engine now has more to do than the main CPU, and Super Mario World is 
 does not emulate the caches or the two CPUs competing for memory, and this mode moves more data
 between them, so it stays off by default until it has been measured on a real PSP.
 
+### User mode: PS Vita, and PSPs without custom firmware
+
+Only the Media Engine needs kernel access. Everything else runs in user mode, and without the Media
+Engine the main CPU does its work, with the same picture and sound. SNGEXticle does that by itself:
+
+- on a PS Vita (Adrenaline), which it recognises by a system file that only the Vita's PSP emulator has;
+- if the last start did not survive starting the Media Engine: a file, `MESTART.TMP`, is there while
+  it is being started, and if it is still there at the next start, the Media Engine is turned off;
+- if L is held while SNGEXticle starts.
+
+The last two change the menu's Media Engine option to "off"; it can be turned on again there.
+
+A build with `-DSNGEXTICLE_PSP_ME=OFF` contains no Media Engine or kernel code at all and imports only
+user-mode libraries, which the official firmware requires. The official firmware also only starts
+signed programs; the build does not sign `EBOOT.PBP`.
+
+In PPSSPP at 333 MHz, frames per second with the frames of the benchmark below:
+
+| Game | With the Media Engine | User mode |
+|---|---|---|
+| Super Mario Kart | 102 | 94 |
+| Zelda: A Link to the Past | 145 | 121 |
+| Final Fantasy III | 111 | 103 |
+| Super Mario World | 113 | 85 |
+| Star Fox | 70 | 66 |
+| Super Mario RPG | 86 | 75 |
+| Yoshi's Island | 69 | 61 |
+
+This has not been tried on a PS Vita or on a PSP with official firmware.
+
 **Benchmark mode.** If `BENCH.TXT` exists next to `EBOOT.PBP`, each line
-`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--meppu] [--shot N] [--input A-B:BUTTONS]...`
+`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--meppu] [--sgb] [--shot N] [--input A-B:BUTTONS]...`
 is run as fast as possible and the results are written to `BENCH_RESULT.TXT`. `--hash` prints the
 same per-frame hashes and audio hash as `snheadless --detmode`, so the PSP build can be compared
 with a desktop build. For that line, `--cpumix` leaves the Media Engine off (sound mixing and colour
@@ -243,14 +283,14 @@ the Windows version).
   not used for Game Boy games. In PPSSPP at 333 MHz they run at about 260 to 400 fps, with one test
   that changes the scroll position all through every line at 150.
 
-What it does not do yet: games that need a Game Boy Color, the Super Game Boy's borders and colours,
-and the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
+What it does not do yet: games that need a Game Boy Color, and the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
 corrupted by the 16-bit increments that do so on the console. Register changes in the middle of a line
 take effect close to, but not always at, the right pixel.
 
 The emulator is original code, written from the public documentation
-([Pan Docs](https://gbdev.io/pandocs/)) and the results of test ROMs. It has only been run with test
-ROMs, not with commercial games:
+([Pan Docs](https://gbdev.io/pandocs/)) and the results of test ROMs. Donkey Kong, DuckTales, Frogger,
+Kirby's Dream Land, Pokemon Yellow, Super Mario Land, Super Mario Land 2 and Tetris have been run for
+half a minute each, up to the first level. Test ROMs:
 
 | Tests | Passed | |
 |---|---|---|
@@ -263,6 +303,29 @@ ROMs, not with commercial games:
 `snheadless` runs Game Boy games too. `--serial` prints what the game sends to the link port, which is
 how many test ROMs report their results, `--regs` prints the CPU's registers at the end,
 `--peek ADDR,BYTES` prints memory, and `--time N` sets the cartridge clock's time of day.
+
+### Super Game Boy
+
+Game Boy games can run on a Super Game Boy, the SNES adapter. Games made for it then have colours and
+a border around the picture; others look as they do on a Game Boy. On the PSP, open the game with Square
+instead of Cross; on Windows, choose Emu, Super Game Boy (a running game starts again); with the SDL2
+version and `snheadless`, add `--sgb`.
+
+- Colours (all palette commands), which parts of the screen use them (all attribute commands),
+  borders, and freezing or blanking the picture.
+- The commands for two to four joypads work, but the frontends only have one.
+- On the PSP the border is shown once the game has sent it. "SGB border" in the menu turns it off, so
+  that the game fills the screen. It runs at 140 to 280 fps in PPSSPP at 333 MHz.
+- Save states are separate from the Game Boy's: `.sgs`, or `.ss0` to `.ss9` on the PSP. Battery saves
+  are shared.
+
+The adapter's software is not emulated: its functions are written anew here, from Pan Docs, and no file
+of the adapter is needed. So there are no sound effects or music that games play through the SNES, no
+SNES program code from games, and none of the adapter's own borders, colours or menus. The speed is that
+of the Super Game Boy 2, which is a Game Boy's; the first Super Game Boy is 2.4% faster.
+
+Tested with Donkey Kong and Pokemon Yellow. The two joypad tests of SameSuite pass, and 93 of 94 tests of
+the Mooneye suite for this console: the other is for the first Super Game Boy.
 
 ## Cartridge coprocessors
 

@@ -119,7 +119,7 @@ void CSnesWin::OnPaint()
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.left);
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.right);
 
-	if (m_bGb)
+	if (m_bGb && !m_Gb.HasSgbBorder())
 	{
 		// the Game Boy's picture is in the middle of the surface: with a narrow border left and
 		// right it has the shape of the window
@@ -149,6 +149,10 @@ void CSnesWin::OnMenuCommand(Uint32 uCmd)
 
 	case ID_EMU_SOFTRESET:
 		SoftReset();
+		break;
+
+	case ID_EMU_SUPERGAMEBOY:
+		SetSuperGameBoy(!m_bSgb);
 		break;
 
 	case ID_EMU_SAVESTATE:
@@ -313,6 +317,21 @@ void CSnesWin::Pause()
 	}
 }
 
+// a Game Boy game that is running starts again on the other console
+void CSnesWin::SetSuperGameBoy(Bool bSgb)
+{
+	m_bSgb = bSgb;
+	CheckMenuItem(GetMenu(GetWnd()), ID_EMU_SUPERGAMEBOY, MF_BYCOMMAND | (bSgb ? MF_CHECKED : MF_UNCHECKED));
+
+	if (IsRomLoaded() && m_bGb)
+	{
+		SaveBRAM();
+		m_Gb.SetSgb(bSgb);
+		m_pSystem->Reset();
+		LoadBRAM();
+	}
+}
+
 void CSnesWin::SetActive(Bool bActive)
 {
 	CGepWin::SetActive(bActive);
@@ -330,6 +349,7 @@ CSnesWin::CSnesWin()
 {
 	// (the window is painted while it is created)
 	m_bGb = FALSE;
+	m_bSgb = FALSE;
 	m_pSystem = &m_Snes;
 	m_eState = SNESWIN_STATE_IDLE;
 
@@ -678,6 +698,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	sprintf(Title, "%s - %s", m_Name, _SnesWin_AppName);
 	SetTitle(Title);
 
+	m_Gb.SetSgb(m_bGb && m_bSgb);
 	m_pSystem->Reset();
 	//m_Mixer.Reset();
 	//DSoundSetMixer(&m_Mixer);
@@ -1001,7 +1022,7 @@ void CSnesWin::SaveState()
 		Int32 nBytes = m_pSystem->GetStateSize();
 		Uint8 *pState = (Uint8 *)malloc(nBytes);
 
-		PathResolve(Path, m_Name, m_DirState, m_bGb ? ".gst" : ".sns");
+		PathResolve(Path, m_Name, m_DirState, m_bGb ? (m_Gb.IsSgb() ? ".sgs" : ".gst") : ".sns");
 
 		if (pState)
 		{
@@ -1026,7 +1047,7 @@ void CSnesWin::RestoreState()
 		Int32 nBytes = m_pSystem->GetStateSize();
 		Uint8 *pState = (Uint8 *)malloc(nBytes);
 
-		PathResolve(Path, m_Name, m_DirState, m_bGb ? ".gst" : ".sns");
+		PathResolve(Path, m_Name, m_DirState, m_bGb ? (m_Gb.IsSgb() ? ".sgs" : ".gst") : ".sns");
 
 		if (pState)
 		{
