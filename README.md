@@ -1,6 +1,6 @@
 # SNGEXticle
 
-SNGEXticle is a Super Nintendo (SNES) emulator for Windows, Linux, macOS and the PSP. It is based on
+SNGEXticle is a Super Nintendo (SNES) and Game Boy emulator for Windows, Linux, macOS and the PSP. It is based on
 SNESticle, written by Icer Addis between 1997 and 2004, by way of
 [tmaul's fork](https://github.com/tmaul/SNESticle), which made the 2004 source build and run on
 modern Windows.
@@ -14,7 +14,8 @@ Compared with SNESticle, SNGEXticle adds:
   a cache of decoded tiles, so tiles are decoded once instead of on every scanline;
 - fixes for ROM over-reads, ROM header checks and undefined behaviour in the CPU and sound code;
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
-- a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine.
+- a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
+- the original [Game Boy](#game-boy).
 
 Pull requests welcome.
 
@@ -52,7 +53,8 @@ build/sngexticle game.sfc [--scale N] [--fullscreen] [--mute]
 | Enter | Start | Esc | Quit |
 | Right Shift | Select | | |
 
-The first game controller is mapped to pad 1. Battery RAM is saved to `<rom name>.srm` next to the ROM.
+The first game controller is mapped to pad 1. Battery RAM is saved to `<rom name>.srm` next to the ROM
+(`.sav` for Game Boy games).
 
 ### snheadless (testing and benchmarking)
 
@@ -102,7 +104,7 @@ as its README describes. `psp-cmake` finds it automatically; without it both run
 
 Copy `build-psp/EBOOT.PBP` to `ms0:/PSP/GAME/SNGEXticle/` and put ROMs anywhere on the memory stick.
 The XMB icon and background are in `SNGEXticle/Data/psp`.
-On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` files.
+On start-up a file browser lists folders and `.sfc` / `.smc` / `.swc` / `.fig` / `.gb` / `.gbc` files.
 
 | PSP | SNES | | |
 |---|---|---|---|
@@ -209,6 +211,44 @@ PPSSPP counts roughly one cycle per instruction and does not model the PSP's cac
 hardware will be slower than these figures. Without drawing, the same games run at 150-290 fps
 (Star Fox: 90, Yoshi's Island: 110), so the default automatic frame skip should keep most games at full speed.
 Run the benchmark mode on a real PSP to measure it.
+
+## Game Boy
+
+SNGEXticle runs games for the original Game Boy on every platform. Open a `.gb` file like any other
+ROM; a Game Boy cartridge is recognised by its header if it has another name. The SNES's B and A
+keys are the Game Boy's B and A (Cross and Circle on the PSP, Z and X in the SDL2 version, S and X in
+the Windows version).
+
+- The whole console is emulated in step: CPU, timers, sprite DMA, picture and all four sound
+  channels, to a quarter of a CPU cycle where games can see the difference.
+- Cartridges: no mapper, MBC1 (and its multi-game version), MBC2, MBC3 with its clock, MBC5 and HuC1.
+- Battery saves go to `<rom name>.sav`. The cartridge's clock is saved behind the RAM and goes on
+  while the emulator is closed.
+- Save states: `.gst` files (`.gs0` to `.gs9` on the PSP), separate from the SNES's.
+- On the PSP, "Game Boy colours" in the menu selects grey, green or warm shades. The Media Engine is
+  not used for Game Boy games. In PPSSPP at 333 MHz they run at about 260 to 400 fps, with one test
+  that changes the scroll position all through every line at 150.
+
+What it does not do yet: games that need a Game Boy Color, the Super Game Boy's borders and colours,
+and the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
+corrupted by the 16-bit increments that do so on the console. Register changes in the middle of a line
+take effect close to, but not always at, the right pixel.
+
+The emulator is original code, written from the public documentation
+([Pan Docs](https://gbdev.io/pandocs/)) and the results of test ROMs. It has only been run with test
+ROMs, not with commercial games:
+
+| Tests | Passed | |
+|---|---|---|
+| Mooneye test suite (those for the original Game Boy) | 94 of 94 | |
+| Blargg's tests | 33 of 39 | Five test the sprite memory corruption, one needs a Game Boy Color |
+| gbmicrotest | 480 of 513 | Most of the others report no result |
+| dmg-acid2 | Identical picture | |
+| rtc3test | Identical pictures | |
+
+`snheadless` runs Game Boy games too. `--serial` prints what the game sends to the link port, which is
+how many test ROMs report their results, `--regs` prints the CPU's registers at the end,
+`--peek ADDR,BYTES` prints memory, and `--time N` sets the cartridge clock's time of day.
 
 ## Cartridge coprocessors
 

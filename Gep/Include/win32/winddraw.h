@@ -12,7 +12,7 @@ void DDrawShutdown();
 
 Bool DDrawSetFullScreen(Uint32 ScrX, Uint32 ScrY, Uint32 BitDepth, Uint32 Flags);
 Bool DDrawSetWindowed(HWND hWnd, Uint32 Flags);
-void DDrawBltFrame(RECT *pDestRect, class CDDSurface *pSurface);
+void DDrawBltFrame(RECT *pDestRect, class CDDSurface *pSurface, RECT *pSrcRect = NULL);
 void DDrawWaitVBlank();
 struct _DDPIXELFORMAT *DDrawGetPixelFormat();
 

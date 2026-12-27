@@ -1,14 +1,15 @@
 //
 // SNGEXticle for PSP
 //
-// Copy EBOOT.PBP to ms0:/PSP/GAME/SNGEXticle/ and put ROMs (.sfc/.smc/.swc/.fig)
-// anywhere on the memory stick. Battery saves and save states are written to
+// Copy EBOOT.PBP to ms0:/PSP/GAME/SNGEXticle/ and put ROMs (.sfc/.smc/.swc/.fig, and
+// Game Boy .gb) anywhere on the memory stick. Battery saves and save states are written to
 // the SAVES folder next to EBOOT.PBP; settings to SETTINGS.TXT.
 //
 // Controls (SNES layout):  D-pad / analog = D-pad    Cross = B    Circle = A
 //                          Square = Y   Triangle = X  L / R = L / R
 //                          Start / Select = Start / Select
 //                          L + R + Select = menu
+//           (Game Boy)     Circle / Triangle = A    Cross / Square = B
 //
 // Benchmark mode: if BENCH.TXT exists next to EBOOT.PBP, each line
 //     <rom path> <frames> [--hash] [--nodraw] [--input A-B:BUTTONS]...
@@ -36,6 +37,8 @@
 #include "snes.h"
 #include "snrom.h"
 #include "snppucolor.h"
+#include "gb.h"
+#include "gbrom.h"
 extern "C" {
 #include "sncpu_c.h"
 #include "snspc_c.h"
@@ -105,11 +108,22 @@ struct SettingsT
 	char	LastDir[256];
 	int		iMediaEngine;	// PspMediaEngineE
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
+	int		iGbColors;		// Game Boy shades: 0..GBCOLORS_NUM-1
+};
+
+#define GBCOLORS_NUM	3
+
+static const char *_GbColorNames[GBCOLORS_NUM] = {"grey", "green", "warm"};
+static const Uint32 _GbColors[GBCOLORS_NUM][4] =
+{
+	{0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000},
+	{0xD2E08C, 0x93B457, 0x47783C, 0x14331E},
+	{0xF4E8CC, 0xC2A982, 0x75604A, 0x261C18},
 };
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1, 0
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
@@ -204,6 +218,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "slot"))      _Settings.iSlot = atoi(pValue);
 		else if (!strcmp(Line, "meaudio"))   _Settings.iMediaEngine = atoi(pValue);
 		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
+		else if (!strcmp(Line, "gbcolors")) _Settings.iGbColors = atoi(pValue);
 		else if (!strcmp(Line, "lastdir"))
 		{
 			strncpy(_Settings.LastDir, pValue, sizeof(_Settings.LastDir) - 1);
@@ -215,6 +230,7 @@ static void _LoadSettings()
 	if (_Settings.iScale < 0 || _Settings.iScale >= PSPSCALE_NUM) _Settings.iScale = PSPSCALE_FIT;
 	if (_Settings.iFrameSkip < -1 || _Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
 	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
+	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GBCOLORS_NUM) _Settings.iGbColors = 0;
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
 }
 
@@ -222,9 +238,9 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\nlastdir=%s\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nlastdir=%s\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.iGbColors, _Settings.LastDir);
 	fclose(pFile);
 }
 
@@ -326,6 +342,11 @@ static Uint16 _MapToSnes(Uint32 uButtons, const SceCtrlData &Data)
 
 static SnesRom _Rom;
 static SnesSystem _Snes;
+static GbRom _GbRom;
+static GbSystem _Gb;
+static Bool _bGb;					// the loaded game is for the Game Boy
+static Emu::System *_pSystem = &_Snes;	// what runs the loaded game
+static Emu::Rom *_pRom = &_Rom;
 static CRenderSurface _Surface;
 static CPspMixBuffer _MixBuffer;
 static SNPPUColorCalibT _ColorCalib = {0.9f, 15.0f, 0.2f};
@@ -347,13 +368,15 @@ static void _InitCore()
 		PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
 }
 
+static void _ApplyMediaEngine();
+
 static void _WriteSram(Bool bForce)
 {
-	Int32 nBytes = _bRomLoaded ? _Snes.GetSRAMBytes() : 0;
+	Int32 nBytes = _bRomLoaded ? _pSystem->GetSRAMBytes() : 0;
 	if (nBytes <= 0 || _bBenchMode) return;
-	if (bForce || memcmp(&_SavedSram[0], _Snes.GetSRAMData(), nBytes) != 0)
+	if (bForce || memcmp(&_SavedSram[0], _pSystem->GetSRAMData(), nBytes) != 0)
 	{
-		_SavedSram.assign(_Snes.GetSRAMData(), _Snes.GetSRAMData() + nBytes);
+		_SavedSram.assign(_pSystem->GetSRAMData(), _pSystem->GetSRAMData() + nBytes);
 		_SaveFile(_SramPath, &_SavedSram[0], nBytes);
 	}
 }
@@ -381,10 +404,11 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 
 	CMemFileIO FileIO;
 	FileIO.Open(pData, nBytes);
-	if (_Rom.LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
+	Bool bGb = GbRom::IsGbFileName(Path.c_str()) || GbRom::IsGbRom(pData, nBytes);
+	if ((bGb ? _GbRom.LoadRom(&FileIO) : _Rom.LoadRom(&FileIO)) != Emu::Rom::LOADERROR_NONE)
 	{
 		free(pData);
-		*pError = "Not a valid SNES ROM";
+		*pError = bGb ? "Not a valid Game Boy ROM, or an unknown cartridge" : "Not a valid SNES ROM";
 		// the previous rom object was replaced; the old game cannot continue
 		_bRomLoaded = FALSE;
 		return FALSE;
@@ -393,14 +417,23 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 	free(_pRomData);
 	_pRomData = pData;
 
-	_Snes.SetRom(&_Rom);
-	_Snes.Reset();
+	_bGb     = bGb;
+	_pSystem = bGb ? (Emu::System *)&_Gb : (Emu::System *)&_Snes;
+	_pRom    = bGb ? (Emu::Rom *)&_GbRom : (Emu::Rom *)&_Rom;
+	// the other console's rom is not needed any more
+	if (bGb) _Rom.Unload(); else _GbRom.Unload();
+	_pSystem->SetRom(_pRom);
+	_pSystem->Reset();
 	PspMeAudioReset();
+	if (bGb) PspVideoSetSource(GB_FRAME_X, GB_FRAME_Y, GB_SCREEN_WIDTH, GB_SCREEN_HEIGHT);
+	else PspVideoSetSource(0, 0, 256, SCREEN_LINES);
+	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
+	if (!_bBenchMode) _ApplyMediaEngine();
 	_RomPath = Path;
-	_SramPath = _SaveDir() + _BaseName(Path) + ".srm";
+	_SramPath = _SaveDir() + _BaseName(Path) + (bGb ? ".sav" : ".srm");
 	_bRomLoaded = TRUE;
 
-	Int32 nSramBytes = _Snes.GetSRAMBytes();
+	Int32 nSramBytes = _pSystem->GetSRAMBytes();
 	_SavedSram.clear();
 	if (nSramBytes > 0)
 	{
@@ -408,10 +441,11 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 		Uint8 *pSram = _bBenchMode ? NULL : _LoadFile(_SramPath.c_str(), &nFileBytes);
 		if (pSram)
 		{
-			memcpy(_Snes.GetSRAMData(), pSram, (nFileBytes < (Uint32)nSramBytes) ? nFileBytes : nSramBytes);
+			memcpy(_pSystem->GetSRAMData(), pSram, (nFileBytes < (Uint32)nSramBytes) ? nFileBytes : nSramBytes);
 			free(pSram);
+			if (bGb) _Gb.LoadSRAM();		// the cartridge's clock
 		}
-		_SavedSram.assign(_Snes.GetSRAMData(), _Snes.GetSRAMData() + nSramBytes);
+		_SavedSram.assign(_pSystem->GetSRAMData(), _pSystem->GetSRAMData() + nSramBytes);
 	}
 	return TRUE;
 }
@@ -419,15 +453,15 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 static std::string _StatePath(int iSlot)
 {
 	char Ext[8];
-	snprintf(Ext, sizeof(Ext), ".st%d", iSlot);
+	snprintf(Ext, sizeof(Ext), _bGb ? ".gs%d" : ".st%d", iSlot);
 	return _SaveDir() + _BaseName(_RomPath) + Ext;
 }
 
 static Bool _SaveState(int iSlot)
 {
-	std::vector<Uint8> State(_Snes.GetStateSize());
-	_Snes.SaveState(&State[0], (Int32)State.size());
-	PspMeAudioPatchState((SnesStateT *)&State[0]);
+	std::vector<Uint8> State(_pSystem->GetStateSize());
+	_pSystem->SaveState(&State[0], (Int32)State.size());
+	if (!_bGb) PspMeAudioPatchState((SnesStateT *)&State[0]);
 	return _SaveFile(_StatePath(iSlot), &State[0], (Uint32)State.size());
 }
 
@@ -436,7 +470,12 @@ static Bool _LoadState(int iSlot)
 	Uint32 nBytes = 0;
 	Uint8 *pState = _LoadFile(_StatePath(iSlot).c_str(), &nBytes);
 	Bool bOk = FALSE;
-	if (pState && _Snes.IsStateSizeValid((Int32)nBytes))
+	if (pState && _bGb && (Int32)nBytes == _Gb.GetStateSize())
+	{
+		_Gb.RestoreState(pState, (Int32)nBytes);
+		bOk = TRUE;
+	} else
+	if (pState && !_bGb && _Snes.IsStateSizeValid((Int32)nBytes))
 	{
 		_Snes.RestoreState(pState, (Int32)nBytes);
 		PspMeAudioRestore((SnesStateT *)pState);
@@ -449,7 +488,8 @@ static Bool _LoadState(int iSlot)
 static void _ApplyMediaEngine()
 {
 	PspMeAudioSetUseMe(_Settings.iMediaEngine == PSPME_SOUND);
-	PspMePpuSetUseMe(_Settings.iMediaEngine == PSPME_PICTURE, PspVideoGetTexture());
+	// (the Game Boy core does not use the Media Engine)
+	PspMePpuSetUseMe(_Settings.iMediaEngine == PSPME_PICTURE && !_bGb, PspVideoGetTexture());
 }
 
 //
@@ -468,7 +508,7 @@ static void _DrawPanel(const char *pTitle, const char *pHelp)
 static void _BeginUiFrame(Bool bGameBehind)
 {
 	if (bGameBehind && _bRomLoaded)
-		PspVideoDrawFrame(SCREEN_LINES, (PspScaleE)_Settings.iScale, _Settings.bFilter, TRUE);
+		PspVideoDrawFrame((PspScaleE)_Settings.iScale, _Settings.bFilter, TRUE);
 	else
 		PspVideoClear(0xFF000000);
 	PspVideoSync();
@@ -518,7 +558,7 @@ static Bool _IsRomFile(const char *pName)
 	const char *pDot = strrchr(pName, '.');
 	if (!pDot) return FALSE;
 	return !strcasecmp(pDot, ".sfc") || !strcasecmp(pDot, ".smc") || !strcasecmp(pDot, ".swc") ||
-	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin");
+	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin") || GbRom::IsGbFileName(pName);
 }
 
 // the root of a device (e.g. "ms0:/") has no parent folder
@@ -668,7 +708,7 @@ enum MenuItemE
 	MENU_VSYNC,
 	MENU_ANALOG,
 	MENU_MEAUDIO,
-	MENU_GPUPALETTE,
+	MENU_GPUPALETTE,		// (Game Boy: the colours)
 	MENU_RESET,
 	MENU_LOADROM,
 	MENU_EXIT,
@@ -676,7 +716,7 @@ enum MenuItemE
 	MENU_NUM
 };
 
-static const char *_ScaleNames[PSPSCALE_NUM] = {"1x (256x224)", "Fit (square pixels)", "4:3", "Full screen"};
+static const char *_ScaleNames[PSPSCALE_NUM] = {"1x", "Fit (square pixels)", "4:3", "Full screen"};
 
 // returns FALSE if the user chose to exit
 static Bool _RunMenu()
@@ -769,6 +809,13 @@ static Bool _RunMenu()
 				_ApplyMediaEngine();
 				break;
 			case MENU_GPUPALETTE:
+				if (_bGb)
+				{
+					_Settings.iGbColors = (_Settings.iGbColors + GBCOLORS_NUM + iStep) % GBCOLORS_NUM;
+					_Gb.SetShades(_GbColors[_Settings.iGbColors]);
+					_Gb.Present(&_Surface);
+					break;
+				}
 				_Settings.bGpuPalette = !_Settings.bGpuPalette;
 				PspVideoSetGpuPalette(_Settings.bGpuPalette);
 				break;
@@ -776,7 +823,7 @@ static Bool _RunMenu()
 				if (iDelta == 2)
 				{
 					// the sound chip is reset too: the mixer starts again with it
-					_Snes.SoftReset();
+					_pSystem->SoftReset();
 					PspMeAudioReset();
 					goto done;
 				}
@@ -816,7 +863,7 @@ static Bool _RunMenu()
 		_BeginUiFrame(TRUE);
 		_DrawPanel("SNGEXticle", "X:select  LEFT/RIGHT:change  O:back");
 		{
-			const char *pTitle = _Rom.GetRomTitle();
+			const char *pTitle = _pRom->GetRomTitle();
 			snprintf(Line, sizeof(Line), "%.21s", pTitle ? pTitle : "");
 			PspVideoText(428 - PspVideoTextWidth(Line), 24, COLOR_DIM, Line);
 		}
@@ -843,10 +890,14 @@ static Bool _RunMenu()
 			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
 			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
 			case MENU_MEAUDIO:
-				snprintf(Line, sizeof(Line), "Media Engine      %s", PspMePpuUsingMe() ? "picture (test)" :
+				if (_bGb) snprintf(Line, sizeof(Line), "Media Engine      not needed");
+				else snprintf(Line, sizeof(Line), "Media Engine      %s", PspMePpuUsingMe() ? "picture (test)" :
 					(PspMeAudioUsingMe() ? "sound" : (_Settings.iMediaEngine != PSPME_OFF ? "off (unavailable)" : "off")));
 				break;
-			case MENU_GPUPALETTE: snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU"); break;
+			case MENU_GPUPALETTE:
+				if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", _GbColorNames[_Settings.iGbColors]);
+				else snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU");
+				break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
 			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
 			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PSP menu"); break;
@@ -871,10 +922,25 @@ done:
 // game loop
 //
 
+// the samples of a frame are spread evenly: each frame adds uAdd, and gets a sample for every uDiv
+struct FrameRateT
+{
+	Uint32	uAdd, uDiv;
+	Uint32	uUs;			// one frame in microseconds
+};
+
+static FrameRateT _GetFrameRate()
+{
+	static const FrameRateT _Ntsc = {PSPSOUND_RATE, 60, 16639};		// 60.099 Hz
+	static const FrameRateT _Pal  = {PSPSOUND_RATE, 50, 19997};		// 50.007 Hz
+	static const FrameRateT _GameBoy = {PSPSOUND_RATE * 70224u, 4194304, GB_FRAMEUS};		// 59.728 Hz
+	if (_bGb) return _GameBoy;
+	return (_Rom.m_eVideoType == SNROM_VIDEO_PAL) ? _Pal : _Ntsc;
+}
+
 static void _RunGame()
 {
-	Bool bPal = FALSE;
-	Uint32 uFrameRate = 0, uFrameUs = 0;
+	FrameRateT Rate = {0, 0, 0};
 	const Int32 iTargetQueue = PSPSOUND_RATE / 10;		// ~100ms of audio queued
 	Uint64 uNextFrame = _TimeUs();
 	Uint64 uFpsStart = uNextFrame;
@@ -908,13 +974,11 @@ static void _RunGame()
 		}
 		bComboHeld = bCombo;
 
-		// the frame rate of the game (the menu can load a game from the other region)
-		if (!uFrameRate || bPal != (_Rom.m_eVideoType == SNROM_VIDEO_PAL))
+		// the frame rate of the game (the menu can load a game for another console or region)
+		FrameRateT NewRate = _GetFrameRate();
+		if (Rate.uUs != NewRate.uUs)
 		{
-			bPal = (_Rom.m_eVideoType == SNROM_VIDEO_PAL);
-			uFrameRate = bPal ? 50 : 60;
-			// one frame in microseconds (NTSC SNES: 60.099 Hz, PAL: 50.007 Hz)
-			uFrameUs = bPal ? 19997 : 16639;
+			Rate = NewRate;
 			uSampleFrac = 0;
 		}
 
@@ -926,16 +990,16 @@ static void _RunGame()
 		if (_Settings.iFrameSkip < 0)
 		{
 			// auto: skip drawing while behind schedule, but draw at least every 6th frame
-			bDraw = (uNow <= uNextFrame + uFrameUs) || nSkipped >= 5;
+			bDraw = (uNow <= uNextFrame + Rate.uUs) || nSkipped >= 5;
 		} else
 		{
 			bDraw = nSkipped >= _Settings.iFrameSkip;
 		}
 
 		// audio samples for this frame, nudged to keep the queue near its target
-		uSampleFrac += PSPSOUND_RATE;
-		_MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
-		uSampleFrac %= uFrameRate;
+		uSampleFrac += Rate.uAdd;
+		_MixBuffer.m_nFrameSamples = uSampleFrac / Rate.uDiv;
+		uSampleFrac %= Rate.uDiv;
 		if (_Settings.bSound)
 		{
 			Int32 iQueued = PspSoundQueued();
@@ -945,8 +1009,14 @@ static void _RunGame()
 
 		// the game sees the deterministic envelope-only mixer; the full mixer is an output stage
 		if (bDraw) PspVideoBeginFrame();
-		_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-		PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
+		if (_bGb)
+		{
+			_Gb.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, &_MixBuffer, Emu::System::MODE_ACCURATEDETERMINISTIC);
+		} else
+		{
+			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
+			PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
+		}
 		uFrame++;
 		nFpsFrames++;
 
@@ -954,7 +1024,7 @@ static void _RunGame()
 		{
 			nSkipped = 0;
 			nFpsDrawn++;
-			PspVideoDrawFrame(SCREEN_LINES, (PspScaleE)_Settings.iScale, _Settings.bFilter, FALSE);
+			PspVideoDrawFrame((PspScaleE)_Settings.iScale, _Settings.bFilter, FALSE);
 			if (_Settings.bShowFps)
 			{
 				PspVideoSync();
@@ -977,13 +1047,13 @@ static void _RunGame()
 		}
 
 		// pace to the console's frame rate
-		uNextFrame += uFrameUs;
+		uNextFrame += Rate.uUs;
 		if (uNow < uNextFrame)
 		{
 			Uint32 uWait = (Uint32)(uNextFrame - uNow);
 			if (uWait > 1000) sceKernelDelayThread(uWait - 500);
 		} else
-		if (uNow - uNextFrame > uFrameUs * 8)
+		if (uNow - uNextFrame > Rate.uUs * 8)
 		{
 			// far behind (too slow even with frame skip): don't try to catch up
 			uNextFrame = uNow;
@@ -1033,8 +1103,9 @@ class CBenchMixBuffer : public CMixBuffer
 {
 public:
 	Uint64	m_uHash;
+	Int32	m_nFrameSamples;
 
-	CBenchMixBuffer() : m_uHash(1469598103934665603ULL) {}
+	CBenchMixBuffer() : m_uHash(1469598103934665603ULL), m_nFrameSamples(0) {}
 	void Hash(Int16 iSample)
 	{
 		m_uHash = (m_uHash ^ (Uint8)iSample) * 1099511628211ULL;
@@ -1046,7 +1117,7 @@ public:
 		*pnSampleBits = 16;
 		*pnChannels = 2;
 	}
-	virtual Int32 GetOutputSamples() {return 0;}
+	virtual Int32 GetOutputSamples() {return m_nFrameSamples;}
 	virtual void OutputSamplesMono(Int16 *pSamples, Int32 nSamples) {OutputSamplesStereo(pSamples, pSamples, nSamples);}
 	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
 	{
@@ -1130,16 +1201,16 @@ static void _RunBenchmark(const std::string &ListFile)
 			_BenchOut(pOut, Text);
 			continue;
 		}
-		snprintf(Text, sizeof(Text), "title: %.21s\n", _Rom.GetRomTitle() ? _Rom.GetRomTitle() : "?");
+		snprintf(Text, sizeof(Text), "title: %.21s\n", _pRom->GetRomTitle() ? _pRom->GetRomTitle() : "?");
 		_BenchOut(pOut, Text);
 
-		Uint32 uFrameRate = (_Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50 : 60;
+		FrameRateT Rate = _GetFrameRate();
 		Uint32 uSampleFrac = 0;
 		CBenchMixBuffer BenchAudio;
 		Bool bOnMe = PspMeAudioSetUseMe(_Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
 		PspMeBlendSetEnabled(!bCpuMath);
-		PspMePpuSetUseMe(bMePpu, PspVideoGetTexture());
+		PspMePpuSetUseMe(bMePpu && !_bGb, PspVideoGetTexture());
 		snprintf(Text, sizeof(Text), "ppu: %s, mixer: %s, palette: %s, color math: %s\n", PspMePpuUsingMe() ? "media engine" : "main cpu", bOnMe ? "media engine" : "main cpu",
 			PspVideoGetGpuPalette() ? "gpu" : "cpu", PspMeBlendUsingMe() ? "media engine" : "main cpu");
 		_BenchOut(pOut, Text);
@@ -1156,13 +1227,19 @@ static void _RunBenchmark(const std::string &ListFile)
 			}
 			for (int e = 1; e < EMUSYS_DEVICE_NUM; e++) Input.uPad[e] = EMUSYS_DEVICE_DISCONNECTED;
 
-			uSampleFrac += PSPSOUND_RATE;
-			_MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
-			uSampleFrac %= uFrameRate;
+			uSampleFrac += Rate.uAdd;
+			BenchAudio.m_nFrameSamples = uSampleFrac / Rate.uDiv;
+			uSampleFrac %= Rate.uDiv;
 
 			if (bDraw) PspVideoBeginFrame();
-			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-			PspMeAudioFrame(&BenchAudio, _MixBuffer.m_nFrameSamples);
+			if (_bGb)
+			{
+				_Gb.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, &BenchAudio, Emu::System::MODE_ACCURATEDETERMINISTIC);
+			} else
+			{
+				_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
+				PspMeAudioFrame(&BenchAudio, BenchAudio.m_nFrameSamples);
+			}
 
 			// the finished frame as the GPU builds it (with GPU palette lookup, the emulator's own
 			// surface lacks the 8-bit lines)
@@ -1215,12 +1292,12 @@ static void _RunBenchmark(const std::string &ListFile)
 			// show progress every 30 frames (excluded from the timing as far as possible)
 			if (bDraw && (iFrame % 30) == 0)
 			{
-				PspVideoDrawFrame(SCREEN_LINES, PSPSCALE_FIT, FALSE, FALSE);
+				PspVideoDrawFrame(PSPSCALE_FIT, FALSE, FALSE);
 				PspVideoFlip(FALSE);
 			}
 		}
 
-		PspMeAudioFinish(&BenchAudio);
+		if (!_bGb) PspMeAudioFinish(&BenchAudio);
 		Uint64 uUs = _TimeUs() - uStart;
 		Uint32 uHundredths = uUs ? (Uint32)((Uint64)nFrames * 100000000ULL / uUs) : 0;
 		snprintf(Text, sizeof(Text), "%d frames in %u.%03us = %u.%02u fps\n", nFrames,

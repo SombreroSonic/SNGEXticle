@@ -12,7 +12,9 @@
 //   F4            Load state         Esc         Quit
 // The first game controller is also mapped to pad 1.
 //
-// Battery RAM is loaded from and saved to "<rom name>.srm" next to the ROM.
+// Game Boy ROMs run too: A and X are the console's A button, B and Y its B button.
+//
+// Battery RAM is loaded from and saved to "<rom name>.srm" (Game Boy: ".sav") next to the ROM.
 //
 
 #include <stdio.h>
@@ -28,6 +30,8 @@
 #include "snes.h"
 #include "snrom.h"
 #include "snppucolor.h"
+#include "gb.h"
+#include "gbrom.h"
 extern "C" {
 #include "sncpu_c.h"
 #include "snspc_c.h"
@@ -217,15 +221,20 @@ int main(int argc, char **argv)
 
 	static SnesRom Rom;
 	static SnesSystem Snes;
+	static GbRom CartRom;
+	static GbSystem Gb;
 	static CRenderSurface Surface;
 	static CSdlMixBuffer MixBuffer;
 	static SNPPUColorCalibT ColorCalib = {0.9f, 15.0f, 0.2f};
 
 	CMemFileIO FileIO;
 	FileIO.Open(pRomData, nRomBytes);
-	if (Rom.LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
+	const Bool bGb = GbRom::IsGbFileName(pRomFile) || GbRom::IsGbRom(pRomData, nRomBytes);
+	Emu::Rom *pRom = bGb ? (Emu::Rom *)&CartRom : (Emu::Rom *)&Rom;
+	Emu::System *pSystem = bGb ? (Emu::System *)&Gb : (Emu::System *)&Snes;
+	if (pRom->LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
 	{
-		fprintf(stderr, "'%s' is not a valid SNES rom\n", pRomFile);
+		fprintf(stderr, "'%s' is not a valid %s rom\n", pRomFile, bGb ? "Game Boy" : "SNES");
 		return 1;
 	}
 
@@ -233,13 +242,13 @@ int main(int argc, char **argv)
 	SNSPCSetExecuteFunc(SNSPCExecute_C);
 	SNPPUColorCalibrate(&ColorCalib);
 
-	Snes.SetRom(&Rom);
-	Snes.Reset();
+	pSystem->SetRom(pRom);
+	pSystem->Reset();
 
 	// battery ram
-	std::string SramFile  = _ReplaceExtension(pRomFile, ".srm");
-	std::string StateFile = _ReplaceExtension(pRomFile, ".sst");
-	Int32 nSramBytes = Snes.GetSRAMBytes();
+	std::string SramFile  = _ReplaceExtension(pRomFile, bGb ? ".sav" : ".srm");
+	std::string StateFile = _ReplaceExtension(pRomFile, bGb ? ".gst" : ".sst");
+	Int32 nSramBytes = pSystem->GetSRAMBytes();
 	std::vector<Uint8> SavedSram;
 	if (nSramBytes > 0)
 	{
@@ -247,10 +256,11 @@ int main(int argc, char **argv)
 		Uint8 *pSram = _LoadFile(SramFile.c_str(), &nFileBytes);
 		if (pSram)
 		{
-			memcpy(Snes.GetSRAMData(), pSram, (nFileBytes < (Uint32)nSramBytes) ? nFileBytes : nSramBytes);
+			memcpy(pSystem->GetSRAMData(), pSram, (nFileBytes < (Uint32)nSramBytes) ? nFileBytes : nSramBytes);
 			free(pSram);
+			if (bGb) Gb.LoadSRAM();		// the cartridge's clock
 		}
-		SavedSram.assign(Snes.GetSRAMData(), Snes.GetSRAMData() + nSramBytes);
+		SavedSram.assign(pSystem->GetSRAMData(), pSystem->GetSRAMData() + nSramBytes);
 	}
 
 	//
@@ -264,10 +274,17 @@ int main(int argc, char **argv)
 	}
 
 	char Title[64];
-	snprintf(Title, sizeof(Title), "SNGEXticle - %.21s", Rom.GetRomTitle() ? Rom.GetRomTitle() : "");
+	snprintf(Title, sizeof(Title), "SNGEXticle - %.21s", pRom->GetRomTitle() ? pRom->GetRomTitle() : "");
+
+	// the part of the output to show: the Game Boy's picture is in the middle
+	const int iViewWidth  = bGb ? GB_SCREEN_WIDTH : SCREEN_WIDTH;
+	const int iViewHeight = bGb ? GB_SCREEN_HEIGHT : SCREEN_HEIGHT;
+	const int iViewX      = bGb ? GB_FRAME_X : 0;
+	const int iViewY      = bGb ? GB_FRAME_Y : 0;
+	const int iWindowScale = bGb ? iScale * 3 / 2 : iScale;
 
 	SDL_Window *pWindow = SDL_CreateWindow(Title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-		SCREEN_WIDTH * iScale, SCREEN_HEIGHT * iScale,
+		iViewWidth * iWindowScale, iViewHeight * iWindowScale,
 		SDL_WINDOW_RESIZABLE | (bFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 	if (!pWindow)
 	{
@@ -281,9 +298,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
 		SDL_DestroyWindow(pWindow); SDL_Quit(); free(pRomData); return 1;
 	}
-	SDL_RenderSetLogicalSize(pRenderer, SCREEN_WIDTH, SCREEN_HEIGHT);
+	SDL_RenderSetLogicalSize(pRenderer, iViewWidth, iViewHeight);
 	// the emulator writes B,G,R,A bytes: ARGB8888 on a little-endian cpu
-	SDL_Texture *pTexture = SDL_CreateTexture(pRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
+	SDL_Texture *pTexture = SDL_CreateTexture(pRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, iViewWidth, iViewHeight);
 	if (!pTexture)
 	{
 		fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
@@ -313,7 +330,7 @@ int main(int argc, char **argv)
 	// queue depth by producing one sample more or less per frame as needed
 	//
 
-	const double fFrameRate = (Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50.007 : 60.099;
+	const double fFrameRate = bGb ? GB_FRAMERATE : (Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50.007 : 60.099;
 	const Uint32 uTargetQueue = SAMPLE_RATE / 15 * 4;	// ~66ms of stereo 16-bit audio, in bytes
 	const double fTicksPerFrame = (double)SDL_GetPerformanceFrequency() / fFrameRate;
 	double fNextFrame = (double)SDL_GetPerformanceCounter();
@@ -347,14 +364,14 @@ int main(int argc, char **argv)
 				{
 				case SDL_SCANCODE_ESCAPE: bQuit = TRUE; break;
 				case SDL_SCANCODE_P:      bPaused = !bPaused; break;
-				case SDL_SCANCODE_F1:     Snes.SoftReset(); break;
+				case SDL_SCANCODE_F1:     pSystem->SoftReset(); break;
 				case SDL_SCANCODE_F2:
 					{
-						Int32 nStateSize = Snes.GetStateSize();
+						Int32 nStateSize = pSystem->GetStateSize();
 						if (nStateSize > 0)
 						{
 							std::vector<Uint8> State((size_t)nStateSize);
-							Snes.SaveState(&State[0], nStateSize);
+							pSystem->SaveState(&State[0], nStateSize);
 							printf(_SaveFile(StateFile, &State[0], (Uint32)State.size()) ? "state saved\n" : "cannot save state\n");
 						}
 					}
@@ -363,9 +380,9 @@ int main(int argc, char **argv)
 					{
 						Uint32 nBytes = 0;
 						Uint8 *pState = _LoadFile(StateFile.c_str(), &nBytes);
-						if (pState && Snes.IsStateSizeValid((Int32)nBytes))
+						if (pState && (bGb ? (Int32)nBytes == Gb.GetStateSize() : Snes.IsStateSizeValid((Int32)nBytes)))
 						{
-							Snes.RestoreState(pState, (Int32)nBytes);
+							pSystem->RestoreState(pState, (Int32)nBytes);
 							printf("state loaded\n");
 						}
 						free(pState);
@@ -405,7 +422,7 @@ int main(int argc, char **argv)
 		MixBuffer.m_nFrameSamples = nSamples;
 		MixBuffer.m_Samples.clear();
 
-		Snes.ExecuteFrame(&Input, &Surface, &MixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
+		pSystem->ExecuteFrame(&Input, &Surface, &MixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
 		uFrames++;
 
 		if (uAudio && !bFast && !MixBuffer.m_Samples.empty())
@@ -421,9 +438,9 @@ int main(int argc, char **argv)
 			Surface.Lock();
 			if (SDL_LockTexture(pTexture, NULL, &pPixels, &iPitch) == 0)
 			{
-				for (int y = 0; y < SCREEN_HEIGHT; y++)
+				for (int y = 0; y < iViewHeight; y++)
 				{
-					memcpy((Uint8 *)pPixels + y * iPitch, Surface.GetLinePtr(y), SCREEN_WIDTH * 4);
+					memcpy((Uint8 *)pPixels + y * iPitch, Surface.GetLinePtr(y + iViewY) + iViewX * 4, iViewWidth * 4);
 				}
 				SDL_UnlockTexture(pTexture);
 			}
@@ -454,16 +471,16 @@ int main(int argc, char **argv)
 		}
 
 		// write battery ram when the game changes it (checked about once a second)
-		if (nSramBytes > 0 && (uFrames % 60) == 0 && memcmp(&SavedSram[0], Snes.GetSRAMData(), nSramBytes) != 0)
+		if (nSramBytes > 0 && (uFrames % 60) == 0 && memcmp(&SavedSram[0], pSystem->GetSRAMData(), nSramBytes) != 0)
 		{
-			SavedSram.assign(Snes.GetSRAMData(), Snes.GetSRAMData() + nSramBytes);
+			SavedSram.assign(pSystem->GetSRAMData(), pSystem->GetSRAMData() + nSramBytes);
 			_SaveFile(SramFile, &SavedSram[0], nSramBytes);
 		}
 	}
 
-	if (nSramBytes > 0 && memcmp(&SavedSram[0], Snes.GetSRAMData(), nSramBytes) != 0)
+	if (nSramBytes > 0 && memcmp(&SavedSram[0], pSystem->GetSRAMData(), nSramBytes) != 0)
 	{
-		_SaveFile(SramFile, Snes.GetSRAMData(), nSramBytes);
+		_SaveFile(SramFile, pSystem->GetSRAMData(), nSramBytes);
 	}
 
 	if (pController) SDL_GameControllerClose(pController);

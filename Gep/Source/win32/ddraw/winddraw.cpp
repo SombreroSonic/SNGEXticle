@@ -109,7 +109,7 @@ void DDrawWaitVBlank()
 	//_DDraw_pObject->WaitForVerticalBlank(DDWAITVB_BLOCKBEGIN, NULL);
 }
 
-void DDrawBltFrame(RECT *pDestRect, CDDSurface *pSurface)
+void DDrawBltFrame(RECT *pDestRect, CDDSurface *pSurface, RECT *pSrcRect)
 {
 	LPDIRECTDRAWSURFACE7 pSrc;
 	LPDIRECTDRAWSURFACE7 pDest;
@@ -120,7 +120,7 @@ void DDrawBltFrame(RECT *pDestRect, CDDSurface *pSurface)
 	if (pSrc && pDest)
 	{
 		// blit
-		pDest->Blt(pDestRect, pSrc, NULL, DDBLT_WAIT, NULL);
+		pDest->Blt(pDestRect, pSrc, pSrcRect, DDBLT_WAIT, NULL);
 	}
 }
 

@@ -36,3 +36,5 @@ nvram/
 *.sst
 *.ppm
 *.wav
+*.sav
+*.gst

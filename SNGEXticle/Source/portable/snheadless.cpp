@@ -20,6 +20,12 @@
 //     --loadstate N          load the saved state before frame N (frames from N on then repeat
 //                            the frames from the save on, if the input is the same)
 //
+// Game Boy ROMs (.gb, or any file with a Game Boy header) run on the Game Boy core. For them only:
+//     --serial               print what the game sends over the link cable
+//     --regs                 print the cpu registers at the end
+//     --peek ADDR,BYTES      print memory at the end (hexadecimal)
+//     --time N               the time of day the cartridge's clock starts at (default 0)
+//
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +38,8 @@
 #include "mixbuffer.h"
 #include "snes.h"
 #include "snrom.h"
+#include "gb.h"
+#include "gbrom.h"
 #include "snppucolor.h"
 extern "C" {
 #include "sncpu_c.h"
@@ -167,6 +175,11 @@ static Uint8 *_LoadFile(const char *pFileName, Uint32 *pSize)
 	return pData;
 }
 
+static void _PrintSerial(Uint8 uData)
+{
+	putchar(uData);
+}
+
 static double _Now()
 {
 	return (double)clock() / CLOCKS_PER_SEC;
@@ -183,11 +196,14 @@ int main(int argc, char **argv)
 	int iSaveFrame = -1, iLoadFrame = -1;
 	std::vector<Uint8> State;
 	std::vector<InputEventT> Inputs;
+	Bool bSerial = FALSE, bRegs = FALSE;
+	unsigned uPeekAddr = 0, uPeekBytes = 0;
+	Uint32 uUnixTime = 0;
 	int i, iArg = 2;
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--serial] [--regs] [--peek ADDR,BYTES] [--time N]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
@@ -203,6 +219,10 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--wav")) bWav = TRUE;
 		else if (!strcmp(argv[i], "--nodraw")) bDraw = FALSE;
 		else if (!strcmp(argv[i], "--detmode")) eMode = Emu::System::MODE_ACCURATEDETERMINISTIC;
+		else if (!strcmp(argv[i], "--serial")) bSerial = TRUE;
+		else if (!strcmp(argv[i], "--regs")) bRegs = TRUE;
+		else if (!strcmp(argv[i], "--peek") && i + 1 < argc) sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes);
+		else if (!strcmp(argv[i], "--time") && i + 1 < argc) uUnixTime = (Uint32)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
 		else if (!strcmp(argv[i], "--softreset") && i + 1 < argc) SoftResets.push_back(atoi(argv[++i]));
 		else if (!strcmp(argv[i], "--savestate") && i + 1 < argc) iSaveFrame = atoi(argv[++i]);
@@ -252,15 +272,20 @@ int main(int argc, char **argv)
 	// the system and rom objects are large; keep them off the stack
 	static SnesRom Rom;
 	static SnesSystem Snes;
+	static GbRom CartRom;
+	static GbSystem Gb;
+	Bool bGb = GbRom::IsGbFileName(pRomFile) || GbRom::IsGbRom(pRomData, nRomBytes);
+	Emu::System *pSystem = bGb ? (Emu::System *)&Gb : (Emu::System *)&Snes;
+	Emu::Rom *pRom = bGb ? (Emu::Rom *)&CartRom : (Emu::Rom *)&Rom;
 	static CRenderSurface Surface;
 	static CHeadlessMixBuffer MixBuffer;
 	static SNPPUColorCalibT ColorCalib = {0.9f, 15.0f, 0.2f};
 
 	CMemFileIO FileIO;
 	FileIO.Open(pRomData, nRomBytes);
-	if (Rom.LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
+	if (pRom->LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
 	{
-		fprintf(stderr, "'%s' is not a valid SNES rom\n", pRomFile);
+		fprintf(stderr, "'%s' is not a valid %s rom\n", pRomFile, bGb ? "Game Boy" : "SNES");
 		return 1;
 	}
 
@@ -268,9 +293,11 @@ int main(int argc, char **argv)
 	SNSPCSetExecuteFunc(SNSPCExecute_C);
 	SNPPUColorCalibrate(&ColorCalib);
 
-	Snes.SetRom(&Rom);
-	Snes.Reset();
-	printf("title: %.21s\n", Rom.GetRomTitle() ? Rom.GetRomTitle() : "?");
+	pSystem->SetRom(pRom);
+	Gb.SetUnixTime(uUnixTime);		// repeatable runs
+	if (bSerial) Gb.SetSerialFunc(_PrintSerial);
+	pSystem->Reset();
+	printf("title: %.21s\n", pRom->GetRomTitle() ? pRom->GetRomTitle() : "?");
 
 	Surface.Alloc(256, 240, PixelFormatGetByEnum(PIXELFORMAT_BGRA8));
 	MixBuffer.m_bKeep = bWav;
@@ -278,7 +305,15 @@ int main(int argc, char **argv)
 	Emu::SysInputT Input;
 	double fStart = _Now();
 	Uint32 uSampleFrac = 0;
-	Uint32 uFrameRate = (Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50 : 60;
+	Uint32 uFrameRate = (!bGb && Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50 : 60;
+	Uint32 uFrameSamples = SAMPLE_RATE;
+
+	if (bGb)
+	{
+		// 59.73 Hz: seconds and frames in clocks
+		uFrameRate    = 4194304;
+		uFrameSamples = SAMPLE_RATE * 70224u;
+	}
 
 	for (int iFrame = 0; iFrame < nFrames; iFrame++)
 	{
@@ -293,18 +328,18 @@ int main(int argc, char **argv)
 		for (e = 1; e < EMUSYS_DEVICE_NUM; e++) Input.uPad[e] = EMUSYS_DEVICE_DISCONNECTED;
 
 		// samples for this frame, spreading the remainder evenly
-		uSampleFrac += SAMPLE_RATE;
+		uSampleFrac += uFrameSamples;
 		MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
 		uSampleFrac %= uFrameRate;
 
-		for (e = 0; e < SoftResets.size(); e++) if (SoftResets[e] == iFrame) Snes.SoftReset();
+		for (e = 0; e < SoftResets.size(); e++) if (SoftResets[e] == iFrame) pSystem->SoftReset();
 		if (iFrame == iSaveFrame)
 		{
-			State.assign(Snes.GetStateSize(), 0);
-			Snes.SaveState(&State[0], (Int32)State.size());
+			State.assign(pSystem->GetStateSize(), 0);
+			pSystem->SaveState(&State[0], (Int32)State.size());
 		}
-		if (iFrame == iLoadFrame && !State.empty()) Snes.RestoreState(&State[0], (Int32)State.size());
-		Snes.ExecuteFrame(&Input, bDraw ? &Surface : NULL, &MixBuffer, eMode);
+		if (iFrame == iLoadFrame && !State.empty()) pSystem->RestoreState(&State[0], (Int32)State.size());
+		pSystem->ExecuteFrame(&Input, bDraw ? &Surface : NULL, &MixBuffer, eMode);
 
 		for (e = 0; e < Shots.size(); e++) if (Shots[e] == iFrame) bShot = TRUE;
 
@@ -348,6 +383,18 @@ int main(int argc, char **argv)
 	double fSeconds = _Now() - fStart;
 	if (bHash) printf("audio %016llx\n", (unsigned long long)MixBuffer.m_uHash);
 	printf("%d frames in %.3fs = %.1f fps\n", nFrames, fSeconds, fSeconds > 0 ? nFrames / fSeconds : 0.0);
+
+	if (bGb && bRegs)
+	{
+		const GbCpuRegsT *pRegs = Gb.GetCpuRegs();
+		printf("regs A=%02X F=%02X B=%02X C=%02X D=%02X E=%02X H=%02X L=%02X SP=%04X PC=%04X\n", pRegs->A, pRegs->F,
+			pRegs->B, pRegs->C, pRegs->D, pRegs->E, pRegs->H, pRegs->L, pRegs->SP, pRegs->PC);
+	}
+	if (bGb && uPeekBytes)
+	{
+		for (unsigned u = 0; u < uPeekBytes; u++) printf("%02X ", Gb.Peek(uPeekAddr + u));
+		printf("\n");
+	}
 
 	if (bWav)
 	{

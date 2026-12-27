@@ -25,6 +25,7 @@ extern "C" unsigned char msx[];
 static unsigned int _ALIGN(16) _GuList[64 * 1024];
 static Uint32 _ALIGN(64) _Texture[PSPVIDEO_TEX_W * PSPVIDEO_TEX_H];
 static Uint32 _uDrawOffset;		// VRAM offset of the back buffer
+static Int32 _iSrcX = 0, _iSrcY = 0, _iSrcW = 256, _iSrcH = 224;	// the picture within the texture
 
 // the finished frame, built by the GPU when some lines are 8-bit: after the two frame buffers
 #define COMPOSE_OFFSET	(2 * FRAME_BYTES)
@@ -172,13 +173,37 @@ Uint32 *PspVideoGetTexture()
 	return _Texture;
 }
 
-static void _GetRect(PspScaleE eScale, Int32 iLines, Int32 *piX, Int32 *piY, Int32 *piW, Int32 *piH)
+void PspVideoSetSource(Int32 iX, Int32 iY, Int32 iW, Int32 iH)
+{
+	_iSrcX = iX;
+	_iSrcY = iY;
+	_iSrcW = iW;
+	_iSrcH = iH;
+}
+
+// smoothing mixes in the texels next to the picture's edges: make them equal to the edges
+static void _ExtendEdges()
+{
+	Int32 iTop = _iSrcY, iBottom = _iSrcY + _iSrcH, y;
+
+	if (_iSrcW == PSPVIDEO_TEX_W) return;
+	for (y = iTop; y < iBottom; y++)
+	{
+		Uint32 *pLine = _Texture + y * PSPVIDEO_TEX_W + _iSrcX;
+		pLine[-1] = pLine[0];
+		pLine[_iSrcW] = pLine[_iSrcW - 1];
+	}
+	memcpy(_Texture + (iTop - 1) * PSPVIDEO_TEX_W, _Texture + iTop * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
+	memcpy(_Texture + iBottom * PSPVIDEO_TEX_W, _Texture + (iBottom - 1) * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
+}
+
+static void _GetRect(PspScaleE eScale, Int32 *piX, Int32 *piY, Int32 *piW, Int32 *piH)
 {
 	Int32 iW, iH;
 	switch (eScale)
 	{
-	case PSPSCALE_1X:		iW = 256; iH = iLines; break;
-	case PSPSCALE_FIT:		iW = (256 * PSPVIDEO_SCREEN_H + iLines / 2) / iLines; iH = PSPVIDEO_SCREEN_H; break;
+	case PSPSCALE_1X:		iW = _iSrcW; iH = _iSrcH; break;
+	case PSPSCALE_FIT:		iW = (_iSrcW * PSPVIDEO_SCREEN_H + _iSrcH / 2) / _iSrcH; iH = PSPVIDEO_SCREEN_H; break;
 	case PSPSCALE_ASPECT:	iW = PSPVIDEO_SCREEN_H * 4 / 3; iH = PSPVIDEO_SCREEN_H; break;
 	default:				iW = PSPVIDEO_SCREEN_W; iH = PSPVIDEO_SCREEN_H; break;
 	}
@@ -291,13 +316,18 @@ const Uint32 *PspVideoReadFrame(Int32 iLines)
 	return (const Uint32 *)(0x44000000 + COMPOSE_OFFSET);
 }
 
-void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
+void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
 {
-	Int32 iX, iY, iW, iH, iSlice;
+	Int32 iX, iY, iW, iH, iSlice, iLines = _iSrcY + _iSrcH;
 
 	PspMeBlendFinish();
+	if (_iSrcX > 0)
+	{
+		_ExtendEdges();
+		iLines++;
+	}
 	_WritebackFrame(iLines);
-	_GetRect(eScale, iLines, &iX, &iY, &iW, &iH);
+	_GetRect(eScale, &iX, &iY, &iW, &iH);
 
 	sceGuStart(GU_DIRECT, _GuList);
 	if (_Lines.bAny8) _Compose(iLines);
@@ -329,17 +359,18 @@ void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
 	sceGuTexFlush();
 
 	// draw in 64 texel wide strips: much faster for the texture cache than one quad
-	for (iSlice = 0; iSlice < 256; iSlice += 64)
+	for (iSlice = 0; iSlice < _iSrcW; iSlice += 64)
 	{
+		Int32 iSliceEnd = (iSlice + 64 < _iSrcW) ? iSlice + 64 : _iSrcW;
 		TexVertexT *pV = (TexVertexT *)sceGuGetMemory(2 * sizeof(TexVertexT));
-		pV[0].u = iSlice;
-		pV[0].v = 0;
-		pV[0].x = iX + (iSlice * iW) / 256;
+		pV[0].u = _iSrcX + iSlice;
+		pV[0].v = _iSrcY;
+		pV[0].x = iX + (iSlice * iW) / _iSrcW;
 		pV[0].y = iY;
 		pV[0].z = 0;
-		pV[1].u = iSlice + 64;
-		pV[1].v = iLines;
-		pV[1].x = iX + ((iSlice + 64) * iW) / 256;
+		pV[1].u = _iSrcX + iSliceEnd;
+		pV[1].v = _iSrcY + _iSrcH;
+		pV[1].x = iX + (iSliceEnd * iW) / _iSrcW;
 		pV[1].y = iY + iH;
 		pV[1].z = 0;
 		sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, pV);

@@ -4,6 +4,7 @@
 
 #include "window.h"
 #include "snes.h"
+#include "gb.h"
 #include "snstate.h"
 #include "ddsurface.h"
 #include "wavfile.h"
@@ -22,6 +23,9 @@ enum SnesWinStateE
 class CSnesWin : public CGepWin
 {
 	SnesSystem		m_Snes;
+	GbSystem		m_Gb;
+	Bool			m_bGb;			// the loaded game is for the Game Boy
+	Emu::System		*m_pSystem;		// what runs the loaded game
 
 
 	SnesStateT		m_State;
@@ -56,6 +60,7 @@ public:
 
 	void SetName(Char *pName);
 	Char *GetName() {return m_Name;}
+	Bool IsRomLoaded();
 
 	Bool LoadRom(char *pFilePath);
 	void FreeRom();

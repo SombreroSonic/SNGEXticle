@@ -17,6 +17,7 @@
 #include "inputdevice.h"
 #include "snesmemview.h"
 #include "snppucolor.h"
+#include "gbrom.h"
 #include "emumovie.h"
 #include "sndebug.h"
 extern "C"
@@ -39,6 +40,7 @@ static Char _SnesWin_AppName[]="SNGEXticle";
 Emu::MovieClip *s_pMovieClip;
 
 static SnesRom			m_Rom;
+static GbRom			m_GbRom;
 static CDDSurface		m_DDSurface;
 
 #include <chrono>
@@ -117,7 +119,20 @@ void CSnesWin::OnPaint()
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.left);
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.right);
 
-	DDrawBltFrame(&DestRect, &m_DDSurface);
+	if (m_bGb)
+	{
+		// the Game Boy's picture is in the middle of the surface: with a narrow border left and
+		// right it has the shape of the window
+		RECT SrcRect;
+		SrcRect.left   = GB_FRAME_X - 2;
+		SrcRect.right  = GB_FRAME_X + GB_SCREEN_WIDTH + 2;
+		SrcRect.top    = GB_FRAME_Y;
+		SrcRect.bottom = GB_FRAME_Y + GB_SCREEN_HEIGHT;
+		DDrawBltFrame(&DestRect, &m_DDSurface, &SrcRect);
+	} else
+	{
+		DDrawBltFrame(&DestRect, &m_DDSurface);
+	}
 }
 
 void CSnesWin::OnMenuCommand(Uint32 uCmd)
@@ -156,7 +171,7 @@ void CSnesWin::OnMenuCommand(Uint32 uCmd)
             s_pMovieClip->PlayEnd();
         }
 
-        if (m_Rom.IsLoaded())
+        if (IsRomLoaded() && !m_bGb)
         {
             s_pMovieClip->PlayBegin(&m_Snes);
             ConPrint("Movie: Play Begin\n");
@@ -175,7 +190,7 @@ void CSnesWin::OnMenuCommand(Uint32 uCmd)
             s_pMovieClip->PlayEnd();
         }
 
-        if (m_Rom.IsLoaded())
+        if (IsRomLoaded() && !m_bGb)
         {
             s_pMovieClip->RecordBegin(&m_Snes);
             ConPrint("Movie: Record Begin\n");
@@ -313,6 +328,11 @@ static SNPPUColorCalibT _ColorCalib =
 
 CSnesWin::CSnesWin()
 {
+	// (the window is painted while it is created)
+	m_bGb = FALSE;
+	m_pSystem = &m_Snes;
+	m_eState = SNESWIN_STATE_IDLE;
+
 	Create(_SnesWin_ClassName, _SnesWin_AppName, WS_OVERLAPPEDWINDOW & (~WS_SIZEBOX) & (~WS_MAXIMIZEBOX), MAKEINTRESOURCE(IDR_MENU1));
 	CreateStatusBar();
 
@@ -331,7 +351,6 @@ CSnesWin::CSnesWin()
 	m_pDevice[4] = NULL;
 	
 	m_Snes.Reset();
-	m_eState = SNESWIN_STATE_IDLE;
 
 	SNPPUColorCalibrate(&_ColorCalib);
 
@@ -435,7 +454,7 @@ void CSnesWin::Process()
 	{
 		lastTime = currTime;
 
-		if (m_Rom.IsLoaded())
+		if (IsRomLoaded())
 		{
 			if (m_eState == SNESWIN_STATE_RUN || m_eState == SNESWIN_STATE_STEPFRAME)
 			{
@@ -557,7 +576,7 @@ void CSnesWin::Process()
 				//	SNCPUSetExecuteFunc(SNCPUExecute_9X);
 				SNSPCSetExecuteFunc(SNSPCExecute_C);
 				//SNSPCSetExecuteFunc(SNSPCExecute_9X);
-				m_Snes.ExecuteFrame(&Input, &m_DDSurface, pMixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
+				m_pSystem->ExecuteFrame(&Input, &m_DDSurface, pMixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
 #endif
 
 
@@ -584,7 +603,7 @@ void CSnesWin::ScreenShot()
 	// write frame to file
 	Char Path[PATH_MAX];
 
-	if (m_Rom.IsLoaded())
+	if (IsRomLoaded())
 	{
 		do
 		{
@@ -628,7 +647,13 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 		return FALSE;
 	}
 
-	eRomError = m_Rom.LoadRom(&FileIO);
+	// a Game Boy cartridge is known by its header, whatever the file is called
+	Uint8 Header[0x150];
+	Bool bGb = GbRom::IsGbFileName(Path);
+	if (!bGb && FileIO.Read(Header, sizeof(Header)) == sizeof(Header)) bGb = GbRom::IsGbRom(Header, 0x8000);
+	FileIO.Seek(0, SEEK_SET);
+
+	eRomError = bGb ? m_GbRom.LoadRom(&FileIO) : m_Rom.LoadRom(&FileIO);
 	if (eRomError != Emu::Rom::LOADERROR_NONE)
 	{
 		ConError("ERROR: Cannot load rom %s (error %d)\n", Path, eRomError);
@@ -638,7 +663,9 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	FileIO.Close();
 
 	// set rom
-	m_Snes.SetRom(&m_Rom);
+	m_bGb     = bGb;
+	m_pSystem = bGb ? (Emu::System *)&m_Gb : (Emu::System *)&m_Snes;
+	m_pSystem->SetRom(bGb ? (Emu::Rom *)&m_GbRom : (Emu::Rom *)&m_Rom);
 
 	// get rom name
 	PathGetFileName(m_Name, Path);
@@ -651,7 +678,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	sprintf(Title, "%s - %s", m_Name, _SnesWin_AppName);
 	SetTitle(Title);
 
-	m_Snes.Reset();
+	m_pSystem->Reset();
 	//m_Mixer.Reset();
 	//DSoundSetMixer(&m_Mixer);
 
@@ -679,6 +706,12 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 #endif
 
 	SNRomVideoE romtype = getCartInfo();
+	if (m_bGb)
+	{
+		FPS = NTSCFPS;
+		maxPeriod = std::chrono::microseconds(GB_FRAMEUS);
+	}
+	else
 	if (romtype == SNROM_VIDEO_NTSC)
 	{
 		FPS = NTSCFPS;
@@ -705,6 +738,10 @@ void CSnesWin::FreeRom()
 	m_WavFile.Close();
 
 	m_Snes.SetRom(NULL);
+	m_Gb.SetRom(NULL);
+	m_GbRom.Unload();
+	m_bGb = FALSE;
+	m_pSystem = &m_Snes;
 	//m_Rom.Unload();
 	m_DDSurface.Clear();
 
@@ -732,7 +769,7 @@ void CSnesWin::OpenRomDlg()
 	ofn.hwndOwner = GetWnd();
 	ofn.lpstrFile = szFile;
 	ofn.nMaxFile = sizeof(szFile);
-	ofn.lpstrFilter = "SNES Roms\0*.SMC;*.FIG;*.SFC\0";
+	ofn.lpstrFilter = "SNES and Game Boy Roms\0*.SMC;*.FIG;*.SFC;*.SWC;*.GB;*.GBC\0SNES Roms\0*.SMC;*.FIG;*.SFC;*.SWC\0Game Boy Roms\0*.GB;*.GBC\0";
 	ofn.nFilterIndex = 1;
 	ofn.lpstrFileTitle = NULL;
 	ofn.nMaxFileTitle = 0;
@@ -787,18 +824,23 @@ void CSnesWin::DumpSPCMem()
 }
 
 
+// a rom that was closed stays in m_Rom, but it is not running
+Bool CSnesWin::IsRomLoaded()
+{
+	return m_eState != SNESWIN_STATE_IDLE;
+}
+
 void CSnesWin::SaveBRAM()
 {
-	if (m_Rom.IsLoaded() && m_Rom.GetSRAMBytes() > 0)
+	Int32 nBytes = IsRomLoaded() ? m_pSystem->GetSRAMBytes() : 0;
+
+	if (nBytes > 0)
 	{
 		Char Path[PATH_MAX];
-		Uint8 *pSRAM;
 
-		pSRAM = m_Snes.GetSRAM();
+		PathResolve(Path, m_Name, m_DirDump, m_bGb ? ".sav" : ".srm");
 
-		PathResolve(Path, m_Name, m_DirDump, ".srm");
-
-		if (FileWriteMem(Path, pSRAM, m_Rom.GetSRAMBytes()))
+		if (FileWriteMem(Path, m_pSystem->GetSRAMData(), nBytes))
 		{
 			ConPrint("SRAM saved: %s\n", Path);
 		}
@@ -807,17 +849,17 @@ void CSnesWin::SaveBRAM()
 
 void CSnesWin::LoadBRAM()
 {
-	if (m_Rom.IsLoaded() && m_Rom.GetSRAMBytes() > 0)
+	Int32 nBytes = IsRomLoaded() ? m_pSystem->GetSRAMBytes() : 0;
+
+	if (nBytes > 0)
 	{
 		Char Path[PATH_MAX];
-		Uint8 *pSRAM;
 
-		pSRAM = m_Snes.GetSRAM();
+		PathResolve(Path, m_Name, m_DirDump, m_bGb ? ".sav" : ".srm");
 
-		PathResolve(Path, m_Name, m_DirDump, ".srm");
-
-		if (FileReadMem(Path, pSRAM, m_Rom.GetSRAMBytes()))
+		if (FileReadMem(Path, m_pSystem->GetSRAMData(), nBytes))
 		{
+			if (m_bGb) m_Gb.LoadSRAM();		// the cartridge's clock
 			ConPrint("SRAM loaded: %s\n", Path);
 		}
 	}
@@ -953,17 +995,17 @@ void CSnesWin::SaveState()
 {
 	Char Path[PATH_MAX];
 
-	if (m_Rom.IsLoaded())
+	if (IsRomLoaded())
 	{
 		// the whole state, with the cartridge chips' state
-		Int32 nBytes = m_Snes.GetStateSize();
+		Int32 nBytes = m_pSystem->GetStateSize();
 		Uint8 *pState = (Uint8 *)malloc(nBytes);
 
-		PathResolve(Path, m_Name, m_DirState, ".sns");
+		PathResolve(Path, m_Name, m_DirState, m_bGb ? ".gst" : ".sns");
 
 		if (pState)
 		{
-			m_Snes.SaveState(pState, nBytes);
+			m_pSystem->SaveState(pState, nBytes);
 
 			if (FileWriteMem(Path, pState, nBytes))
 			{
@@ -978,24 +1020,24 @@ void CSnesWin::RestoreState()
 {
 	Char Path[PATH_MAX];
 
-	if (m_Rom.IsLoaded())
+	if (IsRomLoaded())
 	{
 		// the whole state, or a state saved before the chips' state was added
-		Int32 nBytes = m_Snes.GetStateSize();
+		Int32 nBytes = m_pSystem->GetStateSize();
 		Uint8 *pState = (Uint8 *)malloc(nBytes);
 
-		PathResolve(Path, m_Name, m_DirState, ".sns");
+		PathResolve(Path, m_Name, m_DirState, m_bGb ? ".gst" : ".sns");
 
 		if (pState)
 		{
 			if (!FileReadMem(Path, pState, nBytes))
 			{
-				nBytes = sizeof(SnesStateT);
-				if (!FileReadMem(Path, pState, nBytes)) nBytes = 0;
+				nBytes = m_bGb ? 0 : (Int32)sizeof(SnesStateT);
+				if (nBytes > 0 && !FileReadMem(Path, pState, nBytes)) nBytes = 0;
 			}
 			if (nBytes > 0)
 			{
-				m_Snes.RestoreState(pState, nBytes);
+				m_pSystem->RestoreState(pState, nBytes);
 
 				ConPrint("State loaded from %s\n", Path);
 			}
@@ -1007,21 +1049,21 @@ void CSnesWin::RestoreState()
 
 void CSnesWin::Reset()
 {
-	if (m_Rom.IsLoaded())
+	if (IsRomLoaded())
 	{
 		SaveBRAM();
-		m_Snes.Reset();
-		ConPrint("SNES Reset\n");
+		m_pSystem->Reset();
+		ConPrint("Reset\n");
 		LoadBRAM();
 	}
 }
 
 void CSnesWin::SoftReset()
 {
-	if (m_Rom.IsLoaded())
+	if (IsRomLoaded())
 	{
-		m_Snes.SoftReset();
-		ConPrint("SNES Reset (soft)\n");
+		m_pSystem->SoftReset();
+		ConPrint("Reset (soft)\n");
 	}
 }
 

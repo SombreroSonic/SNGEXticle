@@ -16,7 +16,7 @@
 enum PspScaleE
 {
 	PSPSCALE_1X,		// 256x224, pixel exact
-	PSPSCALE_FIT,		// 310x272, square pixels
+	PSPSCALE_FIT,		// 310x272, square pixels (Game Boy: 302x272)
 	PSPSCALE_ASPECT,	// 362x272, 4:3 like a television
 	PSPSCALE_FULL,		// 480x272, stretched
 
@@ -37,6 +37,10 @@ Uint32	*PspVideoGetTexture();
 void	PspVideoSetGpuPalette(Bool bEnable);
 Bool	PspVideoGetGpuPalette();
 
+// the part of the texture that is the picture (default: 256x224 at 0,0). It is shown when a frame is
+// drawn; whatever is around it is not
+void	PspVideoSetSource(Int32 iX, Int32 iY, Int32 iW, Int32 iH);
+
 // call before the emulator renders a frame that will be drawn
 void	PspVideoBeginFrame();
 
@@ -44,9 +48,9 @@ void	PspVideoBeginFrame();
 // (256 pixels per line, RGBA8; uncached)
 const Uint32 *PspVideoReadFrame(Int32 iLines);
 
-// draws the emulator frame (iLines visible lines) into the back buffer;
+// draws the emulator frame into the back buffer;
 // bDim darkens it (used as the menu background)
-void	PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim);
+void	PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim);
 
 // clears the back buffer
 void	PspVideoClear(Uint32 uColor);
