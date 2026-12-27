@@ -74,6 +74,9 @@
     <ClCompile Include="..\..\Source\common\gbsgb.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Source\common\gbsnes.cpp">
+      <Filter>Source Files\Snes</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Source\common\snrom.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
@@ -200,6 +203,9 @@
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\gbrom.h">
+      <Filter>Source Files\Snes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\gbsnes.h">
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\snrom.h">

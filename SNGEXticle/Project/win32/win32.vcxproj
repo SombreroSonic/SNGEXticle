@@ -214,6 +214,7 @@
     <ClCompile Include="..\..\Source\common\gbppu.cpp" />
     <ClCompile Include="..\..\Source\common\gbrom.cpp" />
     <ClCompile Include="..\..\Source\common\gbsgb.cpp" />
+    <ClCompile Include="..\..\Source\common\gbsnes.cpp" />
     <ClCompile Include="..\..\Source\common\snrom.cpp" />
     <ClCompile Include="..\..\Source\common\snspc.c">
       <CompileAs Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">CompileAsC</CompileAs>
@@ -264,6 +265,7 @@
     <ClInclude Include="..\..\Source\common\snqueue.h" />
     <ClInclude Include="..\..\Source\common\gb.h" />
     <ClInclude Include="..\..\Source\common\gbrom.h" />
+    <ClInclude Include="..\..\Source\common\gbsnes.h" />
     <ClInclude Include="..\..\Source\common\snrom.h" />
     <ClInclude Include="..\..\Source\common\snspc.h" />
     <ClInclude Include="..\..\Source\common\snspcbrr.h" />

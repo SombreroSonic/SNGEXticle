@@ -44,7 +44,10 @@ void SnesSystem::SyncSPC(Int32 uExtra)
         PROF_LEAVE("SNSpcExecute");
 
 #if SNSPCIO_WRITEQUEUE
-        m_SpcIO.SyncQueueAll();
+        // The sound cpu stops before an instruction that would run past the end. Writes that are
+        // later than that must wait: it would miss the first of two writes to the same port, which
+        // some games send just far enough apart (Bubsy II hung on its title screen now and then)
+        m_SpcIO.SyncQueue(SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_FRAME));
 #endif
     }
 
@@ -292,6 +295,9 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 				{
 					// sync spc immediately, this causes it to "catch up" so we can perform the write
 					pSnes->SyncSPC(SNES_SPCWRITE_LATENCY);
+					#if SNSPCIO_WRITEQUEUE
+					pSnes->m_SpcIO.SyncQueueAll();
+					#endif
 
 					// perform write to spc
 					pSnes->m_SpcIO.m_Regs.apu_w[uAddr & 3] =  uData;
@@ -666,6 +672,27 @@ void SNCPU_TRAPFUNC SnesSystem::WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	pSRAM[uAddr & (pSnes->m_uSramSize-1)] = uData;
 }
 
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadPort(SNCpuT *pCpu, Uint32 uAddr)
+{
+	return ((SnesSystem *)pCpu->pUserData)->m_pPort->ReadPort(uAddr);
+}
+
+void SNCPU_TRAPFUNC SnesSystem::WritePort(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
+{
+	((SnesSystem *)pCpu->pUserData)->m_pPort->WritePort(uAddr, uData);
+}
+
+void SnesSystem::SetPort(ISnesPort *pPort)
+{
+	m_pPort = pPort;
+	for (Uint32 uBank = 0; uBank < 0x100; uBank++)
+	{
+		if ((uBank & 0x7F) >= 0x40) continue;
+		SNCPUSetBank(&m_Cpu, (uBank << 16) | 0x6000, 0x2000, NULL, FALSE);
+		SNCPUSetTrap(&m_Cpu, (uBank << 16) | 0x6000, 0x2000, pPort ? ReadPort : ReadMem, pPort ? WritePort : WriteMem);
+	}
+}
+
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadOBC1(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
@@ -740,6 +767,7 @@ void SNCPU_TRAPFUNC SnesSystem::WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 SnesSystem::SnesSystem()
 {
 	m_pRom			= NULL;
+	m_pPort			= NULL;
 	m_pCoproc		= NULL;
 	m_iCoprocTime	= 0;
 	m_uGsuWaitPC	= 0xFFFFFFFF;
@@ -868,6 +896,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	m_pDsp = NULL;
 #endif 
 	m_pCoproc = NULL;
+	m_pPort = NULL;
 	m_bSdd1 = FALSE;
 	m_bObc1 = FALSE;
 	m_DMAC.SetSdd1(NULL);
@@ -1291,6 +1320,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 
 	SyncPPU();
 	SyncSPC();
+	#if SNSPCIO_WRITEQUEUE
+	// the time stamps are relative to the frame, and states do not contain the queue
+	m_SpcIO.SyncQueueAll();
+	#endif
 
 	// update spc timers
 	SNSpcTimerSync(&m_SpcIO.m_Regs.spc_timer[0], SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_TOTAL));

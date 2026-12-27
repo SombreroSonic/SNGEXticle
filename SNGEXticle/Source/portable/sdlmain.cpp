@@ -384,7 +384,7 @@ int main(int argc, char **argv)
 					{
 						Uint32 nBytes = 0;
 						Uint8 *pState = _LoadFile(StateFile.c_str(), &nBytes);
-						if (pState && (bGb ? (Int32)nBytes == Gb.GetStateSize() : Snes.IsStateSizeValid((Int32)nBytes)))
+						if (pState && (bGb ? Gb.IsStateSizeValid((Int32)nBytes) : Snes.IsStateSizeValid((Int32)nBytes)))
 						{
 							pSystem->RestoreState(pState, (Int32)nBytes);
 							printf("state loaded\n");
@@ -449,7 +449,7 @@ int main(int argc, char **argv)
 				SDL_UnlockTexture(pTexture);
 			}
 			Surface.Unlock();
-			const SDL_Rect NewView = (bGb && !Gb.HasSgbBorder()) ? GbView : FullView;
+			const SDL_Rect NewView = (bGb && !Gb.HasSgbBorder() && !Gb.IsSnesPicture()) ? GbView : FullView;
 			if (NewView.w != View.w)
 			{
 				View = NewView;

@@ -417,10 +417,11 @@ static std::string _SaveDir()
 	return Dir + "/";
 }
 
-// the part of the output that is shown: a Super Game Boy's border only if there is one
+// the part of the output that is shown: a Super Game Boy's border only if there is one, but always the
+// whole picture of a program on its SNES
 static void _UpdateView()
 {
-	if (_bGb && !(_Settings.bSgbBorder && _Gb.HasSgbBorder()))
+	if (_bGb && !(_Settings.bSgbBorder && _Gb.HasSgbBorder()) && !_Gb.IsSnesPicture())
 		PspVideoSetSource(GB_FRAME_X, GB_FRAME_Y, GB_SCREEN_WIDTH, GB_SCREEN_HEIGHT);
 	else
 		PspVideoSetSource(0, 0, 256, SCREEN_LINES);
@@ -508,7 +509,7 @@ static Bool _LoadState(int iSlot)
 	Uint32 nBytes = 0;
 	Uint8 *pState = _LoadFile(_StatePath(iSlot).c_str(), &nBytes);
 	Bool bOk = FALSE;
-	if (pState && _bGb && (Int32)nBytes == _Gb.GetStateSize())
+	if (pState && _bGb && _Gb.IsStateSizeValid((Int32)nBytes))
 	{
 		_Gb.RestoreState(pState, (Int32)nBytes);
 		bOk = TRUE;

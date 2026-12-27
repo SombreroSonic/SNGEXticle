@@ -320,11 +320,16 @@ version and `snheadless`, add `--sgb`.
   are shared.
 
 The adapter's software is not emulated: its functions are written anew here, from Pan Docs, and no file
-of the adapter is needed. So there are no sound effects or music that games play through the SNES, no
-SNES program code from games, and none of the adapter's own borders, colours or menus. The speed is that
-of the Super Game Boy 2, which is a Game Boy's; the first Super Game Boy is 2.4% faster.
+of the adapter is needed. So there are no sound effects or music that games play with the adapter's own
+sounds, and none of its borders, colours or menus. The speed is that of the Super Game Boy 2, which is a
+Game Boy's; the first Super Game Boy is 2.4% faster.
 
-Tested with Donkey Kong and Pokemon Yellow. The two joypad tests of SameSuite pass, and 93 of 94 tests of
+A game can also send a program for the SNES itself, with its own picture and music: the arcade mode of
+Space Invaders does. The SNES then runs next to the Game Boy, with a small firmware written for
+SNGEXticle in place of the adapter's (`gbsnes.cpp`). On the PSP this takes more time: 94 fps with the
+Media Engine and 84 without, in PPSSPP at 333 MHz.
+
+Tested with Donkey Kong, Pokemon Yellow and Space Invaders. The two joypad tests of SameSuite pass, and 93 of 94 tests of
 the Mooneye suite for this console: the other is for the first Super Game Boy.
 
 ## Cartridge coprocessors
@@ -351,5 +356,13 @@ instruction, takes Star Fox from 54 to 65 fps.
 - SNESticle: Icer Addis, 1997-2004 ([source](https://github.com/iaddis/SNESticle)), MIT licence
   (see `LICENSE`).
 - Modern Windows build: [tmaul](https://github.com/tmaul/SNESticle) and contributors.
+- zlib 1.1.3, used to read compressed ROMs: Jean-loup Gailly and Mark Adler, zlib licence (see
+  `Gep/Source/common/zlib/zlib.h`).
 - libmecore, used to run code on the PSP's Media Engine: mcidclan, MIT licence
   (see `licenses/libmecore-MIT.txt`).
+
+Apart from SNESticle, on which it is based, SNGEXticle contains no code from other emulators, and it
+contains no console firmware. The start-up program of the
+sound CPU (`snspcrom.c`) and the Super Game Boy's firmware are our own, written to the documented
+protocols. Tables that hardware documentation prescribes, such as those of the S-DD1, are necessarily the
+same in every emulator.

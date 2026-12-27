@@ -69,7 +69,7 @@ void SNSpcIO::SyncQueueAll()
 	m_Queue.Reset();
 }
 
-inline void SNSpcIO::SyncQueue(Uint32 uCycle)
+void SNSpcIO::SyncQueue(Uint32 uCycle)
 {
 	SNQueueElementT *pElement;
 

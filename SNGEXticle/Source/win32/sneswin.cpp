@@ -119,7 +119,7 @@ void CSnesWin::OnPaint()
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.left);
 	ClientToScreen(GetWnd(), (LPPOINT)&DestRect.right);
 
-	if (m_bGb && !m_Gb.HasSgbBorder())
+	if (m_bGb && !m_Gb.HasSgbBorder() && !m_Gb.IsSnesPicture())
 	{
 		// the Game Boy's picture is in the middle of the surface: with a narrow border left and
 		// right it has the shape of the window
@@ -1043,20 +1043,25 @@ void CSnesWin::RestoreState()
 
 	if (IsRomLoaded())
 	{
-		// the whole state, or a state saved before the chips' state was added
-		Int32 nBytes = m_pSystem->GetStateSize();
-		Uint8 *pState = (Uint8 *)malloc(nBytes);
+		// states have more than one valid size
+		Int32 nBytes = 0;
+		Uint8 *pState = NULL;
+		FILE *pFile;
 
 		PathResolve(Path, m_Name, m_DirState, m_bGb ? (m_Gb.IsSgb() ? ".sgs" : ".gst") : ".sns");
 
+		pFile = fopen(Path, "rb");
+		if (pFile)
+		{
+			fseek(pFile, 0, SEEK_END);
+			nBytes = (Int32)ftell(pFile);
+			fclose(pFile);
+		}
+		if (nBytes > 0 && (m_bGb ? m_Gb.IsStateSizeValid(nBytes) : m_Snes.IsStateSizeValid(nBytes))) pState = (Uint8 *)malloc(nBytes);
+
 		if (pState)
 		{
-			if (!FileReadMem(Path, pState, nBytes))
-			{
-				nBytes = m_bGb ? 0 : (Int32)sizeof(SnesStateT);
-				if (nBytes > 0 && !FileReadMem(Path, pState, nBytes)) nBytes = 0;
-			}
-			if (nBytes > 0)
+			if (FileReadMem(Path, pState, nBytes))
 			{
 				m_pSystem->RestoreState(pState, nBytes);
 

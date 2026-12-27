@@ -31,6 +31,15 @@ extern "C" {
 #include "snsdd1.h"
 #include "snobc1.h"
 
+// a cartridge with registers of its own at $6000-$7FFF in banks $00-$3F and $80-$BF
+class ISnesPort
+{
+public:
+	virtual ~ISnesPort() {}
+	virtual Uint8	ReadPort(Uint32 uAddr) = 0;
+	virtual void	WritePort(Uint32 uAddr, Uint8 uData) = 0;
+};
+
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
 
@@ -52,6 +61,10 @@ public:
 
     Uint32	GetFrame() {return m_uFrame;}
     Uint8	*GetSRAM() {return m_SRam;}
+    Uint8	*GetRAM() {return m_Ram;}
+
+    // connects registers to the cartridge that was set last. SetRom removes them
+    void	SetPort(ISnesPort *pPort);
 
     void 	SetRom(class Emu::Rom *pRom);
     void	SetSnesRom(SnesRom *pRom);
@@ -114,6 +127,7 @@ private:
 	SNObc1		m_Obc1;
 
 	SnesRom		*m_pRom;
+	ISnesPort	*m_pPort;
 
 	SnesPPURender	m_PPURender;
 	ISnesPPURender	*m_pPPURender;		// the renderer in use
@@ -136,6 +150,8 @@ private:
 	static Uint8 SNCPU_TRAPFUNC Read4000(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadSRAM(SNCpuT *pCpu, Uint32 uAddr);
+	static Uint8 SNCPU_TRAPFUNC ReadPort(SNCpuT *pCpu, Uint32 uAddr);
+	static void SNCPU_TRAPFUNC  WritePort(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadOBC1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteOBC1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static void SNCPU_TRAPFUNC  WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);

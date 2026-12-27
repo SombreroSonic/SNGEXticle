@@ -201,7 +201,7 @@ public:
 	const SnesPPURegsT *    GetRegs() const                             {return &m_Regs;}
 	SnesOAMT *              GetOAM()                                    {return &m_OAM;}
 	Uint16 *                GetVramPtr(Uint32 uVramAddr)                {return &m_VRAM[uVramAddr & 0x7FFF];}
-	Bool                    IsForceBlank() const                        {return !(m_Regs.inidisp & 0x80);}
+	Bool                    IsForceBlank() const                        {return (m_Regs.inidisp & 0x80) != 0;}
 	Bool                    InVBlank() const                            {return m_bVBlank;}
 	Uint32                  GetIntensity()  const                       {return m_Regs.inidisp & 0xF;}
 

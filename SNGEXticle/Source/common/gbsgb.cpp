@@ -6,9 +6,10 @@
 // through the picture: the adapter reads it from a frame that shows the data as tiles.
 //
 // The commands are carried out directly here; there is no SNES behind them and none of the adapter's
-// own software. So there are no sound effects or music from the SNES (SOUND, SOU_TRN), no program
-// code for it (DATA_SND, DATA_TRN, JUMP), and none of its built-in borders. The speed is that of the
-// Super Game Boy 2, which runs like a Game Boy.
+// own software. So there are no sound effects or music from the SNES (SOUND, SOU_TRN) and none of its
+// built-in borders. The speed is that of the Super Game Boy 2, which runs like a Game Boy.
+//
+// The exception are games that send a program for the SNES (DATA_TRN, JUMP): gbsnes.cpp runs it.
 //
 // Written from Pan Docs (https://gbdev.io/pandocs/, CC0).
 //
@@ -18,6 +19,8 @@
 #include "types.h"
 #include "gb.h"
 #include "gbrom.h"
+#include "gbsnes.h"
+#include "mixbuffer.h"
 #include "rendersurface.h"
 
 #define GBSGB_MAGIC		0x32424753		// "SGB2"
@@ -34,7 +37,10 @@ enum GbSgbCommandE
 	GBSGB_ATTR_CHR = 0x07,
 	GBSGB_PAL_SET  = 0x0A,
 	GBSGB_PAL_TRN  = 0x0B,
+	GBSGB_DATA_SND = 0x0F,
+	GBSGB_DATA_TRN = 0x10,
 	GBSGB_MLT_REQ  = 0x11,
+	GBSGB_JUMP     = 0x12,
 	GBSGB_CHR_TRN  = 0x13,
 	GBSGB_PCT_TRN  = 0x14,
 	GBSGB_ATTR_TRN = 0x15,
@@ -64,8 +70,9 @@ Bool GbSystem::SetSgb(Bool bSgb)
 	{
 		m_pSgb = (GbSgbT *)calloc(1, sizeof(GbSgbT));
 	} else
-	if (!bSgb)
+	if (!bSgb && m_pSgb)
 	{
+		GbSnes::Destroy(m_pSgb->pSnes);
 		free(m_pSgb);
 		m_pSgb = NULL;
 	}
@@ -81,6 +88,7 @@ void GbSystem::SgbReset()
 {
 	GbSgbStateT &G = m_pSgb->State;
 
+	GbSnes::Destroy(m_pSgb->pSnes);
 	memset(m_pSgb, 0, sizeof(*m_pSgb));
 	G.uMagic = GBSGB_MAGIC;
 	G.uBit   = GBSGB_IDLE;
@@ -129,6 +137,7 @@ void GbSystem::SgbWriteLines(Uint8 uOld, Uint8 uNew)
 		// the stop bit
 		G.uBit = GBSGB_IDLE;
 		if (uNew != 0x20) {G.nPackets = 0; break;}
+		if (m_pSgb->pSnes) m_pSgb->pSnes->SendPacket(&G.Packet[G.nPackets * 16]);
 		G.nPackets++;
 		if (G.nPackets >= (G.Packet[0] & 7))
 		{
@@ -290,6 +299,29 @@ void GbSystem::SgbCommand()
 		G.uPlayer &= G.uPlayers;
 		break;
 
+	case GBSGB_DATA_SND:
+		// kept for the case that the game starts a program. An older one for the same place is replaced
+		if (m_pSgb->pSnes) break;
+		{
+			GbSgbSnesT &N = m_pSgb->Snes;
+			for (i = 0; i < N.nSends; i++) if (!memcmp(N.Sends[i], G.Packet, 5)) break;
+			if (i == N.nSends && N.nSends == GBSGB_MAXSENDS) i = 0;
+			if (i < N.nSends)
+			{
+				N.nSends--;
+				memmove(N.Sends[i], N.Sends[i + 1], (N.nSends - i) * sizeof(N.Sends[0]));
+			}
+			memcpy(N.Sends[N.nSends++], G.Packet, sizeof(N.Sends[0]));
+		}
+		break;
+
+	case GBSGB_JUMP:
+		SgbStartSnes();
+		break;
+
+	case GBSGB_DATA_TRN:
+		if (!SgbStartSnes()) break;
+		// fall through
 	case GBSGB_PAL_TRN:
 	case GBSGB_CHR_TRN:
 	case GBSGB_PCT_TRN:
@@ -339,6 +371,9 @@ void GbSystem::SgbVBlank()
 
 	switch (G.uTransfer)
 	{
+	case GBSGB_DATA_TRN:
+		if (m_pSgb->pSnes) m_pSgb->pSnes->SendTransfer(Data);
+		break;
 	case GBSGB_PAL_TRN:
 		memcpy(G.SysPalette, Data, sizeof(G.SysPalette));
 		break;
@@ -452,6 +487,7 @@ void GbSystem::SgbPresent(CRenderSurface *pTarget)
 	Uint32 Screen[4][4], Border[64];
 	Int32 i, j;
 
+	if (IsSnesPicture()) return;		// it was drawn while its frame ran
 	if (!m_pSgb->bBorderDrawn) SgbDrawBorder();
 
 	pTarget->Lock();
@@ -488,6 +524,171 @@ void GbSystem::SgbPresent(CRenderSurface *pTarget)
 		_DrawFrame<Uint16>(pTarget, m_pSgb, pPicture, Screen, Border);
 	}
 	pTarget->Unlock();
+}
+
+//
+// programs on the SNES
+//
+
+Bool GbSystem::IsSnesPicture()
+{
+	return m_pSgb && m_pSgb->pSnes && m_pSgb->pSnes->IsView();
+}
+
+// the command that starts it is also its first packet
+Bool GbSystem::SgbStartSnes()
+{
+	GbSgbSnesT &N = m_pSgb->Snes;
+	Int32 i;
+
+	if (m_pSgb->pSnes) return TRUE;
+	m_pSgb->pSnes = GbSnes::Create();
+	if (!m_pSgb->pSnes) return FALSE;
+	for (i = 0; i < N.nSends; i++)
+	{
+		const Uint8 *pSend = N.Sends[i];
+		m_pSgb->pSnes->WriteRam(pSend[1] | (pSend[2] << 8) | (pSend[3] << 16), pSend + 5, pSend[4] < 11 ? pSend[4] : 11);
+	}
+	N.nSends = 0;
+	N.bSnes  = TRUE;
+	m_pSgb->pSnes->SendPacket(m_pSgb->State.Packet);
+	return TRUE;
+}
+
+// adds the sound of the two consoles
+class CGbSnesMix : public CMixBuffer
+{
+	CMixBuffer	*m_pOut;
+	Uint32		m_uSampleRate, m_nSampleBits, m_nChannels;
+	Int32		m_nSamples;
+	Int32		m_iPos;
+	Int16		m_Mix[2][GB_MAXSAMPLES];
+
+	void Add(Int16 *pMix, const Int16 *pIn, Int32 nSamples)
+	{
+		for (Int32 i = 0; i < nSamples; i++)
+		{
+			Int32 iSum = pMix[i] + pIn[i];
+			pMix[i] = (Int16)(iSum > 32767 ? 32767 : iSum < -32768 ? -32768 : iSum);
+		}
+	}
+
+public:
+	CGbSnesMix(CMixBuffer *pOut)
+	{
+		m_pOut = pOut;
+		m_iPos = 0;
+		pOut->GetFormat(&m_uSampleRate, &m_nSampleBits, &m_nChannels);
+		m_nSamples = pOut->GetOutputSamples();
+		if (m_nSamples > GB_MAXSAMPLES) m_nSamples = GB_MAXSAMPLES;
+		if (m_nSamples < 0) m_nSamples = 0;
+		memset(m_Mix, 0, sizeof(m_Mix));
+	}
+	void Rewind() {m_iPos = 0;}
+	void Send() {if (m_nSamples > 0) m_pOut->OutputSamplesStereo(m_Mix[0], m_Mix[1], m_nSamples);}
+
+	virtual void GetFormat(Uint32 *puSampleRate, Uint32 *pnSampleBits, Uint32 *pnChannels)
+	{
+		*puSampleRate = m_uSampleRate;
+		*pnSampleBits = m_nSampleBits;
+		*pnChannels   = m_nChannels;
+	}
+	virtual Int32 GetOutputSamples() {return m_nSamples;}
+	virtual void OutputSamplesMono(Int16 *pSamples, Int32 nSamples) {OutputSamplesStereo(pSamples, pSamples, nSamples);}
+	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
+	{
+		if (nSamples > m_nSamples - m_iPos) nSamples = m_nSamples - m_iPos;
+		if (nSamples <= 0) return;
+		Add(m_Mix[0] + m_iPos, pLeft, nSamples);
+		Add(m_Mix[1] + m_iPos, pRight, nSamples);
+		m_iPos += nSamples;
+	}
+};
+
+void GbSystem::SgbExecuteFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMixBuffer *pMixBuf, ModeE eMode)
+{
+	GbSnes *pSnes = m_pSgb->pSnes;
+	Bool bView = pSnes->IsView();
+	CMixBuffer Silence;
+	CGbSnesMix Mix(pMixBuf ? pMixBuf : &Silence);
+	CMixBuffer *pMix = pMixBuf ? &Mix : NULL;
+
+	// the firmware asks for a picture that no command has announced
+	if (pSnes->IsWaiting() && !m_pSgb->State.nTransferWait)
+	{
+		m_pSgb->State.uTransfer     = GBSGB_DATA_TRN;
+		m_pSgb->State.nTransferWait = 1;
+	}
+
+	if (pSnes->IsGameHeld())
+	{
+		m_pSgb->bHeld = TRUE;
+		m_uFrame++;
+	} else
+	{
+		if (m_pSgb->bHeld) ResetConsole();
+		m_pSgb->bHeld = FALSE;
+		RunFrame(pInput, bView ? NULL : pTarget, pMix);
+	}
+	Mix.Rewind();
+	pSnes->ExecuteFrame(pInput, (const Uint8 *)m_State.Picture[m_State.uFront], bView ? pTarget : NULL, pMix, eMode);
+	if (pMix) Mix.Send();
+}
+
+Int32 GbSystem::SgbSnesStateSize()
+{
+	return (Int32)(sizeof(GbSgbSnesT) + (m_pSgb->pSnes ? sizeof(GbSnesStateT) : 0));
+}
+
+void GbSystem::SgbSaveSnes(Uint8 *pState)
+{
+	memcpy(pState, &m_pSgb->Snes, sizeof(GbSgbSnesT));
+	if (m_pSgb->pSnes)
+	{
+		// (copied: the ram before it may have any size)
+		GbSnesStateT *pCopy = (GbSnesStateT *)calloc(1, sizeof(GbSnesStateT));
+		if (!pCopy) {pState[0] = FALSE; return;}
+		m_pSgb->pSnes->SaveState(pCopy);
+		memcpy(pState + sizeof(GbSgbSnesT), pCopy, sizeof(GbSnesStateT));
+		free(pCopy);
+	}
+}
+
+// changes nothing if the state is not valid
+Bool GbSystem::SgbRestoreSnes(const Uint8 *pState, Int32 nBytes)
+{
+	GbSgbSnesT Snes;
+	GbSnes *pSnes = NULL;
+
+	memset(&Snes, 0, sizeof(Snes));
+	if (nBytes > 0)
+	{
+		memcpy(&Snes, pState, sizeof(Snes));
+		if (Snes.nSends > GBSGB_MAXSENDS) return FALSE;
+		if (!Snes.bSnes != (nBytes == (Int32)sizeof(Snes))) return FALSE;
+	}
+	if (Snes.bSnes)
+	{
+		GbSnesStateT *pCopy = (GbSnesStateT *)malloc(sizeof(GbSnesStateT));
+		Bool bValid = FALSE;
+		pSnes = GbSnes::Create();
+		if (pCopy && pSnes)
+		{
+			memcpy(pCopy, pState + sizeof(Snes), sizeof(GbSnesStateT));
+			bValid = pSnes->RestoreState(pCopy);
+		}
+		free(pCopy);
+		if (!bValid)
+		{
+			GbSnes::Destroy(pSnes);
+			return FALSE;
+		}
+	}
+	GbSnes::Destroy(m_pSgb->pSnes);
+	m_pSgb->pSnes = pSnes;
+	m_pSgb->Snes  = Snes;
+	m_pSgb->bHeld = pSnes && pSnes->IsGameHeld();
+	return TRUE;
 }
 
 //

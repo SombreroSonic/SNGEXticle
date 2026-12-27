@@ -7,6 +7,7 @@
 #include <time.h>
 #include "types.h"
 #include "gb.h"
+#include "gbsnes.h"
 #include "gbrom.h"
 #include "rendersurface.h"
 #include "mixbuffer.h"
@@ -42,7 +43,7 @@ GbSystem::GbSystem()
 GbSystem::~GbSystem()
 {
 	free(m_pRam);
-	free(m_pSgb);
+	SetSgb(FALSE);
 }
 
 void GbSystem::SetShades(const Uint32 *pRgb)
@@ -96,11 +97,16 @@ void GbSystem::Reset()
 // the console's state when its boot rom hands over to the cartridge
 void GbSystem::SoftReset()
 {
+	if (!m_pRom) return;
+	if (m_pSgb) SgbReset();
+	ResetConsole();
+}
+
+void GbSystem::ResetConsole()
+{
 	GbStateT &S = m_State;
 	Uint32 uUnixTime = S.uUnixTime, uNoise = 1;
 	Int32 i;
-
-	if (!m_pRom) return;
 
 	memset(&S, 0, sizeof(S));
 	S.uUnixTime = uUnixTime;
@@ -118,7 +124,6 @@ void GbSystem::SoftReset()
 		S.Cpu.B = 0x00; S.Cpu.C = 0x14;
 		S.Cpu.D = 0x00; S.Cpu.E = 0x00;
 		S.Cpu.H = 0xC0; S.Cpu.L = 0x60;
-		SgbReset();
 	}
 
 	// work ram is not cleared when the console is turned on. Games must not depend on what is in it;
@@ -309,11 +314,16 @@ void GbSystem::EndFrame()
 
 void GbSystem::ExecuteFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMixBuffer *pMixBuf, ModeE eMode)
 {
+	if (!m_pRom) return;
+	if (m_pSgb && m_pSgb->pSnes) SgbExecuteFrame(pInput, pTarget, pMixBuf, eMode);
+	else RunFrame(pInput, pTarget, pMixBuf);
+}
+
+void GbSystem::RunFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMixBuffer *pMixBuf)
+{
 	GbStateT &S = m_State;
 	Int32 iLength = GB_FRAMECLOCKS;
 	Bool bAligned = TRUE;
-
-	if (!m_pRom) return;
 
 	SetInput(pInput);
 
@@ -420,10 +430,15 @@ Uint8 GbSystem::ReadJoypad()
 {
 	Uint32 uSelect = m_State.Io[GBREG_P1] & 0x30;
 	Uint32 uKeys = 0, uButtons = m_State.uButtons;
-	if (m_pSgb && m_pSgb->State.uPlayer)
+	if (m_pSgb)
 	{
-		uButtons = m_pSgb->State.Buttons[m_pSgb->State.uPlayer];
-		if (uSelect == 0x30) uKeys = m_pSgb->State.uPlayer;		// which joypad it is
+		if (m_pSgb->State.uPlayer)
+		{
+			uButtons = m_pSgb->State.Buttons[m_pSgb->State.uPlayer];
+			if (uSelect == 0x30) uKeys = m_pSgb->State.uPlayer;		// which joypad it is
+		}
+		// a program on the SNES can send the game any buttons, also as an answer
+		if (m_pSgb->pSnes && m_pSgb->pSnes->HasPads()) uButtons = m_pSgb->pSnes->GetButtons(m_pSgb->State.uPlayer);
 	}
 	if (!(uSelect & 0x10)) uKeys |= uButtons & 15;
 	if (!(uSelect & 0x20)) uKeys |= uButtons >> 4;
@@ -1021,18 +1036,31 @@ void GbSystem::LoadSRAM()
 }
 
 //
-// states: GbStateT, the cartridge's clock, its ram, then GbSgbStateT if it is a Super Game Boy
+// states: GbStateT, the cartridge's clock and its ram. For a Super Game Boy also GbSgbStateT,
+// GbSgbSnesT, and GbSnesStateT if the game runs a program on the SNES. States from before there were
+// such programs end with GbSgbStateT
 //
+
+Int32 GbSystem::GetBaseStateSize()
+{
+	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes + (m_pSgb ? sizeof(GbSgbStateT) : 0));
+}
 
 Int32 GbSystem::GetStateSize()
 {
-	return (Int32)(sizeof(GbStateT) + sizeof(GbClockT) + m_uRamBytes + (m_pSgb ? sizeof(GbSgbStateT) : 0));
+	return GetBaseStateSize() + (m_pSgb ? SgbSnesStateSize() : 0);
+}
+
+Bool GbSystem::IsStateSizeValid(Int32 nStateBytes)
+{
+	Int32 nMore = nStateBytes - GetBaseStateSize();
+	if (nMore == 0) return TRUE;
+	return m_pSgb && (nMore == (Int32)sizeof(GbSgbSnesT) || nMore == (Int32)(sizeof(GbSgbSnesT) + sizeof(GbSnesStateT)));
 }
 
 void GbSystem::SaveState(void *pState, Int32 nStateBytes)
 {
 	if (!m_pRom || nStateBytes < GetStateSize()) return;
-	nStateBytes = GetStateSize();
 	m_State.uMagic = GBSTATE_MAGIC;
 	m_State.uBytes = sizeof(GbStateT);
 	memcpy(m_State.Apu.iCarry[0], m_Delta[0], sizeof(m_State.Apu.iCarry[0]));
@@ -1041,7 +1069,12 @@ void GbSystem::SaveState(void *pState, Int32 nStateBytes)
 	UpdateClock();
 	memcpy((Uint8 *)pState + sizeof(GbStateT), &m_Clock, sizeof(GbClockT));
 	memcpy((Uint8 *)pState + sizeof(GbStateT) + sizeof(GbClockT), m_pRam, m_uRamBytes);
-	if (m_pSgb) memcpy((Uint8 *)pState + nStateBytes - sizeof(GbSgbStateT), &m_pSgb->State, sizeof(GbSgbStateT));
+	if (m_pSgb)
+	{
+		Uint8 *pEnd = (Uint8 *)pState + GetBaseStateSize();
+		memcpy(pEnd - sizeof(GbSgbStateT), &m_pSgb->State, sizeof(GbSgbStateT));
+		SgbSaveSnes(pEnd);
+	}
 }
 
 // a state file may be damaged: everything used as an index or a loop's limit must be in range
@@ -1094,16 +1127,17 @@ void GbSystem::RestoreState(void *pState, Int32 nStateBytes)
 	GbClockT Clock;
 	Int32 i;
 
-	if (!m_pRom || nStateBytes != GetStateSize() || !IsStateValid((const GbStateT *)pState)) return;
+	if (!m_pRom || !IsStateSizeValid(nStateBytes) || !IsStateValid((const GbStateT *)pState)) return;
 	if (m_pSgb)
 	{
 		// (copied first: the ram before it may have any size)
 		GbSgbStateT *pNew = (GbSgbStateT *)malloc(sizeof(GbSgbStateT));
+		const Uint8 *pEnd = (const Uint8 *)pState + GetBaseStateSize();
 		Bool bValid = FALSE;
 		if (pNew)
 		{
-			memcpy(pNew, (const Uint8 *)pState + nStateBytes - sizeof(GbSgbStateT), sizeof(GbSgbStateT));
-			bValid = IsSgbStateValid(pNew);
+			memcpy(pNew, pEnd - sizeof(GbSgbStateT), sizeof(GbSgbStateT));
+			bValid = IsSgbStateValid(pNew) && SgbRestoreSnes(pEnd, nStateBytes - GetBaseStateSize());
 			if (bValid) m_pSgb->State = *pNew;
 			free(pNew);
 		}

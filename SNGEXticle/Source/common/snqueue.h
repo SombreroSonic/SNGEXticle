@@ -58,7 +58,8 @@ public:
 	inline SNQueueElementT	*Dequeue(Uint32 uCycle)
 	{
 		// dequeue element only if it is earlier than cycle time given
-		if (m_iHead < m_iTail && (uCycle > m_Elements[m_iHead].uCycle))
+		// (as signed values: at the start of a frame the sound cpu can still be before its time zero)
+		if (m_iHead < m_iTail && ((Int32)(uCycle - m_Elements[m_iHead].uCycle) > 0))
 		{
 			return &m_Elements[m_iHead++];
 		}

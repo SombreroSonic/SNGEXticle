@@ -254,9 +254,22 @@ struct GbSgbStateT
 	Uint8	Frozen[GB_SCREEN_HEIGHT][GB_SCREEN_WIDTH];
 };
 
+#define GBSGB_MAXSENDS		48
+
+// for programs on the SNES (see gbsnes.cpp)
+struct GbSgbSnesT
+{
+	Uint8	bSnes;				// the SNES has been created; its state follows in states
+	Uint8	nSends;
+	Uint8	Sends[GBSGB_MAXSENDS][16];	// until then, the DATA_SND packets
+};
+
 struct GbSgbT
 {
 	GbSgbStateT	State;
+	GbSgbSnesT	Snes;
+	class GbSnes *pSnes;
+	Bool	bHeld;				// the program holds the Game Boy in its reset state
 	Bool	bBorderDrawn;		// what follows is up to date
 	Uint8	bCovered[GB_FRAME_HEIGHT];		// lines where the border is in front of the screen
 	Uint8	Border[GB_FRAME_HEIGHT][GB_FRAME_WIDTH];
@@ -301,6 +314,8 @@ private:
 	void	RunEvents();
 	void	UpdateNextEvent();
 	void	EndFrame();
+	void	ResetConsole();
+	void	RunFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMixBuffer *pMixBuf);
 	void	Rebase(Int32 iClocks);
 	Uint8	ReadSlow(Uint32 uAddr);
 	void	WriteSlow(Uint32 uAddr, Uint8 uData);
@@ -332,6 +347,13 @@ private:
 
 	// gbsgb.cpp
 	void	SgbReset();
+	void	SgbFree();
+	Bool	SgbStartSnes();
+	void	SgbExecuteFrame(Emu::SysInputT *pInput, CRenderSurface *pTarget, CMixBuffer *pMixBuf, ModeE eMode);
+	Int32	GetBaseStateSize();
+	Int32	SgbSnesStateSize();
+	void	SgbSaveSnes(Uint8 *pState);
+	Bool	SgbRestoreSnes(const Uint8 *pState, Int32 nBytes);
 	void	SgbWriteLines(Uint8 uOld, Uint8 uNew);
 	void	SgbCommand();
 	void	SgbVBlank();
@@ -378,7 +400,7 @@ public:
 	virtual Int32	GetStateSize();
 	virtual void	SaveState(void *pState, Int32 nStateBytes);
 	virtual void	RestoreState(void *pState, Int32 nStateBytes);
-	Bool			IsStateSizeValid(Int32 nStateBytes) {return nStateBytes == GetStateSize();}
+	Bool			IsStateSizeValid(Int32 nStateBytes);
 
 	// battery ram, with the clock behind it. Call LoadSRAM after writing to the data
 	virtual Int32	GetSRAMBytes();
@@ -398,6 +420,8 @@ public:
 	Bool			IsSgb() {return m_pSgb != NULL;}
 	// the game has sent a border: the whole 256x224 frame is the picture
 	Bool			HasSgbBorder();
+	// the picture is that of a program that the game runs on the SNES: also the whole frame
+	Bool			IsSnesPicture();
 
 	// writes the last finished picture again (ExecuteFrame does it for each frame)
 	void			Present(CRenderSurface *pTarget);

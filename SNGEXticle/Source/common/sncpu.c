@@ -97,7 +97,9 @@ void SNCPUReset(SNCpuT *pCpu, Bool bHardReset)
 	pCpu->Regs.rE  = 1;
 	// reset pc
 	pCpu->Regs.rPC = SNCPURead16(pCpu, SNCPU_VECTOR_RESET);
-	// reset stack
+	// A reset goes through the steps of an interrupt, but reads where that would push three bytes: the
+	// stack pointer moves down by 3, to $01FD after power-on. Kyuuyaku Megami Tensei never sets it
+	pCpu->Regs.rS.b.l -= 3;
 	pCpu->Regs.rS.b.h = 0x01;
 }
 
