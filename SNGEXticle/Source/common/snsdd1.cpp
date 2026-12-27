@@ -7,6 +7,9 @@
 // (plane parity and the previously decoded bits of the plane) stepping through
 // a fixed evolution table.
 //
+// The tables below are the contents of the chip as given in that document, not code: any decoder needs
+// the same numbers. (The run table is 128 minus the index with its seven bits reversed.)
+//
 
 #include <string.h>
 #include "types.h"

@@ -182,10 +182,6 @@
     <ClCompile Include="..\..\Source\common\prof.c" />
     <ClCompile Include="..\..\Source\common\proflog.c" />
     <ClCompile Include="..\..\Source\common\surface.cpp" />
-    <ClCompile Include="..\..\Source\common\unzip\explode.c" />
-    <ClCompile Include="..\..\Source\common\unzip\unreduce.c" />
-    <ClCompile Include="..\..\Source\common\unzip\unshrink.c" />
-    <ClCompile Include="..\..\Source\common\unzip\unzip.c" />
     <ClCompile Include="..\..\Source\common\wavfile.cpp" />
     <ClCompile Include="..\..\Source\common\zlib\adler32.c" />
     <ClCompile Include="..\..\Source\common\zlib\compress.c" />
@@ -253,10 +249,6 @@
     <ClInclude Include="..\..\Include\win32\winprintf.h" />
     <ClInclude Include="..\..\Source\common\emuthread.h" />
     <ClInclude Include="..\..\Source\common\gzfileio.h" />
-    <ClInclude Include="..\..\Source\common\unzip\unz.h" />
-    <ClInclude Include="..\..\Source\common\unzip\unzip.h" />
-    <ClInclude Include="..\..\Source\common\unzip\unzipP.h" />
-    <ClInclude Include="..\..\Source\common\unzip\zlib.h" />
     <ClInclude Include="..\..\Source\common\zlib\deflate.h" />
     <ClInclude Include="..\..\Source\common\zlib\infblock.h" />
     <ClInclude Include="..\..\Source\common\zlib\infcodes.h" />

@@ -4,6 +4,6 @@
 
 #define SNSPCROM_ROMSIZE (0x40)
 
-Uint8 *SNSpcRomGetRomData(void);
+const Uint8 *SNSpcRomGetRomData(void);
 
 #endif

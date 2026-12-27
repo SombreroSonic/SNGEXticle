@@ -11,9 +11,6 @@
     <Filter Include="Source Files\Common\ZLIB">
       <UniqueIdentifier>{b652368e-7976-4853-9007-d958ec6d2645}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Source Files\Common\Unzip">
-      <UniqueIdentifier>{ab9d48f4-b799-43e3-bfb5-d2ac0fd0af5a}</UniqueIdentifier>
-    </Filter>
     <Filter Include="Source Files\Win32">
       <UniqueIdentifier>{2e81df72-abfe-4050-8620-45d42721fe06}</UniqueIdentifier>
     </Filter>
@@ -124,18 +121,6 @@
     <ClCompile Include="..\..\Source\common\zlib\zutil.c">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\unzip\explode.c">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\unzip\unreduce.c">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\unzip\unshrink.c">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\unzip\unzip.c">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\win32\console.cpp">
       <Filter>Source Files\Win32</Filter>
     </ClCompile>
@@ -221,18 +206,6 @@
     </ClInclude>
     <ClInclude Include="..\..\Source\common\zlib\zutil.h">
       <Filter>Source Files\Common\ZLIB</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\unzip\unz.h">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\unzip\unzip.h">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\unzip\unzipP.h">
-      <Filter>Source Files\Common\Unzip</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\unzip\zlib.h">
-      <Filter>Source Files\Common\Unzip</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Include\common\bmpfile.h">
       <Filter>Include</Filter>
