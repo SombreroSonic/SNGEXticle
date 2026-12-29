@@ -386,6 +386,20 @@ SNSpcRegsT _LastRegs[512];
 #include "console.h"
 #endif
 
+static Uint32 _SNSPCDivOverflow(Uint32 uTemp, Uint32 uX)
+{
+	Uint32 uXShift = uX << 9;
+	Int32 i;
+	for (i = 0; i < 9; i++)
+	{
+		uTemp <<= 1;
+		if (uTemp & 0x20000u) uTemp ^= 0x20001u;
+		if (uTemp >= uXShift) uTemp ^= 1u;
+		if (uTemp & 1u) uTemp = (uTemp - uXShift) & 0x1FFFFu;
+	}
+	return uTemp;
+}
+
 Int32 SNSPCExecute_C(SNSpcT *pCpu)
 {
 	Int32	nCycles;
@@ -547,22 +561,19 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 
 
 	SNSPC_OP(0x9E, 12);
-		// DIV YA,X (9-step shift/subtract divider matches hardware including X == 0 and overflow)
+		// DIV YA,X (fast path when X != 0 and Y < 2*X; out-of-line 9-step hardware loop otherwise)
 		SNSPC_GET_YA16(t0);
 		SNSPC_GET_X8(t1);
 		r_P &= ~(SNSPC_FLAG_V|SNSPC_FLAG_H);
 		if ((r_Y & 0xF) >= (t1 & 0xF)) r_P |= SNSPC_FLAG_H;
+		if (SNSPC_LIKELY(t1 != 0 && r_Y < t1 * 2))
 		{
-			Uint32 uTemp = t0;
-			Uint32 uXShift = t1 << 9;
-			Int32 i;
-			for (i = 0; i < 9; i++)
-			{
-				uTemp <<= 1;
-				if (uTemp & 0x20000u) uTemp ^= 0x20001u;
-				if (uTemp >= uXShift) uTemp ^= 1u;
-				if (uTemp & 1u) uTemp = (uTemp - uXShift) & 0x1FFFFu;
-			}
+			if (r_Y >= t1) r_P |= SNSPC_FLAG_V;
+			t2 = (t0 / t1) & 0xFFu;
+			t1 = t0 % t1;
+		} else
+		{
+			Uint32 uTemp = _SNSPCDivOverflow(t0, t1);
 			if (uTemp & 0x100u) r_P |= SNSPC_FLAG_V;
 			t2 = uTemp & 0xFFu;
 			t1 = (uTemp >> 9) & 0xFFu;

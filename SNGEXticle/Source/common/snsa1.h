@@ -36,6 +36,10 @@ public:
 
 	SNCpuT	*GetCpu() {return &m_Cpu;}
 
+	// fast-path helpers for SNES-side I-RAM reads when SA-1 cannot wake on its own
+	Bool	IsIRamIdle() const {return m_bIdleIRam;}
+	Uint8	ReadIRam(Uint32 uAddr) const {return m_IRam[uAddr & 0x7FF];}
+
 private:
 	// memory mapping
 	void	MapSnes();
@@ -61,6 +65,11 @@ private:
 	// idle loop detection
 	Bool	IsIdle();
 	Uint32	PeekIdle(Uint32 uAddr);
+	static Bool IsIRamAddr(Uint32 uAddr)
+	{
+		Uint32 uLo = uAddr & 0xFFFFu;
+		return !(uAddr & 0x400000u) && (uLo < 0x0800u || (uLo >= 0x3000u && uLo < 0x3800u));
+	}
 
 	// timer
 	Int32	DotsToTimerEvent() const;
@@ -120,6 +129,9 @@ private:
 	Uint32	m_uVDA;
 	Uint32	m_uVBit;
 	Uint16	m_uVDP;
+
+	// derived (not saved): true when SA-1 is idle on I-RAM only (or in reset/wait) with no timer active
+	Bool	m_bIdleIRam;
 };
 
 #endif

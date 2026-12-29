@@ -88,6 +88,7 @@ void SNSa1::RestoreState(const Uint8 *pState)
 	m_Cpu.uSignal = Cpu.uSignal;
 	m_Cpu.nAbortCycles = 0;
 	memcpy(m_IRam, pState + sizeof(Cpu), SA1_STATE_BYTES);
+	m_bIdleIRam = FALSE;
 	MapSnes();
 	MapSa1();
 }
@@ -150,6 +151,7 @@ void SNSa1::Reset()
 	SNCPUResetCounters(&m_Cpu);
 	SNCPUResetRegs(&m_Cpu);
 	m_Cpu.uSignal = 0;
+	m_bIdleIRam = FALSE;
 
 	if (m_pRom)
 	{
@@ -378,6 +380,7 @@ Uint8 SNSa1::ReadIO(Uint32 uAddr)
 
 void SNSa1::WriteIO(Uint32 uAddr, Uint8 uData)
 {
+	m_bIdleIRam = FALSE;
 	if (uAddr >= 0x3000) {m_IRam[uAddr & 0x7FF] = uData; return;}
 	WriteReg(uAddr, uData);
 }
@@ -839,16 +842,22 @@ Int32 SNSa1::DotsToTimerEvent() const
 		if (iDots == 0) iDots = uWidth;
 		return iDots;
 	case 2:		// once per frame at the start of line VCNT
-		iDots = (Int32)(((m_uVCNT * uWidth) + uPeriod - uPos) % uPeriod);
-		break;
+		{
+			Uint32 uTarget = m_uVCNT * uWidth;
+			if (uTarget >= uPeriod) uTarget %= uPeriod;
+			iDots = (Int32)((uTarget > uPos) ? (uTarget - uPos) : (uTarget + uPeriod - uPos));
+		}
+		return iDots;
 	case 3:		// once per frame at HCNT, VCNT
-		iDots = (Int32)(((m_uVCNT * uWidth + m_uHCNT) + uPeriod - uPos) % uPeriod);
-		break;
+		{
+			Uint32 uTarget = m_uVCNT * uWidth + m_uHCNT;
+			if (uTarget >= uPeriod) uTarget %= uPeriod;
+			iDots = (Int32)((uTarget > uPos) ? (uTarget - uPos) : (uTarget + uPeriod - uPos));
+		}
+		return iDots;
 	default:
 		return -1;
 	}
-	if (iDots == 0) iDots = uPeriod;
-	return iDots;
 }
 
 void SNSa1::AdvanceTimer(Int32 nUnits)
@@ -872,62 +881,156 @@ void SNSa1::AdvanceTimer(Int32 nUnits)
 		}
 	}
 
-	m_uTimerPos = (m_uTimerPos + nDots) % uPeriod;
+	Uint32 uNext = m_uTimerPos + (Uint32)nDots;
+	if (uNext >= uPeriod)
+	{
+		uNext = (uNext < uPeriod * 2) ? (uNext - uPeriod) : (uNext % uPeriod);
+	}
+	m_uTimerPos = uNext;
 }
 
 //
 // execution
 //
 
-// The SA-1 often waits for the SNES with a two-instruction loop such as
-// "LDA $00 / BEQ -4". While the SA-1 runs, the SNES is suspended, so memory it
-// polls cannot change until the run ends; interrupts and timer events are
-// handled at slice boundaries. Detecting the loop lets the slice be skipped.
+// Helper: returns TRUE if the given conditional branch is taken after LDA/BIT.
+static Bool _Sa1IdleBranchTaken(Uint32 uBranch, Uint32 uValue, Bool bIsBit, Bool b16, Uint32 uA)
+{
+	switch (uBranch)
+	{
+	case 0xF0: // BEQ
+		return (bIsBit ? (uValue & uA) : uValue) == 0;
+	case 0xD0: // BNE
+		return (bIsBit ? (uValue & uA) : uValue) != 0;
+	case 0x10: // BPL
+		return (uValue & (b16 ? 0x8000u : 0x80u)) == 0;
+	case 0x30: // BMI
+		return (uValue & (b16 ? 0x8000u : 0x80u)) != 0;
+	default:
+		return FALSE;
+	}
+}
+
+static Bool _Sa1IsIdleBranch(Uint32 uOp)
+{
+	return uOp == 0xF0 || uOp == 0xD0 || uOp == 0x10 || uOp == 0x30;
+}
+
+// The SA-1 often waits for the SNES with a tight polling loop such as
+// "LDA $00 / BEQ -4" or "BIT $300A / BMI +9 / BIT $300E / BMI -10".
+// While the SA-1 runs, the SNES is suspended, so memory it polls cannot change
+// until the run ends; interrupts and timer events are handled at slice
+// boundaries. Detecting the loop lets the slice be skipped.
 Bool SNSa1::IsIdle()
 {
 	SNCpuT *pCpu = &m_Cpu;
-	Uint32 uPC = pCpu->Regs.rPC;
+	Uint32 uPC = pCpu->Regs.rPC & 0xFFFFFFu;
 	Uint8 *pBank = pCpu->Bank[uPC >> SNCPU_BANK_SHIFT].pMem;
-	Uint32 uAddr, uLen, uBranch, uValue;
-	Uint8 uOp;
+	Uint32 uOffset = uPC & SNCPU_BANK_MASK;
+	Uint32 uAvail = SNCPU_BANK_SIZE - uOffset;
+	Bool b16 = !(pCpu->Regs.rE || (pCpu->Regs.rP & SNCPU_FLAG_M));
+	Uint32 uA = b16 ? pCpu->Regs.rA.w : pCpu->Regs.rA.b.l;
+	Uint32 uAddr1, uLen1, uBranch1, uVal1;
+	Bool bBit1 = FALSE;
+	Uint8 uOp1;
 
-	// the loop must sit in one directly mapped page
-	uPC &= 0xFFFFFFu;
-	if (!pBank || ((uPC + 4) >> SNCPU_BANK_SHIFT) != (uPC >> SNCPU_BANK_SHIFT)) return FALSE;
-	pBank += (uPC & SNCPU_BANK_MASK);
+	// need at least 4 bytes in one directly mapped page
+	if (!pBank || uAvail < 4) return FALSE;
+	const Uint8 *pCode = pBank + uOffset;
 
-	uOp = pBank[0];
-	if (uOp == 0xA5)
+	uOp1 = pCode[0];
+	switch (uOp1)
 	{
-		// LDA dp ; Bcc -4
-		uAddr = (pCpu->Regs.rDP + pBank[1]) & 0xFFFF;
-		uLen = 2;
-	} else
-	if (uOp == 0xAD)
-	{
-		// LDA abs ; Bcc -5
-		uAddr = pCpu->Regs.rDB | pBank[1] | (pBank[2] << 8);
-		uLen = 3;
-	} else
-	{
+	case 0xA5: uAddr1 = (pCpu->Regs.rDP + pCode[1]) & 0xFFFFu; uLen1 = 2; break;
+	case 0x24: uAddr1 = (pCpu->Regs.rDP + pCode[1]) & 0xFFFFu; uLen1 = 2; bBit1 = TRUE; break;
+	case 0xAD: uAddr1 = pCpu->Regs.rDB | pCode[1] | (pCode[2] << 8); uLen1 = 3; break;
+	case 0x2C: uAddr1 = pCpu->Regs.rDB | pCode[1] | (pCode[2] << 8); uLen1 = 3; bBit1 = TRUE; break;
+	case 0xAF:
+		if (uAvail < 6) return FALSE;
+		uAddr1 = pCode[1] | (pCode[2] << 8) | ((Uint32)pCode[3] << 16);
+		uLen1 = 4;
+		break;
+	default:
 		return FALSE;
 	}
 
-	uBranch = pBank[uLen];
-	if ((uBranch != 0xF0 && uBranch != 0xD0) || pBank[uLen + 1] != (Uint8)(-(Int32)(uLen + 2))) return FALSE;
+	if (uAvail < uLen1 + 2) return FALSE;
+	uBranch1 = pCode[uLen1];
+	if (!_Sa1IsIdleBranch(uBranch1)) return FALSE;
 
 	// the polled location must be plain memory or I-RAM, read without side effects
-	uValue = PeekIdle(uAddr);
-	if (uValue > 0xFF) return FALSE;
-	if (!(pCpu->Regs.rE || (pCpu->Regs.rP & SNCPU_FLAG_M)))
+	uVal1 = PeekIdle(uAddr1);
+	if (uVal1 > 0xFF) return FALSE;
+	if (b16)
 	{
-		Uint32 uHi = PeekIdle((uAddr & 0xFF0000) | ((uAddr + 1) & 0xFFFF));
+		Uint32 uHi = PeekIdle((uAddr1 & 0xFF0000u) | ((uAddr1 + 1) & 0xFFFFu));
 		if (uHi > 0xFF) return FALSE;
-		uValue |= uHi << 8;
+		uVal1 |= uHi << 8;
 	}
 
-	// is the branch taken (still waiting)?
-	return (uBranch == 0xF0) ? (uValue == 0) : (uValue != 0);
+	// pattern 1: single test + branch back to start
+	if (pCode[uLen1 + 1] == (Uint8)(-(Int32)(uLen1 + 2)))
+	{
+		if (_Sa1IdleBranchTaken(uBranch1, uVal1, bBit1, b16, uA))
+		{
+			if (!(m_uTMC & 3) && IsIRamAddr(uAddr1) && (!b16 || IsIRamAddr((uAddr1 & 0xFF0000u) | ((uAddr1 + 1) & 0xFFFFu))))
+				m_bIdleIRam = TRUE;
+			return TRUE;
+		}
+		return FALSE;
+	}
+
+	// pattern 2: test1 + branch-if-ready(exit) + test2 + branch-back-to-start
+	// (e.g. Kirby Super Star: BIT $300A / BMI +9 / BIT $300E / BMI -10)
+	if ((Int8)pCode[uLen1 + 1] <= 0) return FALSE;
+	if (_Sa1IdleBranchTaken(uBranch1, uVal1, bBit1, b16, uA)) return FALSE;
+
+	const Uint32 uOff2 = uLen1 + 2;
+	if (uAvail < uOff2 + 4) return FALSE;
+	Uint32 uAddr2, uLen2, uBranch2, uVal2;
+	Bool bBit2 = FALSE;
+	switch (pCode[uOff2])
+	{
+	case 0xA5: uAddr2 = (pCpu->Regs.rDP + pCode[uOff2 + 1]) & 0xFFFFu; uLen2 = 2; break;
+	case 0x24: uAddr2 = (pCpu->Regs.rDP + pCode[uOff2 + 1]) & 0xFFFFu; uLen2 = 2; bBit2 = TRUE; break;
+	case 0xAD: uAddr2 = pCpu->Regs.rDB | pCode[uOff2 + 1] | (pCode[uOff2 + 2] << 8); uLen2 = 3; break;
+	case 0x2C: uAddr2 = pCpu->Regs.rDB | pCode[uOff2 + 1] | (pCode[uOff2 + 2] << 8); uLen2 = 3; bBit2 = TRUE; break;
+	case 0xAF:
+		if (uAvail < uOff2 + 6) return FALSE;
+		uAddr2 = pCode[uOff2 + 1] | (pCode[uOff2 + 2] << 8) | ((Uint32)pCode[uOff2 + 3] << 16);
+		uLen2 = 4;
+		break;
+	default:
+		return FALSE;
+	}
+
+	if (uAvail < uOff2 + uLen2 + 2) return FALSE;
+	uBranch2 = pCode[uOff2 + uLen2];
+	if (!_Sa1IsIdleBranch(uBranch2)) return FALSE;
+	if (pCode[uOff2 + uLen2 + 1] != (Uint8)(-(Int32)(uOff2 + uLen2 + 2))) return FALSE;
+
+	uVal2 = PeekIdle(uAddr2);
+	if (uVal2 > 0xFF) return FALSE;
+	if (b16)
+	{
+		Uint32 uHi = PeekIdle((uAddr2 & 0xFF0000u) | ((uAddr2 + 1) & 0xFFFFu));
+		if (uHi > 0xFF) return FALSE;
+		uVal2 |= uHi << 8;
+	}
+
+	// if test1 is LDA, it overwrites A before test2; match exact A value seen by test2
+	Uint32 uA2 = (!bBit1 && pCode[uOff2] != 0xA5 && pCode[uOff2] != 0xAD && pCode[uOff2] != 0xAF) ? uVal1 : uA;
+	if (_Sa1IdleBranchTaken(uBranch2, uVal2, bBit2, b16, uA2))
+	{
+		if (!(m_uTMC & 3) &&
+			IsIRamAddr(uAddr1) && (!b16 || IsIRamAddr((uAddr1 & 0xFF0000u) | ((uAddr1 + 1) & 0xFFFFu))) &&
+			IsIRamAddr(uAddr2) && (!b16 || IsIRamAddr((uAddr2 & 0xFF0000u) | ((uAddr2 + 1) & 0xFFFFu))))
+		{
+			m_bIdleIRam = TRUE;
+		}
+		return TRUE;
+	}
+	return FALSE;
 }
 
 Uint32 SNSa1::PeekIdle(Uint32 uAddr)
@@ -949,15 +1052,31 @@ void SNSa1::Run(Int32 nCycles)
 
 	m_iBudget += nCycles * SA1_UNITS_PER_MASTER;
 
-	// the SA-1 keeps no time base in its cpu counters; keep them from overflowing
-	SNCPUResetCounters(pCpu);
+	// the SA-1 keeps no time base in its cpu counters; only reset before overflow
+	if (pCpu->Counter[0] > 0x3FFFFFFF || pCpu->Counter[0] < 0)
+	{
+		SNCPUResetCounters(pCpu);
+	}
 
 	// held in reset or waiting: only the timer runs
 	if (m_uCCNT & 0x60)
 	{
+		if (!(m_uTMC & 3)) m_bIdleIRam = TRUE;
 		AdvanceTimer(m_iBudget);
 		m_iBudget = 0;
 		return;
+	}
+
+	// fast path: already verified idle on I-RAM with no timer active and no SNES write since
+	if (m_bIdleIRam)
+	{
+		if (!(m_uTMC & 3) && !m_bNmiPending && !((pCpu->uSignal & SNCPU_SIGNAL_IRQ) && !(pCpu->Regs.rP & SNCPU_FLAG_I)))
+		{
+			AdvanceTimer(m_iBudget);
+			m_iBudget = 0;
+			return;
+		}
+		m_bIdleIRam = FALSE;
 	}
 
 	while (m_iBudget > 0)

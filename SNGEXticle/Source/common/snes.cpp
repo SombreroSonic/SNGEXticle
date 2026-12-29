@@ -128,6 +128,15 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
+		if (uAddr >= 0x3000 && uAddr < 0x3800 && pSnes->m_pCoproc == &pSnes->m_Sa1)
+		{
+			if (!pSnes->m_Sa1.IsIRamIdle())
+			{
+				pSnes->SyncCoproc();
+				pSnes->UpdateIRQ();
+			}
+			return pSnes->m_Sa1.ReadIRam(uAddr);
+		}
 		if (uAddr == 0x3030 && pSnes->m_pCoproc == &pSnes->m_Gsu)
 		{
 			pSnes->SkipGsuWait();
@@ -963,31 +972,45 @@ Bool SnesSystem::IsGsuWaitLoop(Uint32 uPC)
 	Uint32 uBranch;
 	Uint8 uOp = SNCPUPeek8(pCpu, uLoop);
 
-	if (SNCPUPeek8(pCpu, uBank | ((uLoop + 1) & 0xFFFF)) != 0x30 ||
-		SNCPUPeek8(pCpu, uBank | ((uLoop + 2) & 0xFFFF)) != 0x30)
+	if (SNCPUPeek8(pCpu, uBank | ((uLoop + 1) & 0xFFFF)) == 0x30 &&
+		SNCPUPeek8(pCpu, uBank | ((uLoop + 2) & 0xFFFF)) == 0x30)
 	{
-		return FALSE;
-	}
-
-	if (uOp == 0xAD)
+		if (uOp == 0xAD)
+		{
+			// LDA $3030 / AND #$20 / BNE
+			Uint32 uMask;
+			if (SNCPUPeek8(pCpu, uPC) != 0x29) return FALSE;
+			uMask = SNCPUPeek8(pCpu, uBank | ((uPC + 1) & 0xFFFF));
+			if (b16) uMask |= SNCPUPeek8(pCpu, uBank | ((uPC + 2) & 0xFFFF)) << 8;
+			if (uMask != 0x20) return FALSE;
+			uBranch = uPC + (b16 ? 3 : 2);
+		} else
+		if (uOp == 0x2C)
+		{
+			// BIT $3030 / BNE, with only the GO bit set in A
+			Uint32 uMask = b16 ? pCpu->Regs.rA.w : pCpu->Regs.rA.b.l;
+			if (uMask != 0x20) return FALSE;
+			uBranch = uPC;
+		} else
+		{
+			return FALSE;
+		}
+	} else
 	{
-		// LDA $3030 / AND #$20 / BNE
-		Uint32 uMask;
+		// LDA $003030 / AND #$20 / BNE (Doom)
+		uLoop = uBank | ((uPC - 4) & 0xFFFF);
+		if (SNCPUPeek8(pCpu, uLoop) != 0xAF ||
+			SNCPUPeek8(pCpu, uBank | ((uLoop + 1) & 0xFFFF)) != 0x30 ||
+			SNCPUPeek8(pCpu, uBank | ((uLoop + 2) & 0xFFFF)) != 0x30 ||
+			(SNCPUPeek8(pCpu, uBank | ((uLoop + 3) & 0xFFFF)) & 0x7F) >= 0x40)
+		{
+			return FALSE;
+		}
 		if (SNCPUPeek8(pCpu, uPC) != 0x29) return FALSE;
-		uMask = SNCPUPeek8(pCpu, uBank | ((uPC + 1) & 0xFFFF));
+		Uint32 uMask = SNCPUPeek8(pCpu, uBank | ((uPC + 1) & 0xFFFF));
 		if (b16) uMask |= SNCPUPeek8(pCpu, uBank | ((uPC + 2) & 0xFFFF)) << 8;
 		if (uMask != 0x20) return FALSE;
 		uBranch = uPC + (b16 ? 3 : 2);
-	} else
-	if (uOp == 0x2C)
-	{
-		// BIT $3030 / BNE, with only the GO bit set in A
-		Uint32 uMask = b16 ? pCpu->Regs.rA.w : pCpu->Regs.rA.b.l;
-		if (uMask != 0x20) return FALSE;
-		uBranch = uPC;
-	} else
-	{
-		return FALSE;
 	}
 
 	// BNE back to the read
