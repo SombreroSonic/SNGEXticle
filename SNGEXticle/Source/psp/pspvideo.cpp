@@ -193,8 +193,10 @@ static void _ExtendEdges()
 		pLine[-1] = pLine[0];
 		pLine[_iSrcW] = pLine[_iSrcW - 1];
 	}
-	memcpy(_Texture + (iTop - 1) * PSPVIDEO_TEX_W, _Texture + iTop * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
-	memcpy(_Texture + iBottom * PSPVIDEO_TEX_W, _Texture + (iBottom - 1) * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
+	if (iTop > 0)
+		memcpy(_Texture + (iTop - 1) * PSPVIDEO_TEX_W, _Texture + iTop * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
+	if (iBottom < PSPVIDEO_TEX_H)
+		memcpy(_Texture + iBottom * PSPVIDEO_TEX_W, _Texture + (iBottom - 1) * PSPVIDEO_TEX_W, PSPVIDEO_TEX_W * 4);
 }
 
 static void _GetRect(PspScaleE eScale, Int32 *piX, Int32 *piY, Int32 *piW, Int32 *piH)

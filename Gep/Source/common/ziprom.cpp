@@ -1,7 +1,7 @@
 //
 // Minimal bounds-checked PKZIP reader backed by zlib (raw deflate + CRC-32).
 // Supports Stored (method 0) and Deflated (method 8) single-disk archives.
-// Works with both system zlib (1.2.x/1.3.x) and the bundled zlib 1.1.3.
+// Works with system zlib and the bundled zlib 1.4.
 //
 
 #include <stdlib.h>
@@ -22,6 +22,18 @@
 #define ZIP_FLAG_ENCRYPTED	0x0001u
 #define ZIP_METHOD_STORE	0u
 #define ZIP_METHOD_DEFLATE	8u
+
+struct ZipCdEntryInfoT
+{
+	Uint16		uFlags;
+	Uint16		uMethod;
+	Uint32		uCrc;
+	Uint32		uCompSize;
+	Uint32		uUncompSize;
+	Uint16		uNameLen;
+	Uint32		uLocalOffset;
+	const Char	*pName;
+};
 
 static Uint16 _ReadLE16(const Uint8 *p)
 {
@@ -103,47 +115,21 @@ static Bool _VerifyCrc(const Uint8 *pData, Uint32 nBytes, Uint32 uExpected)
 	return (Uint32)uCrc == uExpected;
 }
 
-Bool ZipIsFileName(const Char *pFileName)
-{
-	if (!pFileName) return FALSE;
-	return _HasExt(pFileName, (Uint32)strlen(pFileName), "zip");
-}
-
-Bool ZipIsArchive(const Uint8 *pData, Uint32 nBytes)
-{
-	if (!pData || nBytes < 4) return FALSE;
-	return pData[0] == 'P' && pData[1] == 'K' &&
-	       ((pData[2] == 3 && pData[3] == 4) ||
-	        (pData[2] == 5 && pData[3] == 6));
-}
-
-Bool ZipExtractRom(
+static Bool _LocateCentralDir(
 	const Uint8 *pZipData,
 	Uint32 nZipBytes,
-	const Char * const *pExts,
-	Uint32 nMaxBytes,
-	Uint8 **ppOut,
-	Uint32 *pOutBytes,
-	Char *pEntryName,
-	Uint32 nEntryNameBytes,
+	Uint32 *puEocdPos,
+	Uint32 *puCdOffset,
+	Uint32 *puCdSize,
+	Uint16 *puEntriesTotal,
 	const Char **ppError)
 {
-	if (!ppOut || !pOutBytes)
-	{
-		_SetError(ppError, "Invalid ZIP output parameters");
-		return FALSE;
-	}
-	*ppOut = NULL;
-	*pOutBytes = 0;
-	if (pEntryName && nEntryNameBytes > 0) pEntryName[0] = '\0';
-
 	if (!pZipData || nZipBytes < ZIP_EOCD_MIN_BYTES)
 	{
 		_SetError(ppError, "Not a valid ZIP archive");
 		return FALSE;
 	}
 
-	// locate End of Central Directory record
 	Uint32 uMaxSearch = ZIP_EOCD_MIN_BYTES + ZIP_MAX_COMMENT;
 	if (uMaxSearch > nZipBytes) uMaxSearch = nZipBytes;
 	Uint32 uMinPos = nZipBytes - uMaxSearch;
@@ -154,7 +140,7 @@ Bool ZipExtractRom(
 		if (_ReadLE32(pZipData + uPos) == ZIP_SIG_EOCD)
 		{
 			Uint16 uCommentLen = _ReadLE16(pZipData + uPos + 20);
-			if (uPos + ZIP_EOCD_MIN_BYTES + uCommentLen == nZipBytes)
+			if (nZipBytes - uPos == ZIP_EOCD_MIN_BYTES + (Uint32)uCommentLen)
 			{
 				uEocdPos = uPos;
 				break;
@@ -193,112 +179,109 @@ Bool ZipExtractRom(
 		return FALSE;
 	}
 
-	// scan central directory for the first matching non-directory entry
-	Uint32 uCdEnd = uCdOffset + uCdSize;
-	Uint32 uPos = uCdOffset;
-	Bool bFound = FALSE;
-	Uint16 uFlags = 0, uMethod = 0, uNameLen = 0;
-	Uint32 uCrc = 0, uCompSize = 0, uUncompSize = 0, uLocalOffset = 0;
-	const Char *pFoundName = NULL;
+	*puEocdPos = uEocdPos;
+	*puCdOffset = uCdOffset;
+	*puCdSize = uCdSize;
+	*puEntriesTotal = uEntriesTotal;
+	return TRUE;
+}
 
-	for (Uint32 i = 0; i < uEntriesTotal; i++)
+static Bool _ParseCdEntry(
+	const Uint8 *pZipData,
+	Uint32 *puPos,
+	Uint32 uCdEnd,
+	ZipCdEntryInfoT *pInfo,
+	Bool *pbIsDir,
+	const Char **ppError)
+{
+	Uint32 uPos = *puPos;
+	if (!_HasSpan(uPos, ZIP_CD_HEADER_BYTES, uCdEnd))
 	{
-		if (!_HasSpan(uPos, ZIP_CD_HEADER_BYTES, uCdEnd))
-		{
-			_SetError(ppError, "Truncated ZIP central directory");
-			return FALSE;
-		}
-		const Uint8 *pCd = pZipData + uPos;
-		if (_ReadLE32(pCd) != ZIP_SIG_CENTRAL)
-		{
-			_SetError(ppError, "Corrupt ZIP central directory entry");
-			return FALSE;
-		}
-
-		Uint16 uEntryFlags = _ReadLE16(pCd + 8);
-		Uint16 uEntryMethod = _ReadLE16(pCd + 10);
-		Uint32 uEntryCrc = _ReadLE32(pCd + 16);
-		Uint32 uEntryComp = _ReadLE32(pCd + 20);
-		Uint32 uEntryUncomp = _ReadLE32(pCd + 24);
-		Uint16 uEntryNameLen = _ReadLE16(pCd + 28);
-		Uint16 uExtraLen = _ReadLE16(pCd + 30);
-		Uint16 uCommentLen = _ReadLE16(pCd + 32);
-		Uint32 uEntryLocal = _ReadLE32(pCd + 42);
-
-		Uint32 uMetaLen = ZIP_CD_HEADER_BYTES + (Uint32)uEntryNameLen + (Uint32)uExtraLen + (Uint32)uCommentLen;
-		if (!_HasSpan(uPos, uMetaLen, uCdEnd))
-		{
-			_SetError(ppError, "Truncated ZIP entry metadata");
-			return FALSE;
-		}
-
-		const Char *pName = (const Char *)(pCd + ZIP_CD_HEADER_BYTES);
-		Bool bIsDir = (uEntryNameLen == 0) ||
-		              (pName[uEntryNameLen - 1] == '/') ||
-		              (pName[uEntryNameLen - 1] == '\\');
-
-		if (!bIsDir && _MatchesAnyExt(pName, uEntryNameLen, pExts))
-		{
-			bFound = TRUE;
-			uFlags = uEntryFlags;
-			uMethod = uEntryMethod;
-			uCrc = uEntryCrc;
-			uCompSize = uEntryComp;
-			uUncompSize = uEntryUncomp;
-			uNameLen = uEntryNameLen;
-			uLocalOffset = uEntryLocal;
-			pFoundName = pName;
-			break;
-		}
-
-		uPos += uMetaLen;
+		_SetError(ppError, "Truncated ZIP central directory");
+		return FALSE;
 	}
-
-	if (!bFound)
+	const Uint8 *pCd = pZipData + uPos;
+	if (_ReadLE32(pCd) != ZIP_SIG_CENTRAL)
 	{
-		_SetError(ppError, "No supported ROM found in ZIP archive");
+		_SetError(ppError, "Corrupt ZIP central directory entry");
 		return FALSE;
 	}
 
-	if (uFlags & ZIP_FLAG_ENCRYPTED)
+	pInfo->uFlags = _ReadLE16(pCd + 8);
+	pInfo->uMethod = _ReadLE16(pCd + 10);
+	pInfo->uCrc = _ReadLE32(pCd + 16);
+	pInfo->uCompSize = _ReadLE32(pCd + 20);
+	pInfo->uUncompSize = _ReadLE32(pCd + 24);
+	pInfo->uNameLen = _ReadLE16(pCd + 28);
+	Uint16 uExtraLen = _ReadLE16(pCd + 30);
+	Uint16 uCommentLen = _ReadLE16(pCd + 32);
+	pInfo->uLocalOffset = _ReadLE32(pCd + 42);
+
+	Uint32 uMetaLen = ZIP_CD_HEADER_BYTES + (Uint32)pInfo->uNameLen + (Uint32)uExtraLen + (Uint32)uCommentLen;
+	if (!_HasSpan(uPos, uMetaLen, uCdEnd))
+	{
+		_SetError(ppError, "Truncated ZIP entry metadata");
+		return FALSE;
+	}
+
+	pInfo->pName = (const Char *)(pCd + ZIP_CD_HEADER_BYTES);
+	*pbIsDir = (pInfo->uNameLen == 0) ||
+	           (pInfo->pName[pInfo->uNameLen - 1] == '/') ||
+	           (pInfo->pName[pInfo->uNameLen - 1] == '\\');
+	*puPos = uPos + uMetaLen;
+	return TRUE;
+}
+
+static Bool _ExtractCdEntry(
+	const Uint8 *pZipData,
+	Uint32 uEocdPos,
+	const ZipCdEntryInfoT &Info,
+	Uint32 nMaxBytes,
+	Uint8 **ppOut,
+	Uint32 *pOutBytes,
+	Char *pEntryName,
+	Uint32 nEntryNameBytes,
+	const Char **ppError)
+{
+	if (Info.uFlags & ZIP_FLAG_ENCRYPTED)
 	{
 		_SetError(ppError, "Encrypted ZIP entries are not supported");
 		return FALSE;
 	}
-	if (uMethod != ZIP_METHOD_STORE && uMethod != ZIP_METHOD_DEFLATE)
+	if (Info.uMethod != ZIP_METHOD_STORE && Info.uMethod != ZIP_METHOD_DEFLATE)
 	{
 		_SetError(ppError, "Unsupported ZIP compression method");
 		return FALSE;
 	}
-	if (uCompSize == 0xFFFFFFFFu || uUncompSize == 0xFFFFFFFFu)
+	if (Info.uCompSize == 0xFFFFFFFFu || Info.uUncompSize == 0xFFFFFFFFu)
 	{
 		_SetError(ppError, "ZIP64 entries are not supported");
 		return FALSE;
 	}
-	if (uUncompSize == 0)
+	if (Info.uUncompSize == 0)
 	{
 		_SetError(ppError, "ZIP ROM entry is empty");
 		return FALSE;
 	}
-	if (uUncompSize > nMaxBytes)
+	if (Info.uUncompSize > nMaxBytes)
 	{
 		_SetError(ppError, "ZIP ROM entry exceeds maximum allowed size");
 		return FALSE;
 	}
 
 	// validate local file header (extra length can differ from central directory)
-	if (!_HasSpan(uLocalOffset, ZIP_LOCAL_HEADER_BYTES, uEocdPos))
+	if (!_HasSpan(Info.uLocalOffset, ZIP_LOCAL_HEADER_BYTES, uEocdPos))
 	{
 		_SetError(ppError, "Invalid ZIP local header offset");
 		return FALSE;
 	}
-	const Uint8 *pLocal = pZipData + uLocalOffset;
+	const Uint8 *pLocal = pZipData + Info.uLocalOffset;
 	if (_ReadLE32(pLocal) != ZIP_SIG_LOCAL)
 	{
 		_SetError(ppError, "Corrupt ZIP local file header");
 		return FALSE;
 	}
-	if ((_ReadLE16(pLocal + 6) & ZIP_FLAG_ENCRYPTED) || _ReadLE16(pLocal + 8) != uMethod)
+	if ((_ReadLE16(pLocal + 6) & ZIP_FLAG_ENCRYPTED) || _ReadLE16(pLocal + 8) != Info.uMethod)
 	{
 		_SetError(ppError, "ZIP local header does not match central directory");
 		return FALSE;
@@ -306,43 +289,43 @@ Bool ZipExtractRom(
 	Uint16 uLocalNameLen = _ReadLE16(pLocal + 26);
 	Uint16 uLocalExtraLen = _ReadLE16(pLocal + 28);
 	Uint32 uLocalHeaderBytes = ZIP_LOCAL_HEADER_BYTES + (Uint32)uLocalNameLen + (Uint32)uLocalExtraLen;
-	if (!_HasSpan(uLocalOffset, uLocalHeaderBytes, uEocdPos))
+	if (!_HasSpan(Info.uLocalOffset, uLocalHeaderBytes, uEocdPos))
 	{
 		_SetError(ppError, "Truncated ZIP local file header");
 		return FALSE;
 	}
-	Uint32 uDataOffset = uLocalOffset + uLocalHeaderBytes;
-	if (!_HasSpan(uDataOffset, uCompSize, uEocdPos))
+	Uint32 uDataOffset = Info.uLocalOffset + uLocalHeaderBytes;
+	if (!_HasSpan(uDataOffset, Info.uCompSize, uEocdPos))
 	{
 		_SetError(ppError, "Truncated ZIP entry data");
 		return FALSE;
 	}
 
-	Uint8 *pOut = (Uint8 *)malloc(uUncompSize);
+	Uint8 *pOut = (Uint8 *)malloc(Info.uUncompSize);
 	if (!pOut)
 	{
 		_SetError(ppError, "Out of memory extracting ZIP ROM");
 		return FALSE;
 	}
 
-	if (uMethod == ZIP_METHOD_STORE)
+	if (Info.uMethod == ZIP_METHOD_STORE)
 	{
-		if (uCompSize != uUncompSize)
+		if (Info.uCompSize != Info.uUncompSize)
 		{
 			free(pOut);
 			_SetError(ppError, "Corrupt stored ZIP entry size");
 			return FALSE;
 		}
-		memcpy(pOut, pZipData + uDataOffset, uUncompSize);
+		memcpy(pOut, pZipData + uDataOffset, Info.uUncompSize);
 	}
 	else
 	{
 		z_stream Strm;
 		memset(&Strm, 0, sizeof(Strm));
 		Strm.next_in = (Bytef *)(pZipData + uDataOffset);
-		Strm.avail_in = (uInt)uCompSize;
+		Strm.avail_in = (uInt)Info.uCompSize;
 		Strm.next_out = (Bytef *)pOut;
-		Strm.avail_out = (uInt)uUncompSize;
+		Strm.avail_out = (uInt)Info.uUncompSize;
 
 		int iRet = inflateInit2(&Strm, -MAX_WBITS);
 		if (iRet != Z_OK)
@@ -353,17 +336,19 @@ Bool ZipExtractRom(
 		}
 
 		iRet = inflate(&Strm, Z_FINISH);
-		if (iRet == Z_BUF_ERROR && Strm.avail_in == 0 && Strm.total_out == uUncompSize)
+#if defined(ZLIB_VERNUM) && ZLIB_VERNUM < 0x1200
+		if (iRet == Z_BUF_ERROR && Strm.avail_in == 0 && Strm.total_out == Info.uUncompSize)
 		{
-			// zlib 1.1.3 needs one extra dummy byte on raw deflate streams to emit Z_STREAM_END
+			// zlib 1.1.x needs one extra dummy byte on raw deflate streams to emit Z_STREAM_END
 			static const Bytef kDummy = 0;
 			Strm.next_in = (Bytef *)&kDummy;
 			Strm.avail_in = 1;
 			iRet = inflate(&Strm, Z_FINISH);
 		}
+#endif
 		inflateEnd(&Strm);
 
-		if (iRet != Z_STREAM_END || Strm.total_out != uUncompSize)
+		if (iRet != Z_STREAM_END || Strm.total_out != Info.uUncompSize)
 		{
 			free(pOut);
 			_SetError(ppError, "Failed to decompress ZIP ROM entry");
@@ -371,7 +356,7 @@ Bool ZipExtractRom(
 		}
 	}
 
-	if (!_VerifyCrc(pOut, uUncompSize, uCrc))
+	if (!_VerifyCrc(pOut, Info.uUncompSize, Info.uCrc))
 	{
 		free(pOut);
 		_SetError(ppError, "ZIP ROM CRC-32 check failed");
@@ -380,12 +365,174 @@ Bool ZipExtractRom(
 
 	if (pEntryName && nEntryNameBytes > 0)
 	{
-		Uint32 nCopy = uNameLen < (nEntryNameBytes - 1) ? uNameLen : (nEntryNameBytes - 1);
-		memcpy(pEntryName, pFoundName, nCopy);
+		Uint32 nCopy = Info.uNameLen < (nEntryNameBytes - 1) ? Info.uNameLen : (nEntryNameBytes - 1);
+		memcpy(pEntryName, Info.pName, nCopy);
 		pEntryName[nCopy] = '\0';
 	}
 
 	*ppOut = pOut;
-	*pOutBytes = uUncompSize;
+	*pOutBytes = Info.uUncompSize;
 	return TRUE;
+}
+
+Bool ZipIsFileName(const Char *pFileName)
+{
+	if (!pFileName) return FALSE;
+	return _HasExt(pFileName, (Uint32)strlen(pFileName), "zip");
+}
+
+Bool ZipIsArchive(const Uint8 *pData, Uint32 nBytes)
+{
+	if (!pData || nBytes < 4) return FALSE;
+	return pData[0] == 'P' && pData[1] == 'K' &&
+	       ((pData[2] == 3 && pData[3] == 4) ||
+	        (pData[2] == 5 && pData[3] == 6));
+}
+
+Bool ZipListRomEntries(
+	const Uint8 *pZipData,
+	Uint32 nZipBytes,
+	const Char * const *pExts,
+	ZipRomEntryT *pEntries,
+	Uint32 nMaxEntries,
+	Uint32 *pEntryCount,
+	Uint32 *pTotalMatches,
+	const Char **ppError)
+{
+	if (pEntryCount) *pEntryCount = 0;
+	if (pTotalMatches) *pTotalMatches = 0;
+
+	Uint32 uEocdPos = 0, uCdOffset = 0, uCdSize = 0;
+	Uint16 uEntriesTotal = 0;
+	if (!_LocateCentralDir(pZipData, nZipBytes, &uEocdPos, &uCdOffset, &uCdSize, &uEntriesTotal, ppError))
+		return FALSE;
+
+	Uint32 uCdEnd = uCdOffset + uCdSize;
+	Uint32 uPos = uCdOffset;
+	Uint32 nWritten = 0, nMatched = 0;
+
+	for (Uint32 i = 0; i < uEntriesTotal; i++)
+	{
+		ZipCdEntryInfoT Info;
+		Bool bIsDir = FALSE;
+		if (!_ParseCdEntry(pZipData, &uPos, uCdEnd, &Info, &bIsDir, ppError))
+			return FALSE;
+
+		if (!bIsDir && _MatchesAnyExt(Info.pName, Info.uNameLen, pExts))
+		{
+			if (pEntries && nWritten < nMaxEntries)
+			{
+				ZipRomEntryT *pOut = &pEntries[nWritten];
+				pOut->uIndex = i;
+				pOut->uUncompBytes = Info.uUncompSize;
+				Uint32 nCopy = Info.uNameLen < (sizeof(pOut->Name) - 1) ? Info.uNameLen : (sizeof(pOut->Name) - 1);
+				memcpy(pOut->Name, Info.pName, nCopy);
+				pOut->Name[nCopy] = '\0';
+				nWritten++;
+			}
+			nMatched++;
+		}
+	}
+
+	if (pEntryCount) *pEntryCount = nWritten;
+	if (pTotalMatches) *pTotalMatches = nMatched;
+	return TRUE;
+}
+
+Bool ZipExtractRomByIndex(
+	const Uint8 *pZipData,
+	Uint32 nZipBytes,
+	Uint32 uTargetIndex,
+	Uint32 nMaxBytes,
+	Uint8 **ppOut,
+	Uint32 *pOutBytes,
+	Char *pEntryName,
+	Uint32 nEntryNameBytes,
+	const Char **ppError)
+{
+	if (!ppOut || !pOutBytes)
+	{
+		_SetError(ppError, "Invalid ZIP output parameters");
+		return FALSE;
+	}
+	*ppOut = NULL;
+	*pOutBytes = 0;
+	if (pEntryName && nEntryNameBytes > 0) pEntryName[0] = '\0';
+
+	Uint32 uEocdPos = 0, uCdOffset = 0, uCdSize = 0;
+	Uint16 uEntriesTotal = 0;
+	if (!_LocateCentralDir(pZipData, nZipBytes, &uEocdPos, &uCdOffset, &uCdSize, &uEntriesTotal, ppError))
+		return FALSE;
+	if (uTargetIndex >= uEntriesTotal)
+	{
+		_SetError(ppError, "ZIP entry index out of range");
+		return FALSE;
+	}
+
+	Uint32 uCdEnd = uCdOffset + uCdSize;
+	Uint32 uPos = uCdOffset;
+	for (Uint32 i = 0; i < uEntriesTotal; i++)
+	{
+		ZipCdEntryInfoT Info;
+		Bool bIsDir = FALSE;
+		if (!_ParseCdEntry(pZipData, &uPos, uCdEnd, &Info, &bIsDir, ppError))
+			return FALSE;
+		if (i == uTargetIndex)
+		{
+			if (bIsDir)
+			{
+				_SetError(ppError, "Selected ZIP entry is a directory");
+				return FALSE;
+			}
+			return _ExtractCdEntry(pZipData, uEocdPos, Info, nMaxBytes, ppOut, pOutBytes,
+				pEntryName, nEntryNameBytes, ppError);
+		}
+	}
+
+	_SetError(ppError, "ZIP entry not found");
+	return FALSE;
+}
+
+Bool ZipExtractRom(
+	const Uint8 *pZipData,
+	Uint32 nZipBytes,
+	const Char * const *pExts,
+	Uint32 nMaxBytes,
+	Uint8 **ppOut,
+	Uint32 *pOutBytes,
+	Char *pEntryName,
+	Uint32 nEntryNameBytes,
+	const Char **ppError)
+{
+	if (!ppOut || !pOutBytes)
+	{
+		_SetError(ppError, "Invalid ZIP output parameters");
+		return FALSE;
+	}
+	*ppOut = NULL;
+	*pOutBytes = 0;
+	if (pEntryName && nEntryNameBytes > 0) pEntryName[0] = '\0';
+
+	Uint32 uEocdPos = 0, uCdOffset = 0, uCdSize = 0;
+	Uint16 uEntriesTotal = 0;
+	if (!_LocateCentralDir(pZipData, nZipBytes, &uEocdPos, &uCdOffset, &uCdSize, &uEntriesTotal, ppError))
+		return FALSE;
+
+	Uint32 uCdEnd = uCdOffset + uCdSize;
+	Uint32 uPos = uCdOffset;
+	for (Uint32 i = 0; i < uEntriesTotal; i++)
+	{
+		ZipCdEntryInfoT Info;
+		Bool bIsDir = FALSE;
+		if (!_ParseCdEntry(pZipData, &uPos, uCdEnd, &Info, &bIsDir, ppError))
+			return FALSE;
+		if (!bIsDir && _MatchesAnyExt(Info.pName, Info.uNameLen, pExts))
+		{
+			return _ExtractCdEntry(pZipData, uEocdPos, Info, nMaxBytes, ppOut, pOutBytes,
+				pEntryName, nEntryNameBytes, ppError);
+		}
+	}
+
+	_SetError(ppError, "No supported ROM found in ZIP archive");
+	return FALSE;
 }

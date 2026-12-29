@@ -54,8 +54,8 @@ static void _SNSpcBRRFilter(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilt
 {
 	Int32 iFilter0, iFilter1;
 #if 1 //SNSPCBRR_CLAMP
-	Int32 iMin = -0x8000;
-	Int32 iMax = 0x7FFF;
+	Int32 iMin = -0x4000;
+	Int32 iMax = 0x3FFF;
 #endif
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
@@ -156,8 +156,8 @@ static void _SNSpcBRRFilter_9x(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eF
 static void _SNSpcBRRFilter2(Int32 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x8000;
-	Int32 iMax = 0x7FFF;
+	Int32 iMin = -0x4000;
+	Int32 iMax = 0x3FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];
@@ -196,8 +196,8 @@ static void _SNSpcBRRFilter2(Int32 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 static void _SNSpcBRRFilter3(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x8000;
-	Int32 iMax = 0x7FFF;
+	Int32 iMin = -0x4000;
+	Int32 iMax = 0x3FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];
@@ -236,8 +236,8 @@ static void _SNSpcBRRFilter3(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 static void _SNSpcBRRFilter4(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x8000;
-	Int32 iMax = 0x7FFF;
+	Int32 iMin = -0x4000;
+	Int32 iMax = 0x3FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];
@@ -285,19 +285,22 @@ Uint8 SNSpcBRRDecode(Uint8 *pBRRBlock, Int16 *pOut, Int32 iPrev0, Int32 iPrev1)
 	uHeader = *pBRRBlock++;
 	uRange = uHeader >> 4;
 
-	// adjust range if invalid
-	if (uRange > 12) 
-	{
-		uRange-=4;
-	}
-    
-	// decode 16 samples to temp buffer
+	// decode 16 samples to temp buffer (ranges 13..15 act as shift 12 with nibble >> 3)
 	pDecode = Decode;
 	for (iByte=0; iByte< 8; iByte++)
 	{
 		Int32 iData = *pBRRBlock++;
-		pDecode[0] = (((Int32)(Int8)iData) >> 4) * (1 << uRange); // upper nibble
-		pDecode[1] = (((Int32)(Int8)(iData << 4)) >> 4) * (1 << uRange); // lower nibble
+		Int32 iN0 = ((Int32)(Int8)iData) >> 4;
+		Int32 iN1 = ((Int32)(Int8)(iData << 4)) >> 4;
+		if (uRange > 12)
+		{
+			pDecode[0] = (Int16)((iN0 >> 3) << 12);
+			pDecode[1] = (Int16)((iN1 >> 3) << 12);
+		} else
+		{
+			pDecode[0] = (Int16)(iN0 * (1 << uRange));
+			pDecode[1] = (Int16)(iN1 * (1 << uRange));
+		}
 		pDecode+=2;
 	}
 

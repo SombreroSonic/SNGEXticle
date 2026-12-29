@@ -110,6 +110,13 @@ void SNDSP1::SaveState(Uint8 *pState)
 void SNDSP1::RestoreState(const Uint8 *pState)
 {
 	memcpy(&m_eState, pState, GetStateSize());
+	if (m_eState > STATE_END) m_eState = STATE_COMMAND;
+	if (m_uInBytes > SNDSP1_MAXPARAMS * sizeof(Int16)) m_uInBytes = SNDSP1_MAXPARAMS * sizeof(Int16);
+	if (m_uInPos > m_uInBytes) m_uInPos = m_uInBytes;
+	if (m_uOutBytes > 2048) m_uOutBytes = 2048;
+	if (m_uOutPos > m_uOutBytes) m_uOutPos = m_uOutBytes;
+	if (m_eState == STATE_RESULTS && m_uOutBytes > SNDSP1_MAXRESULTS * sizeof(Int16) && (m_uCmd & 0x0F) != 0x0A)
+		m_uOutBytes = SNDSP1_MAXRESULTS * sizeof(Int16);
 }
 
 void SNDSP1::Reset()

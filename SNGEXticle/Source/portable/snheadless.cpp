@@ -229,7 +229,14 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--rawcolors")) bRawColors = TRUE;
 		else if (!strcmp(argv[i], "--sgb")) eModel = GBMODEL_SGB;
 		else if (!strcmp(argv[i], "--gbc")) eModel = GBMODEL_GBC;
-		else if (!strcmp(argv[i], "--peek") && i + 1 < argc) sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes);
+		else if (!strcmp(argv[i], "--peek") && i + 1 < argc)
+		{
+			if (sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes) != 2)
+			{
+				fprintf(stderr, "bad --peek '%s' (expected ADDR,BYTES)\n", argv[i]);
+				return 1;
+			}
+		}
 		else if (!strcmp(argv[i], "--time") && i + 1 < argc) uUnixTime = (Uint32)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
 		else if (!strcmp(argv[i], "--softreset") && i + 1 < argc) SoftResets.push_back(atoi(argv[++i]));
@@ -240,7 +247,8 @@ int main(int argc, char **argv)
 			const char *p = argv[++i];
 			while (*p)
 			{
-				Shots.push_back(atoi(p));
+				int iShot = atoi(p);
+				if (iShot >= 0) Shots.push_back(iShot);
 				p = strchr(p, ',');
 				if (!p) break;
 				p++;
@@ -259,6 +267,11 @@ int main(int argc, char **argv)
 			}
 			Event.iFirst = atoi(p);
 			Event.iLast  = (pDash && pDash < pColon) ? atoi(pDash + 1) : Event.iFirst;
+			if (Event.iFirst < 0 || Event.iLast < Event.iFirst)
+			{
+				fprintf(stderr, "bad --input range '%s'\n", p);
+				return 1;
+			}
 			Event.uPad   = _ParseButtons(pColon + 1);
 			Inputs.push_back(Event);
 		}
@@ -315,6 +328,7 @@ int main(int argc, char **argv)
 	if (pRom->LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
 	{
 		fprintf(stderr, "'%s' is not a valid %s rom\n", pRomFile, bGb ? "Game Boy" : "SNES");
+		free(pRomData);
 		return 1;
 	}
 

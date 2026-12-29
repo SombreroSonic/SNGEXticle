@@ -148,14 +148,12 @@ void SnesIO::UpdateJoyPads()
 	// multitap enabled?
 	if (m_Regs.wrio & 0x80)
 	{
-		// ??
-		m_Regs.joy3.w = m_Regs.joyserial[1];
-		m_Regs.joy4.w = m_Regs.joyserial[2];
+		m_Regs.joy3.w = m_Regs.joyserial[2];
+		m_Regs.joy4.w = m_Regs.joyserial[3];
 	} else
 	{
-		// ??
-		m_Regs.joy3.w = m_Regs.joyserial[3];
-		m_Regs.joy4.w = m_Regs.joyserial[4];
+		m_Regs.joy3.w = m_Regs.joyserial[2];
+		m_Regs.joy4.w = m_Regs.joyserial[3];
 	}
 
 	// perform dummy reads

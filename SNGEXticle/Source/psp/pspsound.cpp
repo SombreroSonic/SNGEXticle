@@ -41,6 +41,7 @@ static int _SoundThread(SceSize args, void *argp)
 		if (uAvail > CHUNK_FRAMES) uAvail = CHUNK_FRAMES;
 
 		for (i = 0; i < uAvail; i++) pOut[i] = _Ring[(_uRead + i) & RING_MASK];
+		__asm__ __volatile__("" ::: "memory");
 		_uRead += uAvail;
 
 		// underrun: hold the last sample (avoids a click) for the rest of the chunk
@@ -105,6 +106,7 @@ static inline void _Push(Uint32 uFrame)
 	if (_uWrite - _uRead < RING_FRAMES)
 	{
 		_Ring[_uWrite & RING_MASK] = uFrame;
+		__asm__ __volatile__("" ::: "memory");
 		_uWrite = _uWrite + 1;
 	}
 }

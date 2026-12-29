@@ -86,7 +86,10 @@ Bool BMPWriteFile(Char *pFileName, CSurface *pSurface, PaletteT *pPalette)
 	info.biPlanes		= 1;
 	info.biBitCount     = pFormat->uBitDepth;
 	info.biCompression  = BI_RGB;
-	info.biSizeImage    = pSurface->GetWidth() * pSurface->GetHeight() * pFormat->uBitDepth / 8;
+	Uint32 uRowBytes = (Uint32)pSurface->GetWidth() * (pFormat->uBitDepth / 8);
+	Uint32 uPadBytes = (4u - (uRowBytes & 3u)) & 3u;
+	Uint8 Pad[3] = {0, 0, 0};
+	info.biSizeImage = (uRowBytes + uPadBytes) * (Uint32)pSurface->GetHeight();
 	info.biXPelsPerMeter= 0;
 	info.biYPelsPerMeter= 0;
 	info.biClrUsed      = pPalette ? 256 : 0;
@@ -116,8 +119,9 @@ Bool BMPWriteFile(Char *pFileName, CSurface *pSurface, PaletteT *pPalette)
 
 	for (iLine = pSurface->GetHeight() - 1; iLine >= 0; iLine--)
 	{
-		// write line
-		fwrite(pSurface->GetLinePtr(iLine), pSurface->GetWidth(), pFormat->uBitDepth / 8, pFile);
+		// write line with 4-byte BMP row padding
+		fwrite(pSurface->GetLinePtr(iLine), uRowBytes, 1, pFile);
+		if (uPadBytes > 0) fwrite(Pad, uPadBytes, 1, pFile);
 	}
 	pSurface->Unlock();
 
@@ -158,8 +162,7 @@ Bool BMPReadFile(Char *pFileName, CSurface *pSurface)
 	}
 
 	// read header
-	fread(&hdr, sizeof(hdr), 1, pFile);
-	if (hdr.bfType!=0x4D42)
+	if (fread(&hdr, sizeof(hdr), 1, pFile) != 1 || hdr.bfType != 0x4D42)
 	{
 		printf("BMP ERROR: Invalid file header\n");
 		fclose(pFile);
@@ -167,10 +170,16 @@ Bool BMPReadFile(Char *pFileName, CSurface *pSurface)
 	}
 
 	// read bitmap info
-	fread(&info, sizeof(info), 1, pFile);
-	if (info.biSize != sizeof(info))
+	if (fread(&info, sizeof(info), 1, pFile) != 1 || info.biSize != sizeof(info))
 	{
 		printf("BMP ERROR: Invalid file size\n");
+		fclose(pFile);
+		return FALSE;
+	}
+
+	if (info.biWidth <= 0 || info.biHeight <= 0 || info.biWidth > 16384 || info.biHeight > 16384)
+	{
+		printf("BMP ERROR: invalid dimensions\n");
 		fclose(pFile);
 		return FALSE;
 	}
@@ -198,7 +207,7 @@ Bool BMPReadFile(Char *pFileName, CSurface *pSurface)
 	pSurface->Alloc(info.biWidth, info.biHeight, PixelFormatGetByEnum(eFormat));
 
 	// seek to bitmap data
-	fseek(pFile, (hdr.bfOffBitsHi << 16) | hdr.bfOffBitsLo, SEEK_SET);
+	fseek(pFile, (long)(((Uint32)hdr.bfOffBitsHi << 16) | hdr.bfOffBitsLo), SEEK_SET);
 
 	// read lines
 	pSurface->Lock();
@@ -207,10 +216,15 @@ Bool BMPReadFile(Char *pFileName, CSurface *pSurface)
 	{
 		Uint32 nBytes;
 
-		nBytes = pSurface->GetWidth() * info.biBitCount / 8;
+		nBytes = (Uint32)pSurface->GetWidth() * (info.biBitCount / 8);
 
 		// read line
-		fread(pSurface->GetLinePtr(iLine), nBytes, 1, pFile);
+		if (fread(pSurface->GetLinePtr(iLine), nBytes, 1, pFile) != 1)
+		{
+			pSurface->Unlock();
+			fclose(pFile);
+			return FALSE;
+		}
 
 		while (nBytes & 3)
 		{

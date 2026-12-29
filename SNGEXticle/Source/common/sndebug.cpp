@@ -32,7 +32,7 @@ void SnesDebug(const char *pFormat, ...)
         char str[256];
         va_list argptr;
         va_start(argptr,pFormat);
-        vsprintf(str, pFormat, argptr);
+        vsnprintf(str, sizeof(str), pFormat, argptr);
         va_end(argptr);
 
 

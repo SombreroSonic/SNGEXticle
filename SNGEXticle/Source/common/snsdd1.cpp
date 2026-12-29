@@ -75,6 +75,15 @@ void SNSdd1::SaveState(Uint8 *pState)
 void SNSdd1::RestoreState(const Uint8 *pState)
 {
 	memcpy(m_uEnable, pState, GetStateSize());
+	if (m_iValidBits < 0) m_iValidBits = 0;
+	else if (m_iValidBits > 32) m_iValidBits = 32;
+	if (m_nPlanes != 0 && m_nPlanes != 2 && m_nPlanes != 4 && m_nPlanes != 8) m_nPlanes = 0;
+	m_uPlane &= 7u;
+	for (Uint32 i = 0; i < 32; i++)
+	{
+		if (m_uContextState[i] >= 33) m_uContextState[i] = 0;
+		m_uContextMps[i] &= 1u;
+	}
 	MapBanks();
 }
 

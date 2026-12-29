@@ -103,7 +103,7 @@ static Uint32 _SNSpcDsp_BentLineMS[32]=
 static Uint32 _SNSpcDsp_NoiseFreq[32]=
 {
 	0,	16,	21,	25,	31,	42,	50,	63,	83,	100,	
-	125,	107,	200,	250,	333,	400,	500,	667,	800,	1000,	1300,
+	125,	167,	200,	250,	333,	400,	500,	667,	800,	1000,	1300,
 	1600,	2000,	2700,	3200,	4000,	5300,	6400,	8000,	10700,	16000,	32000
 };
 
@@ -471,7 +471,7 @@ void SNSpcDspMixFull::Reset()
 	memset(&m_Echo, 0, sizeof(m_Echo));
 	memset(m_EchoBuffer, 0, sizeof(m_EchoBuffer));
 	m_iNoisePhase = 0;
-	m_uNoiseGen   = 1;
+	m_uNoiseGen   = 0x4000;
 }
 
 Int32 SNSpcDspMixFull::OutputNoise(Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate)
@@ -482,31 +482,29 @@ Int32 SNSpcDspMixFull::OutputNoise(Int16 *pOut, Uint16 *pFrac, Int32 nSamples, I
 	Uint32 uNoiseGen;
 
 	iNoisePhase = m_iNoisePhase;
-	uNoiseGen   = m_uNoiseGen;
-	if (uNoiseGen==0) uNoiseGen=1;
+	uNoiseGen   = m_uNoiseGen & 0x7FFFu;
+	if (uNoiseGen == 0) uNoiseGen = 0x4000;
 
 	// get noise frequency
 	uNoiseFreq = _SNSpcDsp_NoiseFreq[m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x1F];
 
-	iNoisePhaseInc = 0x10000 * uNoiseFreq / nSampleRate;
+	iNoisePhaseInc = (nSampleRate > 0) ? (Int32)(((Uint64)0x10000 * uNoiseFreq) / (Uint32)nSampleRate) : 0;
 
 	while (nSamples > 0)
 	{
 		while (iNoisePhase >= 0x10000)
 		{
-			uNoiseGen<<=1;
-			if (uNoiseGen & 0x80000000)
-			{
-				uNoiseGen^=0x0040001;
-			}
-
-			iNoisePhase-= 0x10000;
+			// S-DSP 15-bit LFSR: N = (N >> 1) | (((N << 14) ^ (N << 13)) & 0x4000)
+			uNoiseGen = (uNoiseGen >> 1) | (((uNoiseGen << 14) ^ (uNoiseGen << 13)) & 0x4000u);
+			iNoisePhase -= 0x10000;
 		}
 
-		iNoisePhase+=iNoisePhaseInc;
+		iNoisePhase += iNoisePhaseInc;
 
-		pOut[0] = uNoiseGen;
-		pOut[1] = uNoiseGen;
+		// left-align 15-bit signed noise sample into 16 bits
+		Int16 iSample = (Int16)(uNoiseGen << 1);
+		pOut[0] = iSample;
+		pOut[1] = iSample;
 		pFrac[0] = 0;
 		pOut+=2;
 		pFrac++;
@@ -527,13 +525,21 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 	pChannel->BlockData[0][14] = pChannel->BlockData[1][14];
 	pChannel->BlockData[0][15] = pChannel->BlockData[1][15];
 
-	// decode next block
+	// decode next block (wrap safely at 64 KB ARAM end)
 	if (pChannel->uBlockAddr!=0) 
 	{
+		Uint8 *pBlock = m_pDsp->GetMem() + (pChannel->uBlockAddr & 0xFFFF);
+		Uint8 Wrapped[9];
+		if ((pChannel->uBlockAddr & 0xFFFF) > 0x10000u - 9u)
+		{
+			const Uint8 *pMem = m_pDsp->GetMem();
+			for (Uint32 i = 0; i < 9; i++) Wrapped[i] = pMem[(pChannel->uBlockAddr + i) & 0xFFFF];
+			pBlock = Wrapped;
+		}
 		PROF_ENTER("SNSpcBRRDecode");
-		uFlags = SNSpcBRRDecode((m_pDsp->GetMem() + pChannel->uBlockAddr), pChannel->BlockData[1], pChannel->BlockData[0][15], pChannel->BlockData[0][14]);
+		uFlags = SNSpcBRRDecode(pBlock, pChannel->BlockData[1], pChannel->BlockData[0][15], pChannel->BlockData[0][14]);
 		PROF_LEAVE("SNSpcBRRDecode");
-		pChannel->uBlockAddr += 9;
+		pChannel->uBlockAddr = (Uint16)(pChannel->uBlockAddr + 9);
 	}  else
 	{
 		// fade out slowly
@@ -930,32 +936,13 @@ void _MixChannelEcho(Int32 *pOutLeft, Int32 *pOutRight, SNSpcEchoSampleT *pEchoL
 		iSampleLeft += *pEchoLeft;
 		iSampleRight += *pEchoRight;
 
-#if 0
-		if (iSampleLeft > 0x7FFF)
-		{
-			ConDebug("%d\n", iSampleLeft);
-			iSampleLeft = 0x7FFF;
-		}
-		if (iSampleLeft < -0x8000)
-		{
-			ConDebug("%d\n", iSampleLeft);
-			iSampleLeft = -0x8000;
-		}
-		if (iSampleRight > 0x7FFF)
-		{
-			ConDebug("%d\n", iSampleRight);
-			iSampleRight = 0x7FFF;
-		}
-		if (iSampleRight < -0x8000)
-		{
-			ConDebug("%d\n", iSampleRight);
-			iSampleRight = -0x8000;
-		}
-#endif
+		if (iSampleLeft > 0x7FFF) iSampleLeft = 0x7FFF;
+		else if (iSampleLeft < -0x8000) iSampleLeft = -0x8000;
+		if (iSampleRight > 0x7FFF) iSampleRight = 0x7FFF;
+		else if (iSampleRight < -0x8000) iSampleRight = -0x8000;
 
-
-		*pEchoLeft  = iSampleLeft;
-		*pEchoRight = iSampleRight;
+		*pEchoLeft  = (Int16)iSampleLeft;
+		*pEchoRight = (Int16)iSampleRight;
 
 		pEchoLeft++;
 		pEchoRight++;
@@ -1083,17 +1070,15 @@ void _MixEcho(Int16 *pOut, Int32 *pMain, SNSpcEchoSampleT *pEcho, Int32 nSamples
 	Int32 iMax = 0x7FFF;
 
 	iEchoVol *= 128;
-	while (nSamples > 0)
+	while (nSamples >= 2)
 	{
-		Int32 iSample0, iSample1;
+		Int64 iSample0, iSample1;
 
-		// mix main + echo
-		iSample0  = pMain[0] * iMainVol;           // (1.15.14)
-		iSample0 += pEcho[0] * iEchoVol;        // (1.15.14)
+		// mix main + echo using 64-bit intermediates to avoid signed overflow UB
+		iSample0  = (Int64)pMain[0] * iMainVol + (Int64)pEcho[0] * iEchoVol;
 		iSample0 >>= 14 - 1;
 
-		iSample1  = pMain[1] * iMainVol;           // (1.15.14)
-		iSample1 += pEcho[1] * iEchoVol;        // (1.15.14)
+		iSample1  = (Int64)pMain[1] * iMainVol + (Int64)pEcho[1] * iEchoVol;
 		iSample1 >>= 14 - 1;
 
 		if (iSample0 >  iMax) iSample0 = iMax;
@@ -1102,13 +1087,20 @@ void _MixEcho(Int16 *pOut, Int32 *pMain, SNSpcEchoSampleT *pEcho, Int32 nSamples
 		if (iSample1 >  iMax) iSample1 = iMax;
 		if (iSample1 <  iMin) iSample1 = iMin;
 
-		pOut[0] = iSample0;           // (1.15.0)
-		pOut[1] = iSample1;           // (1.15.0)
+		pOut[0] = (Int16)iSample0;
+		pOut[1] = (Int16)iSample1;
 
 		pOut+=2;
 		pMain+=2;
 		pEcho+=2;
 		nSamples-=2;
+	}
+	if (nSamples > 0)
+	{
+		Int64 iSample0 = ((Int64)pMain[0] * iMainVol + (Int64)pEcho[0] * iEchoVol) >> (14 - 1);
+		if (iSample0 > iMax) iSample0 = iMax;
+		if (iSample0 < iMin) iSample0 = iMin;
+		pOut[0] = (Int16)iSample0;
 	}
 }
 #endif
@@ -1179,8 +1171,12 @@ static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pE
 		iEchoSampleR >>= 7;
 
 		// store sample (post-filter) for use by mixing this frame
-		pEchoLeft[0] = iEchoSampleL;
-		pEchoRight[0] = iEchoSampleR;
+		if (iEchoSampleL > 0x7FFF) iEchoSampleL = 0x7FFF;
+		else if (iEchoSampleL < -0x8000) iEchoSampleL = -0x8000;
+		if (iEchoSampleR > 0x7FFF) iEchoSampleR = 0x7FFF;
+		else if (iEchoSampleR < -0x8000) iEchoSampleR = -0x8000;
+		pEchoLeft[0] = (Int16)iEchoSampleL;
+		pEchoRight[0] = (Int16)iEchoSampleR;
 
 		// apply feedback to echo sample
 		iEchoSampleL *= iEchoFeedback;
@@ -1188,13 +1184,17 @@ static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pE
 		iEchoSampleL >>= 7;
 		iEchoSampleR >>= 7;
 
-		// add echo (1.15.0)
+		// add echo (1.15.0) and clamp to Int16
 		iEchoSampleL += iSampleL;
 		iEchoSampleR += iSampleR;
+		if (iEchoSampleL > 0x7FFF) iEchoSampleL = 0x7FFF;
+		else if (iEchoSampleL < -0x8000) iEchoSampleL = -0x8000;
+		if (iEchoSampleR > 0x7FFF) iEchoSampleR = 0x7FFF;
+		else if (iEchoSampleR < -0x8000) iEchoSampleR = -0x8000;
 
 		// write sample to echo buffer (1.15.0)
-		pEchoBuf[uEchoAddr+0] = iEchoSampleL;
-		pEchoBuf[uEchoAddr+1] = iEchoSampleR;
+		pEchoBuf[uEchoAddr+0] = (Int16)iEchoSampleL;
+		pEchoBuf[uEchoAddr+1] = (Int16)iEchoSampleR;
 
 		// wrap echo address
 		uEchoAddr+=2;
@@ -1247,21 +1247,30 @@ void SNSpcDspMixFull::FilterEcho(Int16 *pLeftEcho, Int16 *pRightEcho, Int32 nSam
 	Uint32 uEchoSize;
 	Int16	FilterCoeff[8];
 
-	// use internal echo buffer. Can only use spc memory if sample rate = 32000 (not deterministic!)
-	if (bEchoSPCMem && (nSampleRate == SNSPCDSP_SAMPLERATE))
-	{
-		pEchoBuf  = (Int16*)(m_pDsp->GetMem() + (m_pDsp->GetReg(SNSPCDSP_REG_ESA) * 0x100));
-	} else
-	{
-		pEchoBuf = m_EchoBuffer;
-	}
-
 	uEchoAddr = m_Echo.uEchoAddr;
 
 	// calculate echo buffer size based on sample rate
 	uEchoSize = (m_pDsp->GetReg(SNSPCDSP_REG_EDL)&0xF) * 512 * 2;
-	uEchoSize = uEchoSize * nSampleRate / SNSPCDSP_SAMPLERATE;
+	uEchoSize = (Uint32)(((Uint64)uEchoSize * (Uint32)nSampleRate) / SNSPCDSP_SAMPLERATE);
+	uEchoSize &= ~1u;
 	if (uEchoSize > SNSPCDSP_ECHOBUFFER_SIZE) uEchoSize = SNSPCDSP_ECHOBUFFER_SIZE;
+	if (uEchoSize < 2)
+	{
+		memset(pLeftEcho, 0, sizeof(Int16) * (size_t)nSamples);
+		memset(pRightEcho, 0, sizeof(Int16) * (size_t)nSamples);
+		m_Echo.uEchoAddr = 0;
+		return;
+	}
+
+	// use internal echo buffer. Can only use spc memory if sample rate = 32000 and in bounds
+	Uint32 uEchoOffset = m_pDsp->GetReg(SNSPCDSP_REG_ESA) * 0x100u;
+	if (bEchoSPCMem && (nSampleRate == SNSPCDSP_SAMPLERATE) && uEchoOffset + uEchoSize * sizeof(Int16) <= 0x10000u)
+	{
+		pEchoBuf  = (Int16*)(m_pDsp->GetMem() + uEchoOffset);
+	} else
+	{
+		pEchoBuf = m_EchoBuffer;
+	}
 
 	// set filter coefficients
 	FilterCoeff[0] = (Int8)m_pDsp->GetReg(SNSPCDSP_REG_ECHOFIR0);
@@ -1521,8 +1530,8 @@ void SNSpcDspMixSilent::FetchBlock(Int32 iChannel)
 	{
 		Uint8 uFlags = 0;
 
-		uFlags = m_pDsp->GetMem()[pChannel->uBlockAddr];
-		pChannel->uBlockAddr += 9;
+		uFlags = m_pDsp->GetMem()[pChannel->uBlockAddr & 0xFFFF];
+		pChannel->uBlockAddr = (Uint16)(pChannel->uBlockAddr + 9);
 
 		// end of sample reached?
 		if (uFlags&1)

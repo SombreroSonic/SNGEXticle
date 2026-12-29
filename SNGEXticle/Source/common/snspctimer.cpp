@@ -22,22 +22,17 @@ void SNSpcTimerSync(SNSpcTimerT *pTimer, Int32 nCycles)
 {
 	if (pTimer->bEnabled)
 	{
-		// accumulate elapsed cycles while timer was running
-		pTimer->nElapsedCycles += (nCycles - pTimer->iCycleSync);
+		// wrap-safe unsigned delta avoids signed overflow UB when SNSPC_COUNTER_TOTAL wraps
+		Uint32 uDelta = (Uint32)nCycles - (Uint32)pTimer->iCycleSync;
+		Int64 iElapsed = (Int64)pTimer->nElapsedCycles + (Int64)uDelta;
 
-		if (pTimer->nElapsedCycles >= pTimer->iDivisor)
+		if (pTimer->iDivisor > 0 && iElapsed >= pTimer->iDivisor)
 		{
-			Int32 nCount;
-
-			// determine number of low-counter pulses generated
-			nCount = pTimer->nElapsedCycles / pTimer->iDivisor;
-
-			// decrement elapsed cycles
-			pTimer->nElapsedCycles -= nCount * pTimer->iDivisor;
-
-			// update upcounter
-			pTimer->uUpCounter+=nCount;
+			Int64 nCount = iElapsed / pTimer->iDivisor;
+			iElapsed -= nCount * pTimer->iDivisor;
+			pTimer->uUpCounter = (Uint8)(pTimer->uUpCounter + (Uint32)nCount);
 		}
+		pTimer->nElapsedCycles = (Int32)iElapsed;
 	}
 
 

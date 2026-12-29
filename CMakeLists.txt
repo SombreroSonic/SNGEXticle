@@ -1,5 +1,5 @@
 #
-# Portable build of SNGEXticle (Linux, macOS, Windows; x86, x86-64, ARM, ...)
+# Portable build of SNGEXticle (Linux, Windows, PSP)
 #
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build
@@ -62,7 +62,7 @@ list(APPEND SNESCORE_SOURCES
 add_library(snescore STATIC ${SNESCORE_SOURCES})
 
 # ZIP ROM loading: prefer system zlib when available, otherwise build the minimal
-# inflate + crc32 subset of the bundled zlib 1.1.3.
+# inflate + crc32 subset of the bundled zlib 1.4.
 set(SNGEXTICLE_USE_SYSTEM_ZLIB OFF)
 if(SNGEXTICLE_SYSTEM_ZLIB AND NOT PSP)
 	find_package(ZLIB QUIET)
@@ -75,16 +75,13 @@ if(SNGEXTICLE_USE_SYSTEM_ZLIB)
 	message(STATUS "Using system zlib ${ZLIB_VERSION_STRING} for ZIP ROM support")
 	target_link_libraries(snescore PUBLIC ZLIB::ZLIB)
 else()
-	message(STATUS "Using bundled zlib 1.1.3 (inflate + crc32) for ZIP ROM support")
+	message(STATUS "Using bundled zlib 1.4 (inflate + crc32) for ZIP ROM support")
 	add_library(sneszlib STATIC
 		${GEP}/Source/common/zlib/adler32.c
 		${GEP}/Source/common/zlib/crc32.c
-		${GEP}/Source/common/zlib/infblock.c
-		${GEP}/Source/common/zlib/infcodes.c
 		${GEP}/Source/common/zlib/inffast.c
 		${GEP}/Source/common/zlib/inflate.c
 		${GEP}/Source/common/zlib/inftrees.c
-		${GEP}/Source/common/zlib/infutil.c
 		${GEP}/Source/common/zlib/zutil.c
 	)
 	target_include_directories(sneszlib PRIVATE ${GEP}/Source/common/zlib)
@@ -93,7 +90,7 @@ else()
 		target_compile_definitions(sneszlib PRIVATE _CRT_SECURE_NO_WARNINGS)
 		target_compile_options(sneszlib PRIVATE /w)
 	else()
-		target_compile_options(sneszlib PRIVATE -std=gnu89 -w)
+		target_compile_options(sneszlib PRIVATE -w)
 		if(PSP)
 			target_compile_options(sneszlib PRIVATE -O3 -fomit-frame-pointer)
 		endif()

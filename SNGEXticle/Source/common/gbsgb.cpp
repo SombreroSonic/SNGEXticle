@@ -671,6 +671,7 @@ Bool GbSystem::SgbRestoreSnes(const Uint8 *pState, Int32 nBytes)
 	memset(&Snes, 0, sizeof(Snes));
 	if (nBytes > 0)
 	{
+		if (nBytes < (Int32)sizeof(Snes)) return FALSE;
 		memcpy(&Snes, pState, sizeof(Snes));
 		if (Snes.nSends > GBSGB_MAXSENDS) return FALSE;
 		if (!Snes.bSnes != (nBytes == (Int32)sizeof(Snes))) return FALSE;

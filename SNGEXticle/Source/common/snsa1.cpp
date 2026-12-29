@@ -892,27 +892,29 @@ Bool SNSa1::IsIdle()
 	Uint8 uOp;
 
 	// the loop must sit in one directly mapped page
+	uPC &= 0xFFFFFFu;
 	if (!pBank || ((uPC + 4) >> SNCPU_BANK_SHIFT) != (uPC >> SNCPU_BANK_SHIFT)) return FALSE;
+	pBank += (uPC & SNCPU_BANK_MASK);
 
-	uOp = pBank[uPC];
+	uOp = pBank[0];
 	if (uOp == 0xA5)
 	{
 		// LDA dp ; Bcc -4
-		uAddr = (pCpu->Regs.rDP + pBank[uPC + 1]) & 0xFFFF;
+		uAddr = (pCpu->Regs.rDP + pBank[1]) & 0xFFFF;
 		uLen = 2;
 	} else
 	if (uOp == 0xAD)
 	{
 		// LDA abs ; Bcc -5
-		uAddr = pCpu->Regs.rDB | pBank[uPC + 1] | (pBank[uPC + 2] << 8);
+		uAddr = pCpu->Regs.rDB | pBank[1] | (pBank[2] << 8);
 		uLen = 3;
 	} else
 	{
 		return FALSE;
 	}
 
-	uBranch = pBank[uPC + uLen];
-	if ((uBranch != 0xF0 && uBranch != 0xD0) || pBank[uPC + uLen + 1] != (Uint8)(-(Int32)(uLen + 2))) return FALSE;
+	uBranch = pBank[uLen];
+	if ((uBranch != 0xF0 && uBranch != 0xD0) || pBank[uLen + 1] != (Uint8)(-(Int32)(uLen + 2))) return FALSE;
 
 	// the polled location must be plain memory or I-RAM, read without side effects
 	uValue = PeekIdle(uAddr);
@@ -930,10 +932,11 @@ Bool SNSa1::IsIdle()
 
 Uint32 SNSa1::PeekIdle(Uint32 uAddr)
 {
+	uAddr &= 0xFFFFFFu;
 	Uint8 *pMem = m_Cpu.Bank[uAddr >> SNCPU_BANK_SHIFT].pMem;
 	Uint32 uLo = uAddr & 0xFFFF;
 
-	if (pMem) return pMem[uAddr];
+	if (pMem) return pMem[uAddr & SNCPU_BANK_MASK];
 	if (!(uAddr & 0x400000) && uLo >= 0x3000 && uLo < 0x3800) return m_IRam[uLo & 0x7FF];
 	return 0x100;
 }

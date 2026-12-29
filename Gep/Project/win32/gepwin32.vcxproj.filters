@@ -43,9 +43,6 @@
     <ClCompile Include="..\..\Source\common\emusys.cpp">
       <Filter>Source Files\Common</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\gzfileio.cpp">
-      <Filter>Source Files\Common</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\common\inputdevice.cpp">
       <Filter>Source Files\Common</Filter>
     </ClCompile>
@@ -82,22 +79,7 @@
     <ClCompile Include="..\..\Source\common\zlib\adler32.c">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\compress.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\common\zlib\crc32.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\deflate.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\gzio.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\infblock.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\infcodes.c">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Source\common\zlib\inffast.c">
@@ -107,18 +89,6 @@
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Source\common\zlib\inftrees.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\infutil.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\maketree.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\trees.c">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Source\common\zlib\uncompr.c">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Source\common\zlib\zutil.c">
@@ -174,16 +144,10 @@
     <ClInclude Include="..\..\Include\common\dataio.h">
       <Filter>Source Files\Common</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\common\gzfileio.h">
-      <Filter>Source Files\Common</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\zlib\deflate.h">
+    <ClInclude Include="..\..\Source\common\zlib\crc32.h">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Source\common\zlib\infblock.h">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\zlib\infcodes.h">
+    <ClInclude Include="..\..\Source\common\zlib\gzguts.h">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\zlib\inffast.h">
@@ -192,13 +156,10 @@
     <ClInclude Include="..\..\Source\common\zlib\inffixed.h">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\Source\common\zlib\inflate.h">
+      <Filter>Source Files\Common\ZLIB</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\Source\common\zlib\inftrees.h">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\zlib\infutil.h">
-      <Filter>Source Files\Common\ZLIB</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\zlib\trees.h">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\zlib\zconf.h">

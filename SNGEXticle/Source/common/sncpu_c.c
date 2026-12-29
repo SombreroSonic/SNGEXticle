@@ -86,7 +86,7 @@
 
 #define SNCPU_SUBCYCLES(_nCycles)			pCpu->Cycles-=(_nCycles)*SNCPU_CYCLE_FAST;
 #define SNCPU_SUBCYCLESSLOW(_nCycles)		pCpu->Cycles-=(_nCycles)*SNCPU_CYCLE_SLOW;
-#define SNCPU_SUBMEMCYCLES(_Addr, _nBytes)	pCpu->Cycles -= pCpu->Bank[(_Addr) >> SNCPU_BANK_SHIFT].uBankCycle * (_nBytes);
+#define SNCPU_SUBMEMCYCLES(_Addr, _nBytes)	pCpu->Cycles -= pCpu->Bank[((_Addr) & 0xFFFFFFu) >> SNCPU_BANK_SHIFT].uBankCycle * (_nBytes);
 
 //
 // Memory accesses take an inline fast path when the 8K page is directly mapped
@@ -100,44 +100,47 @@
 
 #define SNCPU_FETCH8(_Reg)  \
 	{ \
-		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
+		Uint32 _uPC = rPC & 0xFFFFFFu; \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uPC >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		_Reg = SNCPU_LIKELY(_pB->pMem != NULL) ? _pB->pMem[rPC] : _pB->pReadTrapFunc(pCpu, rPC); \
-		rPC++; \
+		_Reg = SNCPU_LIKELY(_pB->pMem != NULL) ? _pB->pMem[_uPC & SNCPU_BANK_MASK] : _pB->pReadTrapFunc(pCpu, _uPC); \
+		rPC = (_uPC & 0xFF0000u) | ((_uPC + 1) & 0xFFFFu); \
 	}
 #define SNCPU_FETCH16(_Reg) \
 	{ \
-		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
-		if (SNCPU_LIKELY(_pB->pMem && (rPC & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
+		Uint32 _uPC = rPC & 0xFFFFFFu; \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uPC >> SNCPU_BANK_SHIFT]; \
+		if (SNCPU_LIKELY(_pB->pMem && (_uPC & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
-			_Reg = _pB->pMem[rPC] | (_pB->pMem[rPC + 1] << 8); \
+			_Reg = _pB->pMem[_uPC & SNCPU_BANK_MASK] | (_pB->pMem[(_uPC & SNCPU_BANK_MASK) + 1] << 8); \
 		} else \
 		{ \
-			_Reg = _SNCPUFetch16(pCpu, rPC); \
+			_Reg = _SNCPUFetch16(pCpu, _uPC); \
 		} \
-		rPC += 2; \
+		rPC = (_uPC & 0xFF0000u) | ((_uPC + 2) & 0xFFFFu); \
 	}
-#define SNCPU_FETCH24(_Reg) _Reg=_SNCPUFetch24(pCpu, rPC); rPC+=3; 
+#define SNCPU_FETCH24(_Reg) _Reg=_SNCPUFetch24(pCpu, rPC); rPC = (rPC & 0xFF0000u) | ((rPC + 3) & 0xFFFFu); 
 
 #define SNCPU_WRITE8(_Addr, _Data)  \
 	{ \
-		Uint32 _uA = (_Addr); \
+		Uint32 _uA = (_Addr) & 0xFFFFFFu; \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		if (SNCPU_LIKELY(_pB->bRAM)) _pB->pMem[_uA] = (Uint8)(_Data); \
+		if (SNCPU_LIKELY(_pB->bRAM)) _pB->pMem[_uA & SNCPU_BANK_MASK] = (Uint8)(_Data); \
 		else _pB->pWriteTrapFunc(pCpu, _uA, (Uint8)(_Data)); \
 	}
 #define SNCPU_WRITE16(_Addr, _Data) \
 	{ \
-		Uint32 _uA = (_Addr); \
+		Uint32 _uA = (_Addr) & 0xFFFFFFu; \
 		Uint32 _uD = (_Data); \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		if (SNCPU_LIKELY(_pB->bRAM && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
+			Uint32 _uO = _uA & SNCPU_BANK_MASK; \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
-			_pB->pMem[_uA]     = (Uint8)_uD; \
-			_pB->pMem[_uA + 1] = (Uint8)(_uD >> 8); \
+			_pB->pMem[_uO]     = (Uint8)_uD; \
+			_pB->pMem[_uO + 1] = (Uint8)(_uD >> 8); \
 		} else \
 		{ \
 			_SNCPUWrite16(pCpu, _uA, (Uint16)_uD); \
@@ -146,20 +149,21 @@
 
 #define SNCPU_READ8(_Addr, _x)  \
 	{ \
-		Uint32 _uA = (_Addr); \
+		Uint32 _uA = (_Addr) & 0xFFFFFFu; \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		pCpu->Cycles -= _pB->uBankCycle; \
-		if (SNCPU_LIKELY(_pB->pMem != NULL)) _x = _pB->pMem[_uA]; \
+		if (SNCPU_LIKELY(_pB->pMem != NULL)) _x = _pB->pMem[_uA & SNCPU_BANK_MASK]; \
 		else {pCpu->Regs.rPC = rPC; _x = _pB->pReadTrapFunc(pCpu, _uA);} \
 	}
 #define SNCPU_READ16(_Addr, _x) \
 	{ \
-		Uint32 _uA = (_Addr); \
+		Uint32 _uA = (_Addr) & 0xFFFFFFu; \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		if (SNCPU_LIKELY(_pB->pMem && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK)) \
 		{ \
+			Uint32 _uO = _uA & SNCPU_BANK_MASK; \
 			pCpu->Cycles -= _pB->uBankCycle * 2; \
-			_x = _pB->pMem[_uA] | (_pB->pMem[_uA + 1] << 8); \
+			_x = _pB->pMem[_uO] | (_pB->pMem[_uO + 1] << 8); \
 		} else \
 		{ \
 			pCpu->Regs.rPC = rPC; \
@@ -255,9 +259,7 @@
 #define SNCPU_GET_PC(_x) _x = R_PC;
 
 #define SNCPU_SET_PC16(_Addr)	\
-		R_PC--;					\
-		R_PC&= ~0xFFFF;			\
-		R_PC|= (_Addr) & 0xFFFF;
+		R_PC = (R_PC & 0xFF0000u) | ((_Addr) & 0xFFFFu);
 
 #define SNCPU_SET_PC24(_Addr)	\
 		R_PC= (_Addr) & 0xFFFFFF;
@@ -456,12 +458,13 @@ static __inline Uint8 __SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
 	if (SNCPU_LIKELY(pBankMem))
 	{
-		return pBankMem[Addr];
+		return pBankMem[Addr & SNCPU_BANK_MASK];
 	}
 	else
 	{
@@ -506,12 +509,13 @@ static __inline Uint8 __SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
 	if (SNCPU_LIKELY(pBankMem))
 	{
-		return pBankMem[Addr];
+		return pBankMem[Addr & SNCPU_BANK_MASK];
 	}
 	else
 	{
@@ -524,19 +528,21 @@ static __inline Uint8 __SNCPUFetch8(SNCpuT *pCpu, Uint32 Addr)
 static Uint16 _SNCPUFetch16(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uData;
+	Uint32 uNext = (Addr & 0xFF0000u) | ((Addr + 1) & 0xFFFFu);
 	SNCPU_SUBMEMCYCLES(Addr,2); 
 	uData =  __SNCPUFetch8(pCpu, Addr);
-	uData|= (__SNCPUFetch8(pCpu, Addr+1)<<8);
+	uData|= (__SNCPUFetch8(pCpu, uNext)<<8);
 	return  uData;
 }
 
 static Uint32 _SNCPUFetch24(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uData;
+	Uint32 uBank = Addr & 0xFF0000u;
 	SNCPU_SUBMEMCYCLES(Addr,3); 
-	uData = (__SNCPUFetch8(pCpu, Addr+0) << 0);
-	uData|= (__SNCPUFetch8(pCpu, Addr+1) << 8);
-	uData|= (__SNCPUFetch8(pCpu, Addr+2) << 16);
+	uData = (__SNCPUFetch8(pCpu, uBank | ((Addr+0) & 0xFFFFu)) << 0);
+	uData|= (__SNCPUFetch8(pCpu, uBank | ((Addr+1) & 0xFFFFu)) << 8);
+	uData|= (__SNCPUFetch8(pCpu, uBank | ((Addr+2) & 0xFFFFu)) << 16);
 	return  uData;
 }
 
@@ -549,13 +555,14 @@ static __inline void  __SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 
 	if (SNCPU_LIKELY(pCpu->Bank[iBank].bRAM))
 	{
 		pBankMem = pCpu->Bank[iBank].pMem;
 		// write directly to memory
-		pBankMem[Addr] = Data;
+		pBankMem[Addr & SNCPU_BANK_MASK] = Data;
 	}
 	else
 	{
@@ -883,7 +890,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 
 			R_X16++;
 			R_Y16++;
-			if (R_A16!=0)R_PC -=3;
+			if (R_A16!=0) R_PC = (R_PC & 0xFF0000u) | ((R_PC - 3) & 0xFFFFu);
 			R_A16--;
 		}
 		SNCPU_SUBCYCLES(2);
@@ -907,7 +914,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 
 			R_X8++;
 			R_Y8++;
-			if (R_A16!=0)R_PC -=3;
+			if (R_A16!=0) R_PC = (R_PC & 0xFF0000u) | ((R_PC - 3) & 0xFFFFu);
 			R_A16--;
 		}
 		SNCPU_SUBCYCLES(2);
@@ -932,7 +939,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 
 			R_X16--;
 			R_Y16--;
-			if (R_A16!=0)R_PC -=3;
+			if (R_A16!=0) R_PC = (R_PC & 0xFF0000u) | ((R_PC - 3) & 0xFFFFu);
 			R_A16--;
 		}
 		SNCPU_SUBCYCLES(2);
@@ -956,7 +963,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 
 			R_X8--;
 			R_Y8--;
-			if (R_A16!=0)R_PC -=3;
+			if (R_A16!=0) R_PC = (R_PC & 0xFF0000u) | ((R_PC - 3) & 0xFFFFu);
 			R_A16--;
 		}
 		SNCPU_SUBCYCLES(2);
@@ -968,7 +975,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 		{
 			// set waiting signal
 			pCpu->uSignal |= SNCPU_SIGNAL_WAI;
-			R_PC -= 1;
+			R_PC = (R_PC & 0xFF0000u) | ((R_PC - 1) & 0xFFFFu);
 			pCpu->Cycles = 0;
 		} else
 		{

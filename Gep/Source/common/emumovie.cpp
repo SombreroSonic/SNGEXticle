@@ -32,11 +32,11 @@ using namespace Emu;
 MovieClip::MovieClip(Uint32 uStateSize, Uint32 uMaxFrames)
 {
     m_uStateSize    = 0;
-    m_uMaxStateSize = uStateSize;
-    m_pStateData    = (void *) malloc(uStateSize);
+    m_pStateData    = (uStateSize > 0) ? malloc(uStateSize) : NULL;
+    m_uMaxStateSize = m_pStateData ? uStateSize : 0;
 
-    m_pFrames    = (SysInputT *)malloc(sizeof(SysInputT) * uMaxFrames);
-    m_uMaxFrames = uMaxFrames;
+    m_pFrames    = (uMaxFrames > 0) ? (SysInputT *)malloc(sizeof(SysInputT) * uMaxFrames) : NULL;
+    m_uMaxFrames = m_pFrames ? uMaxFrames : 0;
 
     m_bRecording        = FALSE;
     m_nRecordedFrames   = 0;
@@ -47,6 +47,7 @@ MovieClip::MovieClip(Uint32 uStateSize, Uint32 uMaxFrames)
 
 MovieClip::~MovieClip()
 {
+    free(m_pFrames);
     free(m_pStateData);
 }
 
@@ -55,6 +56,7 @@ void MovieClip::RecordBegin(System *pSystem)
 {
     assert(!IsRecording());
     assert(!IsPlaying());
+    if (!m_pStateData || !m_pFrames) return;
 
     m_uStateSize = pSystem->GetStateSize();
     assert(m_uStateSize <= m_uMaxStateSize);

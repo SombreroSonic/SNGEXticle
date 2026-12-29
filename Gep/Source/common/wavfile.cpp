@@ -8,6 +8,7 @@
 CWavFile::CWavFile()
 {
 	m_pFile = NULL;
+	m_uOutputPos = 0;
 }
 
 CWavFile::~CWavFile()
@@ -58,7 +59,9 @@ void CWavFile::OutputSamplesStereo(Int16 *pLeftSamples, Int16 *pRightSamples, In
 			if (nBlockSamples > 2048) nBlockSamples = 2048;
 			InterleaveStereo(Buffer, pLeftSamples, pRightSamples, nBlockSamples);
 			OutputSampleData((Uint8 *)Buffer, nBlockSamples  * sizeof(Int16) * 2);
-			nSamples-=nBlockSamples;
+			pLeftSamples += nBlockSamples;
+			pRightSamples += nBlockSamples;
+			nSamples -= nBlockSamples;
 		}
 	}
 }
@@ -67,12 +70,12 @@ void CWavFile::Close()
 {
 	if (m_pFile)
 	{
-		// update header lengths
-		m_Header.uFileLength = m_uOutputPos + sizeof(m_Header);
+		// update header lengths (RIFF size excludes the 8-byte "RIFF" + size header)
+		m_Header.uFileLength = m_uOutputPos + sizeof(m_Header) - 8;
 		m_Header.uDataLength = m_uOutputPos;
 
 		// rewrite header at beginning of file
-		fseek(m_pFile, SEEK_SET, 0);
+		fseek(m_pFile, 0, SEEK_SET);
 		fwrite(&m_Header, sizeof(WavFileHeaderT), 1, m_pFile);
 		fclose(m_pFile);
 

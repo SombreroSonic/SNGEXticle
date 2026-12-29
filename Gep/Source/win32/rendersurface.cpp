@@ -39,8 +39,11 @@ static void _RenderLine24(Uint8 *pDest, Uint8 *pSrc, Int32 nPixels, PaletteT *pC
 {
 	while (nPixels > 0)
 	{
-		// translate pixel
-		((Uint32 *)pDest)[0] = (Uint32)pClut->Color32[*pSrc];
+		// write exactly 3 bytes to avoid overwriting the next pixel / past end of scanline
+		Uint32 uColor = (Uint32)pClut->Color32[*pSrc];
+		pDest[0] = (Uint8)(uColor & 0xFF);
+		pDest[1] = (Uint8)((uColor >> 8) & 0xFF);
+		pDest[2] = (Uint8)((uColor >> 16) & 0xFF);
 
 		pDest+=3;
 		pSrc++;

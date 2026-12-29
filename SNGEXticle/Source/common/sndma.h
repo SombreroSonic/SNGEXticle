@@ -46,6 +46,7 @@ private:
 	SnesDMAChT	                m_Channels[SNESDMAC_CHANNEL_NUM];
 	Uint8		                m_MDMAEnable;
 	Uint8		                m_HDMAEnable;		// hdma channel enable
+	Uint8		                m_uHdmaDone;		// channels that hit terminator 0x00 this frame
 
 	SNCpu_t	*                   m_pCPU;
 	SnesPPU	*                   m_pPPU;

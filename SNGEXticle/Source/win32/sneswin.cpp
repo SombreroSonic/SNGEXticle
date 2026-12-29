@@ -737,8 +737,15 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 		// a Game Boy cartridge is known by its header, whatever the file is called
 		Uint8 Header[0x150];
 		bGb = GbRom::IsGbFileName(Path);
-		if (!bGb && FileIO.Read(Header, sizeof(Header)) == sizeof(Header)) bGb = GbRom::IsGbRom(Header, 0x8000);
-		FileIO.Seek(0, SEEK_SET);
+		if (!bGb)
+		{
+			FileIO.Seek(0, SEEK_END);
+			size_t nFileBytes = FileIO.GetPos();
+			FileIO.Seek(0, SEEK_SET);
+			if (nFileBytes != (size_t)-1 && nFileBytes >= sizeof(Header) && FileIO.Read(Header, sizeof(Header)) == sizeof(Header))
+				bGb = GbRom::IsGbRom(Header, (Uint32)(nFileBytes > 0xFFFFFFFFu ? 0xFFFFFFFFu : nFileBytes));
+			FileIO.Seek(0, SEEK_SET);
+		}
 	}
 
 	eRomError = bGb ? m_GbRom.LoadRom(pDataIO) : m_Rom.LoadRom(pDataIO);
@@ -765,7 +772,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 
 
 	// set window title
-	sprintf(Title, "%s - %s", m_Name, _SnesWin_AppName);
+	snprintf(Title, sizeof(Title), "%s - %s", m_Name, _SnesWin_AppName);
 	SetTitle(Title);
 
 	ApplyModel();
@@ -835,7 +842,7 @@ void CSnesWin::FreeRom()
 	s_pZipRomData = NULL;
 	m_bGb = FALSE;
 	m_pSystem = &m_Snes;
-	//m_Rom.Unload();
+	m_Rom.Unload();
 	m_DDSurface.Clear();
 
 	//m_Mixer.Reset();

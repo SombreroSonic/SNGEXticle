@@ -178,6 +178,7 @@ void SnesDMAC::SetHDMAEnable(Uint8 uData)
 {
 	// confirm:
 	// ghouls and ghosts enabled hdma mid-frame
+	m_uHdmaDone &= uData;
 	m_HDMAEnable = uData;
 }
 
@@ -211,8 +212,8 @@ void SnesDMAC::ProcessMDMAChRead(Uint32 uChan)
 		Uint32 uAddr;
 
 
-		// get address to read from
-		uAddr = 0x2100 + pChan->bbadx + pTransfer[iTransfer & 3];
+		// get address to read from (wrap B-bus inside $2100-$21FF)
+		uAddr = 0x2100 + ((pChan->bbadx + pTransfer[iTransfer & 3]) & 0xFF);
 		iTransfer++;
 
 		// read byte
@@ -384,8 +385,8 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes)
 			// fetch data byte
 			uData = pData[iTransfer];
 
-			// get address to write to (b-bus)
-			uAddr = pChan->bbadx + pTransfer[iTransfer & 3];
+			// get address to write to (b-bus, wraps within $2100-$21FF)
+			uAddr = (pChan->bbadx + pTransfer[iTransfer & 3]) & 0xFF;
 			iTransfer++;
 
 			switch (uAddr)
@@ -473,7 +474,7 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
                 m_uSdd1Active = (Uint8)(1 << uChan);
             }
             m_pSdd1->Decompress(DmaBuffer, nBytes);
-            pChan->a1tx += nBytes;
+            pChan->a1tx = (Uint16)(pChan->a1tx + _SNDma_MDMAInc[(pChan->dmapx >> 3) & 3] * nBytes);
 
             TransferData(pChan, DmaBuffer, nBytes);
             pChan->dasx -= nBytes;
@@ -554,6 +555,7 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 void SnesDMAC::BeginHDMA()
 {
 	Uint8 uEnabled = m_HDMAEnable;
+	m_uHdmaDone = 0;
 
 	for (Uint32 uChan=0; uChan < SNESDMAC_CHANNEL_NUM; uChan++)
 	{
@@ -600,8 +602,11 @@ Uint32 SnesDMAC::ProcessHDMACh(Uint32 uChan)
 		// indirect addressing?
 		if (pChan->dmapx & 0x40)
 		{
-			// fetch 16-bit address
-			pChan->dasx = SNCPURead16(m_pCPU, pChan->a2ax | (pChan->a1bx << 16));
+			// fetch 16-bit address (wrap within bank)
+			Uint32 uBank = (Uint32)pChan->a1bx << 16;
+			Uint8 uLo = SNCPURead8(m_pCPU, uBank | pChan->a2ax);
+			Uint8 uHi = SNCPURead8(m_pCPU, uBank | (Uint16)(pChan->a2ax + 1));
+			pChan->dasx = (Uint16)(uLo | (uHi << 8));
 			SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 2);
 
 			// increment table address
@@ -629,10 +634,11 @@ Uint32 SnesDMAC::ProcessHDMACh(Uint32 uChan)
 	// an HDMA transfer ends an ordinary DMA that is running, or waiting, on the same channel
 	m_MDMAEnable &= ~(1 << uChan);
 
+	Uint32 uDasBank = (Uint32)pChan->dasbx << 16;
 	switch (pChan->dmapx & 7)
 	{
 	case 0:	// 1 address				(1)
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+0) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | pChan->dasx);
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 		pChan->dasx+=1;
 
@@ -642,82 +648,70 @@ Uint32 SnesDMAC::ProcessHDMACh(Uint32 uChan)
 
 	case 1: // 2 address				(l,h) (2)
 	case 5:
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+0) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | pChan->dasx);
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW + SNCPU_CYCLE_FAST);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+1) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2101 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 1));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 1) & 0xFF), uData);
 		pChan->dasx+=2;
 
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW + SNCPU_CYCLE_FAST);
-
-		// confirm: dead on
-		//SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 2 + SNCPU_CYCLE_FAST * 3 - 2);
 		break;
 
 	case 2: // write twice				(l,l) (1)
 	case 6:
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+0) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | pChan->dasx);
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW + SNCPU_CYCLE_FAST);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+1) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 1));
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW + SNCPU_CYCLE_FAST);
 
 		pChan->dasx+=2;
-
-		// confirm: dead on
-		//SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 2 + SNCPU_CYCLE_FAST * 3 - 2);
 		break;
 
 	case 3: // 2 address write twice	(llhh)(2)
 	case 7:
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+0) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | pChan->dasx);
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+1) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 1));
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+2) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2101 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 2));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 1) & 0xFF), uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+3) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2101 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 3));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 1) & 0xFF), uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 		pChan->dasx+=4;
-
-		// confirm: dead on
-		//SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 4  + SNCPU_CYCLE_FAST * 3 - 1 );
 		break;
 
 	case 4: // 4 address				(lhlh)(4)
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+0) | (pChan->dasbx << 16));
+		uData = SNCPURead8(m_pCPU, uDasBank | pChan->dasx);
 		SNCPUWrite8(m_pCPU, 0x2100 + pChan->bbadx, uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+1) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2101 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 1));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 1) & 0xFF), uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+2) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2102 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 2));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 2) & 0xFF), uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 
-		uData = SNCPURead8(m_pCPU, (pChan->dasx+3) | (pChan->dasbx << 16));
-		SNCPUWrite8(m_pCPU, 0x2103 + pChan->bbadx, uData);
+		uData = SNCPURead8(m_pCPU, uDasBank | (Uint16)(pChan->dasx + 3));
+		SNCPUWrite8(m_pCPU, 0x2100 + ((pChan->bbadx + 3) & 0xFF), uData);
 		SNCPUConsumeCycles(m_pCPU, 12);
 		pChan->dasx+=4;
-
-		// confirm: dead on
-//		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW * 4  + SNCPU_CYCLE_FAST * 3 - 1);
 		break;
 	}
 
@@ -761,15 +755,18 @@ void SnesDMAC::ProcessHDMA()
 	Uint8 uEnable;
 	Uint32 uChan;
 
-	uEnable = m_HDMAEnable;
+	uEnable = m_HDMAEnable & ~m_uHdmaDone;
 	uChan = 0;
 
 	while (uEnable)
 	{
 		if (uEnable&1)
 		{
-			// process channel
-			ProcessHDMACh(uChan);
+			// stop re-reading terminated channels for the rest of the frame
+			if (ProcessHDMACh(uChan))
+			{
+				m_uHdmaDone |= (Uint8)(1 << uChan);
+			}
 		}
 		uEnable>>=1;
 		uChan++;
@@ -781,6 +778,7 @@ void SnesDMAC::Reset()
 	memset(m_Channels, 0xFF, sizeof(m_Channels));
 	m_MDMAEnable = 0;
 	m_HDMAEnable = 0;
+	m_uHdmaDone = 0;
 	m_uSdd1Active = 0;
 }
 

@@ -730,7 +730,7 @@ SnesPPU::SnesPPU()
 		m_TileCache.pStale[uFmt]  = (Uint8 *)malloc(_nTiles[uFmt]);
 		m_TileCache.pPixels[uFmt] = (Uint32 *)malloc(_nTiles[uFmt] * 8 * 2 * sizeof(Uint32));
 		m_TileCache.pOpaque[uFmt] = (Uint8 *)malloc(_nTiles[uFmt] * 8);
-		memset(m_TileCache.pStale[uFmt], 1, _nTiles[uFmt]);
+		if (m_TileCache.pStale[uFmt]) memset(m_TileCache.pStale[uFmt], 1, _nTiles[uFmt]);
 	}
 }
 
@@ -746,9 +746,9 @@ SnesPPU::~SnesPPU()
 
 void SnesPPU::StaleAllTiles()
 {
-	memset(m_TileCache.pStale[SNPPU_TILEFMT_2BPP], 1, 4096);
-	memset(m_TileCache.pStale[SNPPU_TILEFMT_4BPP], 1, 2048);
-	memset(m_TileCache.pStale[SNPPU_TILEFMT_8BPP], 1, 1024);
+	if (m_TileCache.pStale[SNPPU_TILEFMT_2BPP]) memset(m_TileCache.pStale[SNPPU_TILEFMT_2BPP], 1, 4096);
+	if (m_TileCache.pStale[SNPPU_TILEFMT_4BPP]) memset(m_TileCache.pStale[SNPPU_TILEFMT_4BPP], 1, 2048);
+	if (m_TileCache.pStale[SNPPU_TILEFMT_8BPP]) memset(m_TileCache.pStale[SNPPU_TILEFMT_8BPP], 1, 1024);
 }
 
 #if SNES_DEBUG

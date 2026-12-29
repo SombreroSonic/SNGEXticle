@@ -60,6 +60,9 @@ void SNGsu::SaveState(Uint8 *pState)
 void SNGsu::RestoreState(const Uint8 *pState)
 {
 	memcpy(m_R, pState, GetStateSize());
+	m_uAlt &= 3u;
+	m_uSreg &= 0x0Fu;
+	m_uDreg &= 0x0Fu;
 	UpdateFetch();
 	UpdatePlot();
 }
@@ -725,7 +728,7 @@ void SNGsu::Step()
 				if ((uAlt & 1) && Rs == 0xFFFF)
 					r = 0;
 				else
-					r = (Uint16)((Int16)Rs >> 1);
+					r = (Uint16)((Rs >> 1) | (Rs & 0x8000u));
 				SetReg(d, r);
 				SetSZ(r);
 			}

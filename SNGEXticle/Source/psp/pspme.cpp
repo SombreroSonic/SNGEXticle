@@ -1163,7 +1163,13 @@ static Bool _AlignTileCache(SnesTileCacheT *pCache)
 		Uint8  *pStale  = (Uint8 *)memalign(64, nTiles);
 		Uint32 *pPixels = (Uint32 *)memalign(64, nTiles * 64);
 		Uint8  *pOpaque = (Uint8 *)memalign(64, nTiles * 8);
-		if (!pStale || !pPixels || !pOpaque) return FALSE;
+		if (!pStale || !pPixels || !pOpaque)
+		{
+			free(pStale);
+			free(pPixels);
+			free(pOpaque);
+			return FALSE;
+		}
 		free(pCache->pStale[uFmt]);
 		free(pCache->pPixels[uFmt]);
 		free(pCache->pOpaque[uFmt]);
@@ -1182,7 +1188,12 @@ static Bool _PpuCreate(Uint32 *pTexture)
 		void *pMem = memalign(64, sizeof(MePpuT));
 		if (!pMem) return FALSE;
 		MePpuT *pMe = new (pMem) MePpuT;
-		if (!_AlignTileCache(pMe->Ppu.GetTileCache())) return FALSE;
+		if (!_AlignTileCache(pMe->Ppu.GetTileCache()))
+		{
+			pMe->~MePpuT();
+			free(pMem);
+			return FALSE;
+		}
 		pMe->Ppu.SetPPURender(&pMe->Render);
 		pMe->Render.SetPPU(&pMe->Ppu);
 		pMe->Ppu.Reset();

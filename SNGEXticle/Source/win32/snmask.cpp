@@ -171,7 +171,11 @@ void SNMaskRight(SNMaskT *pMask, Int32 iPos)
     
     SNMaskSet(pMask);
     if (iPos <= 0) return;
-    if (iPos > 256) iPos = 256;
+    if (iPos >= 256)
+    {
+        SNMaskClear(pMask);
+        return;
+    }
     
     nWords = iPos >> 5;
 	iPos  &= 31;

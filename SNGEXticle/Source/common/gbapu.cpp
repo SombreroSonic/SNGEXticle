@@ -52,10 +52,12 @@ static inline Uint32 _NoiseClocks(Uint32 uNr43)
 // changes the output level by this much at this time
 inline void GbSystem::ApuAdd(Int32 iTime, Int32 iLeft, Int32 iRight)
 {
+	if (iTime < 0) iTime = 0;
 	Uint32 uPos  = (Uint32)(((Uint64)(Uint32)iTime * m_uSampleScale) >> 16);
 	Uint32 uIdx  = uPos >> 8;
 	Int32  iFrac = uPos & 0xFF;
 
+	if (uIdx + 1 >= (Uint32)(sizeof(m_Delta[0]) / sizeof(m_Delta[0][0]))) return;
 	m_Delta[0][uIdx]     += iLeft * (256 - iFrac);
 	m_Delta[0][uIdx + 1] += iLeft * iFrac;
 	m_Delta[1][uIdx]     += iRight * (256 - iFrac);

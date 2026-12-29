@@ -1142,7 +1142,7 @@ Bool GbSystem::IsStateValid(const GbStateT *pState)
 	{
 		const GbChannelT &C = S.Apu.Chan[i];
 		if (C.uPeriod > 0x7FF || C.uStep > 31 || C.uVolume > 15 || C.uDigital > 15) return FALSE;
-		if (C.bOn && C.iNext < S.Apu.iSync) return FALSE;
+		if (C.bOn && (C.iNext < 0 || C.iNext < S.Apu.iSync)) return FALSE;
 	}
 	for (i = 0; i < 2; i++)
 	{

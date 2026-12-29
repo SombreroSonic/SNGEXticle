@@ -139,11 +139,12 @@ void SNCPUSetBank(SNCpuT *pCpu, Uint32 Addr, Uint32 Size, Uint8 *pMem, Bool bRAM
 
 	while ((nBanks > 0) && (iBank < SNCPU_BANK_NUM))
 	{
-		// set bank pointer
-		pCpu->Bank[iBank].pMem = pMem  ? (pMem  - Addr) : NULL;
+		// store bank-base pointer (avoids UB from forming pMem - Addr before the allocation)
+		pCpu->Bank[iBank].pMem = pMem;
 		pCpu->Bank[iBank].bRAM = bRAM ? 0xFF : 0;
 
 		// next bank
+		if (pMem) pMem += SNCPU_BANK_SIZE;
 		iBank++;
 		nBanks--;
 	}
@@ -230,12 +231,13 @@ Uint8 SNCPUPeek8(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
 	if (pBankMem)
 	{
-		return pBankMem[Addr];
+		return pBankMem[Addr & SNCPU_BANK_MASK];
 	}
 	else
 	{
@@ -267,29 +269,17 @@ Uint8 SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 	pBankMem = pCpu->Bank[iBank].pMem;
 
-//	uBankRead[iBank]++;
-/*
-	for (i=127; i >=1; i--)
-		uLastAddr[i] = uLastAddr[i-1];
-	uLastAddr[0] = Addr;*/
 	if (pBankMem)
 	{
-		
-//		char str[64];
-//		sprintf(str,"read[%04X]=%02X\n", Addr, pBankMem[Addr]);
-//		OutputDebugStr(str);
-		return pBankMem[Addr];
+		return pBankMem[Addr & SNCPU_BANK_MASK];
 	}
 	else
 	{
-//		ConDebug("readtrap[%04X]", Addr);
-		//call trap function
 		return pCpu->Bank[iBank].pReadTrapFunc(pCpu, Addr);
-
-//		return 0xFF;
 	}
 }
 
@@ -336,10 +326,11 @@ void SNCPUReadMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 *pBuffer, Uint32 nTotalBytes
 		Uint32 iBank;
 		Uint8 *pBankMem;
 
+		uAddr &= 0xFFFFFFu;
 		nBytes = nTotalBytes;
 
 		// calculate number of bytes to end of bank
-		nBankBytes = SNCPU_BANK_SIZE - (uAddr & (SNCPU_BANK_SIZE-1));
+		nBankBytes = SNCPU_BANK_SIZE - (uAddr & SNCPU_BANK_MASK);
 
 		// clamp size to bank size
 		if (nBytes > nBankBytes) nBytes = nBankBytes;
@@ -351,7 +342,7 @@ void SNCPUReadMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 *pBuffer, Uint32 nTotalBytes
 		if (pBankMem)
 		{
 			// copy data directly from bank memory
-			memcpy(pBuffer, pBankMem + uAddr, nBytes);
+			memcpy(pBuffer, pBankMem + (uAddr & SNCPU_BANK_MASK), nBytes);
 
 			pBuffer += nBytes;
 			nTotalBytes -= nBytes;
@@ -394,6 +385,7 @@ void  SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 	Uint32 iBank;
 	Uint8 *pBankMem;
 
+	Addr &= 0xFFFFFFu;
 	iBank = Addr >> SNCPU_BANK_SHIFT;
 
 //	uBankWrite[iBank]++;
@@ -402,7 +394,7 @@ void  SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 	{
     	pBankMem = pCpu->Bank[iBank].pMem;
 		// write directly to memory
-		pBankMem[Addr] = Data;
+		pBankMem[Addr & SNCPU_BANK_MASK] = Data;
 	}
 	else
 	{
@@ -513,6 +505,7 @@ void SNCPUNMI(SNCpuT *pCpu)
 	}
 
 	pCpu->Regs.rP &= ~(SNCPU_FLAG_D);
+	pCpu->Regs.rP |= SNCPU_FLAG_I;
 
 	SNCPUConsumeCycles(pCpu, SNCPU_CYCLE_SLOW * 6 + SNCPU_CYCLE_FAST * 2);
 }

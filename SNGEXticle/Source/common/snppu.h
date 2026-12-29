@@ -194,6 +194,7 @@ public:
 	void                    StaleAllTiles();
 
 	void                    Reset();
+	void                    SetRegionPal(Bool bPal)                     {m_Regs.stat78 = (m_Regs.stat78 & ~0x10) | (bPal ? 0x10 : 0);}
 	void                    BeginFrame();
 	void                    EndFrame();
 	void                    SetPPURender(ISnesPPURender *pPPURender)    {m_pRender=pPPURender;}

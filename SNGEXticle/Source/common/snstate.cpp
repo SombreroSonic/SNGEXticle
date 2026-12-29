@@ -136,7 +136,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 Bool SnesSystem::RestoreState(SnesStateT *pState)
 {
-	if (memcmp(pState->Tag, "SNS", 4))
+	if (!pState || memcmp(pState->Tag, "SNS", 4) || pState->uLine > 312)
 	{
 		return FALSE;
 	}
@@ -164,9 +164,15 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	m_PPU.RestoreState(&pState->PPU);
 	m_DMAC.RestoreState(&pState->DMAC);
 	m_IO.RestoreState(&pState->IO);
+	m_IO.m_Regs.wmadd &= 0x1FFFFu;
 	m_SpcDsp.RestoreState(&pState->SPCDSP);
 	m_SpcDspMixer.RestoreState(&pState->SPCDSP);
 	m_SpcIO.RestoreState(&pState->SPCIO);
+	#if SNSPCIO_WRITEQUEUE
+	m_SpcIO.m_Queue.Reset();
+	#endif
+	m_uGsuWaitPC = 0xFFFFFFFF;
+	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 
 	// restore memory state
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
@@ -240,6 +246,9 @@ void SnesPPU::RestoreState(struct SNStatePPUT *pState)
 	memcpy(m_VRAM,    pState->m_VRAM,  sizeof(m_VRAM));
 	StaleAllTiles();
 	m_OAM = pState->m_OAM;
+	#if SNPPU_WRITEQUEUE
+	m_Queue.Reset();
+	#endif
 }
 
 

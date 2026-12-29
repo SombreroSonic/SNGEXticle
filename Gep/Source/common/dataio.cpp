@@ -41,7 +41,9 @@ int CFileIO::Seek(Int32 iPos, Int32 Whence)
 
 size_t CFileIO::GetPos()
 {
-	return m_pFile ? ftell(m_pFile) : 0;
+	if (!m_pFile) return 0;
+	long iPos = ftell(m_pFile);
+	return (iPos < 0) ? (size_t)-1 : (size_t)iPos;
 }
 
 void CFileIO::Close()
@@ -72,55 +74,60 @@ Bool CMemFileIO::Open(Uint8 *pMem, Uint32 uSize)
 size_t CMemFileIO::Read(void *pBuffer, Int32 nBytes)
 {
 	Int32 nBytesLeft;
-	if (!m_pMem) return 0;
+	if (!m_pMem || !pBuffer || nBytes <= 0) return 0;
 
 	// get number of bytes remaining
-	nBytesLeft = m_uSize - m_uPos;
+	nBytesLeft = (m_uPos < m_uSize) ? (Int32)(m_uSize - m_uPos) : 0;
 	if (nBytes > nBytesLeft) nBytes = nBytesLeft;
 
 	// copy data
-	memcpy(pBuffer, m_pMem + m_uPos, nBytes);
+	memcpy(pBuffer, m_pMem + m_uPos, (size_t)nBytes);
 
 	// update pointer
-	m_uPos += nBytes;
+	m_uPos += (Uint32)nBytes;
 
-	return nBytes;
+	return (size_t)nBytes;
 }
 
 size_t CMemFileIO::Write(const void *pBuffer, Int32 nBytes)
 {
 	Int32 nBytesLeft;
-	if (!m_pMem) return 0;
+	if (!m_pMem || !pBuffer || nBytes <= 0) return 0;
 
 	// get number of bytes remaining
-	nBytesLeft = m_uSize - m_uPos;
+	nBytesLeft = (m_uPos < m_uSize) ? (Int32)(m_uSize - m_uPos) : 0;
 	if (nBytes > nBytesLeft) nBytes = nBytesLeft;
 
 	// copy data
-	memcpy(m_pMem + m_uPos, pBuffer, nBytes);
+	memcpy(m_pMem + m_uPos, pBuffer, (size_t)nBytes);
 
 	// update pointer
-	m_uPos += nBytes;
+	m_uPos += (Uint32)nBytes;
 
-	return nBytes;
+	return (size_t)nBytes;
 }
 
 int CMemFileIO::Seek(Int32 iPos, Int32 Whence)
 {
+	Int64 iNewPos = (Int64)m_uPos;
 	switch (Whence)
 	{
 	case SEEK_CUR:
-		m_uPos+=iPos;
+		iNewPos = (Int64)m_uPos + (Int64)iPos;
 		break;
 	case SEEK_SET:
-		m_uPos = (Uint32)iPos;
+		iNewPos = (Int64)iPos;
 		break;
 	case SEEK_END:
-		m_uPos = m_uSize - iPos;
+		iNewPos = (Int64)m_uSize + (Int64)iPos;
 		break;
+	default:
+		return -1;
 	}
 
-	if (m_uPos > m_uSize) m_uPos = m_uSize;
+	if (iNewPos < 0) iNewPos = 0;
+	if (iNewPos > (Int64)m_uSize) iNewPos = (Int64)m_uSize;
+	m_uPos = (Uint32)iNewPos;
 	return 0;
 }
 
@@ -133,17 +140,17 @@ void CMemFileIO::Close()
 
 Uint8 *CMemFileIO::ReadPtr(Int32 nBytes)
 {
-	Int32 nBytesLeft;
+	Uint32 nBytesLeft;
     Uint8 *pPtr;
-	if (!m_pMem) return NULL;
+	if (!m_pMem || nBytes < 0) return NULL;
 
 	// get number of bytes remaining
-	nBytesLeft = m_uSize - m_uPos;
-	if (nBytes > nBytesLeft) return NULL;
+	nBytesLeft = (m_uPos < m_uSize) ? (m_uSize - m_uPos) : 0;
+	if ((Uint32)nBytes > nBytesLeft) return NULL;
 
     pPtr = m_pMem + m_uPos;
 
-    m_uPos += nBytes;
+    m_uPos += (Uint32)nBytes;
 	return pPtr;
 }
 

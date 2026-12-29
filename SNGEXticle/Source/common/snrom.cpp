@@ -375,7 +375,8 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 			break;
 		case 0x25:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_OBC1;
-			if (m_uSRAMSize < 0x2000) m_uSRAMSize = 0x2000;	// the chip's 8K sram
+			// m_uSRAMSize is in kilobits: the OBC1 has 8 KB (64 kbit) of SRAM
+			if (m_uSRAMSize < 64) m_uSRAMSize = 64;
 			break;
 		case 0x43: case 0x45:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SDD1;
@@ -445,14 +446,18 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 	Uint32 nHeaderBytes;
 	Uint32 nRomBytes;
 
+	// clear any previously loaded ROM so reloads cannot leak or leave stale flags
+	Unload();
+
 	// determine file size
 	pFileIO->Seek(0, SEEK_END);
-	nFileBytes= (Uint32)pFileIO->GetPos();
+	size_t uFilePos = pFileIO->GetPos();
 	pFileIO->Seek(0, SEEK_SET);
-	if (nFileBytes <= 0)
+	if (uFilePos == 0 || uFilePos == (size_t)-1 || uFilePos > 0x7FFFFFFFu)
 	{
 		return LOADERROR_BADHEADERSIZE;
 	}
+	nFileBytes = (Uint32)uFilePos;
 
 //	printf("%d file size\n", nFileBytes);
 
@@ -475,7 +480,10 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 		// header exists!
 
 		// read rom header from file
-		pFileIO->Read(&RomHdr, sizeof(RomHdr));
+		if (pFileIO->Read(&RomHdr, sizeof(RomHdr)) != sizeof(RomHdr))
+		{
+			return LOADERROR_READFILE;
+		}
 
 		// determine type of file (if possible)
 		eRomHdrType = SNRomGetHdrType(&RomHdr);
@@ -515,7 +523,7 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 	{
 		if (pBuffer)
 		{
-			if (m_uRomBytes < nBufferBytes)
+			if (m_uRomBytes <= nBufferBytes)
 			{	// use provided buffer space
 				m_pRomMem = NULL;
 				m_pRomData = pBuffer;

@@ -568,17 +568,17 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 		if (iPosX > -8 && iPosX < 256 && pObj->uData[SNPPU_BGPLANE_OPAQUE]!=0)
 //		if (pObj->uData[SNPPU_BGPLANE_OPAQUE]!=0)
 		{
-			const Uint32 *pDest;
 			Uint32 *pObjMask32;
 			Uint8 *pDest8;
 			Uint32 uShift, uInvShift;
 			Uint32 uMask0, uMask1;
 			Uint32 uObjMask0, uObjMask1;
+			Int32 iWord = iPosX >> 5;
+			Bool bW0 = (iWord >= 0 && iWord < 8);
+			Bool bW1 = (iWord + 1 >= 0 && iWord + 1 < 8);
 
 			pDest8    = pLine8 + iPosX;
-			// word-granular pointers: (iPosX >> 5) may be odd, so these cannot be SNMaskT pointers
-			pDest      = &pLine->uMask32[iPosX >> 5];
-			pObjMask32 = &ObjMask[4 + (iPosX >> 5)];
+			pObjMask32 = &ObjMask[4 + iWord];
 
 			uShift    = iPosX & 0x1F;
 			uInvShift = 32 - uShift;
@@ -595,6 +595,8 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 				uMask0 <<= uShift;
 				uMask1 >>= uInvShift;
 			}
+			if (!bW0) uMask0 = 0;
+			if (!bW1) uMask1 = 0;
 
 			// get objmask window
 			uObjMask0 = pObjMask32[0];
@@ -605,20 +607,20 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 			pObjMask32[1] |= uMask1;
 
 			
-			// mask obj behind bg
+			// mask obj behind bg (guard word bounds for partially offscreen sprites)
 			switch (pObj->uPri)
 			{
 			case 0:		// masked behind layer 1+2+3
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 0] | pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 1] | pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
+				if (bW0) uObjMask0 |= pLine[SNPPU_BGPLANE_LAYER0].uMask32[iWord] | pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord];
+				if (bW1) uObjMask1 |= pLine[SNPPU_BGPLANE_LAYER0].uMask32[iWord + 1] | pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord + 1];
 				break;
 			case 1:		// masked behind layer 2+3
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
+				if (bW0) uObjMask0 |= pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord];
+				if (bW1) uObjMask1 |= pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord + 1];
 				break;
 			case 2:		// masked behind layer 3 only
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 0] & pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 1] & pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
+				if (bW0) uObjMask0 |= pLine[SNPPU_BGPLANE_LAYER0].uMask32[iWord] & pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord];
+				if (bW1) uObjMask1 |= pLine[SNPPU_BGPLANE_LAYER0].uMask32[iWord + 1] & pLine[SNPPU_BGPLANE_LAYER1].uMask32[iWord + 1];
 				break;
 			case 3:		// in front of all layers
 				break;
@@ -628,25 +630,21 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 			uMask0 &= ~uObjMask0;
 			uMask1 &= ~uObjMask1;
 
-			// prevent future lower priority obj from rendering if an obj pixel has been rendered
-			//pObjMask->uMask32[0] |= uMask0;
-			//pObjMask->uMask32[1] |= uMask1;
-
 			if ((bAddSubMask&1) && ((pObj->uPal|bAddSubMask)&0x4))
 			{
-				pAddSubMask->uMask32[(iPosX >> 5) + 0] |= uMask0;
-				pAddSubMask->uMask32[(iPosX >> 5) + 1] |= uMask1;
+				if (bW0) pAddSubMask->uMask32[iWord]     |= uMask0;
+				if (bW1) pAddSubMask->uMask32[iWord + 1] |= uMask1;
 			} else
 			{
-				pAddSubMask->uMask32[(iPosX >> 5) + 0] &= ~uMask0;
-				pAddSubMask->uMask32[(iPosX >> 5) + 1] &= ~uMask1;
+				if (bW0) pAddSubMask->uMask32[iWord]     &= ~uMask0;
+				if (bW1) pAddSubMask->uMask32[iWord + 1] &= ~uMask1;
 			}
 
 			if (pDirect)
 			{
 				// no longer pixels of BG1
-				pDirect->uMask32[(iPosX >> 5) & 7] &= ~uMask0;
-				if ((iPosX >> 5) < 7) pDirect->uMask32[(iPosX >> 5) + 1] &= ~uMask1;
+				if (bW0) pDirect->uMask32[iWord]     &= ~uMask0;
+				if (bW1) pDirect->uMask32[iWord + 1] &= ~uMask1;
 			}
 
 			if (uShift)
@@ -831,6 +829,11 @@ void SnesPPURender::FetchBGLine(Int32 iBG, Int32 iLine, SnesRender8pInfoT *pRend
 	const Uint16 *pVram = m_pPPU->GetVramPtr(0);
 	SnesTileCacheT *pCache = m_pPPU->GetTileCache();
 	Uint32 TempMask[4][SNPPU_BGPLANE_SIZE / 4];
+	// SNMaskSHL reads 3 bytes past tile 32 when fine horizontal scroll is non-zero
+	TempMask[0][8] = 0;
+	TempMask[1][8] = 0;
+	TempMask[2][8] = 0;
+	TempMask[3][8] = 0;
 	const Uint16 *pOffset = NULL;
 	Uint32 uRow;
 	Bool bHires = (uMode == 5 || uMode == 6);

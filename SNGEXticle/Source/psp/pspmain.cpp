@@ -2,7 +2,7 @@
 // SNGEXticle for PSP
 //
 // Copy EBOOT.PBP to ms0:/PSP/GAME/SNGEXticle/ and put ROMs into the folders ROMS/SNES
-// (.sfc/.smc/.swc/.fig), ROMS/GB (.gb) and ROMS/GBC (.gbc) next to it; they are made at the first
+// (.sfc/.smc/.swc/.fig/.zip), ROMS/GB (.gb/.zip) and ROMS/GBC (.gbc/.zip) next to it; they are made at the first
 // start. Any other folder works too. Battery saves and save states are written to the SAVES folder;
 // settings to SETTINGS.TXT.
 //
@@ -185,7 +185,8 @@ static Bool _SaveFile(const std::string &FileName, const void *pData, Uint32 nBy
 	Bool bOk;
 	if (!pFile) return FALSE;
 	bOk = fwrite(pData, 1, nBytes, pFile) == nBytes;
-	fclose(pFile);
+	if (fflush(pFile) != 0) bOk = FALSE;
+	if (fclose(pFile) != 0) bOk = FALSE;
 	return bOk;
 }
 
@@ -387,7 +388,7 @@ static CPspMixBuffer _MixBuffer;
 static SNPPUColorCalibT _ColorCalib = {0.9f, 15.0f, 0.2f};
 
 static Uint8 *_pRomData;
-static std::string _RomPath, _SramPath;
+static std::string _RomPath, _RomEntryName, _SramPath;
 static std::vector<Uint8> _SavedSram;
 static Bool _bRomLoaded;
 static Bool _bBenchMode;		// battery ram is neither loaded nor saved, so runs are repeatable
@@ -409,7 +410,7 @@ static void _WriteSram(Bool bForce)
 {
 	Int32 nBytes = _bRomLoaded ? _pSystem->GetSRAMBytes() : 0;
 	if (nBytes <= 0 || _bBenchMode) return;
-	if (bForce || memcmp(&_SavedSram[0], _pSystem->GetSRAMData(), nBytes) != 0)
+	if (bForce || _SavedSram.size() != (size_t)nBytes || memcmp(&_SavedSram[0], _pSystem->GetSRAMData(), nBytes) != 0)
 	{
 		_SavedSram.assign(_pSystem->GetSRAMData(), _pSystem->GetSRAMData() + nBytes);
 		_SaveFile(_SramPath, &_SavedSram[0], nBytes);
@@ -441,8 +442,10 @@ static void _ApplyGbColors()
 	_Gb.SetLcdColors(!_bBenchMode && _Settings.bGbcScreen);
 }
 
-// eModel: the console for a Game Boy game
-static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pError)
+static const Char * const _kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
+
+// eModel: the console for a Game Boy game; iZipIndex >= 0 selects a specific entry in a ZIP archive
+static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pError, Int32 iZipIndex = -1)
 {
 	Uint32 nBytes = 0;
 	Uint8 *pData;
@@ -458,14 +461,18 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 
 	const char *pRomName = Path.c_str();
 	Char ZipEntryName[256];
+	ZipEntryName[0] = '\0';
 	if (ZipIsFileName(Path.c_str()) || ZipIsArchive(pData, nBytes))
 	{
-		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
 		Uint8 *pExtracted = NULL;
 		Uint32 nExtracted = 0;
 		const Char *pZipError = "Invalid ZIP archive";
-		if (!ZipExtractRom(pData, nBytes, kRomExts, 16 * 1024 * 1024,
-			&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError))
+		Bool bOk = (iZipIndex >= 0)
+			? ZipExtractRomByIndex(pData, nBytes, (Uint32)iZipIndex, 16 * 1024 * 1024,
+				&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError)
+			: ZipExtractRom(pData, nBytes, _kRomExts, 16 * 1024 * 1024,
+				&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError);
+		if (!bOk)
 		{
 			free(pData);
 			*pError = pZipError;
@@ -512,6 +519,7 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	_UpdateView();
 	if (!_bBenchMode) _ApplyMediaEngine();
 	_RomPath = Path;
+	_RomEntryName = ZipEntryName;
 	_SramPath = _SaveDir() + _BaseName(Path) + (bGb ? ".sav" : ".srm");
 	_bRomLoaded = TRUE;
 
@@ -724,9 +732,111 @@ static int _FirstEntry(const std::vector<DirEntryT> &Entries)
 	return (Entries.size() > 1 && Entries[0].Name == "..") ? 1 : 0;
 }
 
+// Opens a picker when a ZIP archive holds more than one supported ROM.
+// Returns TRUE with *piZipIndex set if a ROM should be loaded, or FALSE if cancelled/failed.
+static Bool _ChooseZipEntry(const std::string &ZipPath, int iSystem, GbModelE *peModel, Int32 *piZipIndex, std::string *pError)
+{
+	Uint32 nBytes = 0;
+	Uint8 *pData = _LoadFile(ZipPath.c_str(), &nBytes);
+	if (!pData)
+	{
+		*pError = "Cannot read the ZIP file (out of memory?)";
+		return FALSE;
+	}
+
+	static ZipRomEntryT Entries[256];
+	Uint32 nShown = 0, nTotal = 0;
+	const Char *pZipError = "Invalid ZIP archive";
+	Bool bOk = ZipListRomEntries(pData, nBytes, _kRomExts, Entries, 256, &nShown, &nTotal, &pZipError);
+	free(pData);
+	if (!bOk)
+	{
+		*pError = pZipError;
+		return FALSE;
+	}
+	if (nShown == 0)
+	{
+		*pError = "No supported ROM found in ZIP archive";
+		return FALSE;
+	}
+	if (nShown == 1)
+	{
+		*piZipIndex = (Int32)Entries[0].uIndex;
+		return TRUE;
+	}
+
+	int iSel = 0, iTop = 0;
+	const int nVisible = 20;
+	std::string ArchiveLabel = _BaseName(ZipPath) + ".zip";
+	if (ArchiveLabel.size() > 54) ArchiveLabel = ArchiveLabel.substr(0, 51) + "...";
+
+	_ReadButtons(NULL, NULL);
+	while (!_bExitRequested)
+	{
+		Uint32 uPressed = _ReadMenuButtons();
+		Uint32 uOpen = PSP_CTRL_CROSS | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
+
+		if (uPressed & PSP_CTRL_UP)    iSel--;
+		if (uPressed & PSP_CTRL_DOWN)  iSel++;
+		if (uPressed & PSP_CTRL_LEFT)  iSel -= nVisible;
+		if (uPressed & PSP_CTRL_RIGHT) iSel += nVisible;
+		if (iSel >= (int)nShown) iSel = (int)nShown - 1;
+		if (iSel < 0) iSel = 0;
+
+		if (uPressed & uOpen)
+		{
+			Bool bGbEntry = GbRom::IsGbFileName(Entries[iSel].Name);
+			*piZipIndex = (Int32)Entries[iSel].uIndex;
+			if (uPressed & PSP_CTRL_SQUARE) *peModel = GBMODEL_SGB;
+			else if (iSystem == SYSTEM_GBC || (bGbEntry && *peModel == GBMODEL_GBC)) *peModel = GBMODEL_GBC;
+			return TRUE;
+		}
+		if (uPressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE))
+		{
+			pError->clear();
+			return FALSE;
+		}
+
+		if (iSel < iTop) iTop = iSel;
+		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
+
+		_BeginUiFrame(FALSE);
+		PspVideoFillRect(0, 0, 480, 16, COLOR_PANEL);
+		PspVideoFillRect(0, 15, 480, 1, COLOR_HILITE);
+		PspVideoText(8, 4, COLOR_HILITE, "ZIP Archive");
+		PspVideoText(472 - PspVideoTextWidth(ArchiveLabel.c_str()), 4, COLOR_TITLE, ArchiveLabel.c_str());
+
+		char Info[64];
+		if (nTotal > nShown) snprintf(Info, sizeof(Info), "%u of %u ROMs shown", (unsigned)nShown, (unsigned)nTotal);
+		else snprintf(Info, sizeof(Info), "%u ROMs in archive", (unsigned)nShown);
+		PspVideoText(8, 21, COLOR_DIM, Info);
+
+		for (int i = 0; i < nVisible && iTop + i < (int)nShown; i++)
+		{
+			const ZipRomEntryT &E = Entries[iTop + i];
+			char SizeStr[16];
+			snprintf(SizeStr, sizeof(SizeStr), "%u KB", (unsigned)((E.uUncompBytes + 1023u) / 1024u));
+			std::string Label = E.Name;
+			size_t uSlash = Label.find_last_of("/\\");
+			if (uSlash != std::string::npos) Label = Label.substr(uSlash + 1);
+			if (Label.size() > 46) Label = Label.substr(0, 43) + "...";
+			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : COLOR_TEXT;
+			if (iTop + i == iSel) PspVideoText(8, 36 + i * 10, COLOR_HILITE, ">");
+			PspVideoText(20, 36 + i * 10, uColor, Label.c_str());
+			PspVideoText(472 - PspVideoTextWidth(SizeStr), 36 + i * 10, COLOR_DIM, SizeStr);
+		}
+
+		std::string Help = (iSystem == SYSTEM_GB) ? "X:open  SQUARE:Super Game Boy  O/TRIANGLE:back" : "X:open  O/TRIANGLE:back";
+		PspVideoText(8, 262, COLOR_DIM, Help.c_str());
+		_EndUiFrame();
+	}
+	pError->clear();
+	return FALSE;
+}
+
 // Returns the chosen rom path, or an empty string if cancelled (only possible when a game is loaded).
-// *peModel: the console for a Game Boy game
-static std::string _BrowseForRom(GbModelE *peModel)
+// *peModel: the console for a Game Boy game; *piZipIndex: >= 0 if picked from a ZIP archive
+static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 {
 	std::vector<DirEntryT> Entries;
 	std::string Dir;
@@ -734,6 +844,7 @@ static std::string _BrowseForRom(GbModelE *peModel)
 	const int nVisible = 21;
 
 	*peModel = GBMODEL_GB;
+	*piZipIndex = -1;
 	for (i = 0; i < SYSTEM_NUM; i++) _SystemDir(i);
 	Dir = _OpenPage(_Settings.iSystem, &Entries);
 	iSel = _FirstEntry(Entries);
@@ -766,8 +877,19 @@ static std::string _BrowseForRom(GbModelE *peModel)
 			const DirEntryT &E = Entries[iSel];
 			if (!E.bDir)
 			{
+				std::string Chosen = Dir + E.Name;
 				*peModel = (iSystem == SYSTEM_GBC) ? GBMODEL_GBC : (uPressed & PSP_CTRL_SQUARE) ? GBMODEL_SGB : GBMODEL_GB;
-				return Dir + E.Name;
+				if (ZipIsFileName(E.Name.c_str()))
+				{
+					std::string ZipError;
+					if (!_ChooseZipEntry(Chosen, iSystem, peModel, piZipIndex, &ZipError))
+					{
+						if (!ZipError.empty()) _MessageBox(ZipError.c_str(), COLOR_BAD);
+						_ReadButtons(NULL, NULL);
+						continue;
+					}
+				}
+				return Chosen;
 			}
 			if (E.Name == "..") Dir = _ParentDir(Dir);
 			else Dir += E.Name + "/";
@@ -812,16 +934,17 @@ static std::string _BrowseForRom(GbModelE *peModel)
 		for (i = 0; i < nVisible && iTop + i < nEntries; i++)
 		{
 			const DirEntryT &E = Entries[iTop + i];
-			std::string Label = E.bDir ? "[" + E.Name + "]" : E.Name;
+			Bool bZip = !E.bDir && ZipIsFileName(E.Name.c_str());
+			std::string Label = E.bDir ? "[" + E.Name + "]" : bZip ? "[ZIP] " + E.Name : E.Name;
 			if (Label.size() > 57) Label = Label.substr(0, 54) + "...";
-			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : COLOR_TEXT);
+			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : (bZip ? COLOR_GOOD : COLOR_TEXT));
 			if (iTop + i == iSel) PspVideoText(8, 35 + i * 10, COLOR_HILITE, ">");
 			PspVideoText(20, 35 + i * 10, uColor, Label.c_str());
 		}
 		if (nEntries == 0 || (nEntries == 1 && Entries[0].Name == ".."))
 		{
 			char Text[64];
-			snprintf(Text, sizeof(Text), "Put your %s ROMs into this folder", _SystemNames[iSystem]);
+			snprintf(Text, sizeof(Text), "Put your %s ROMs (.zip ok) into this folder", _SystemNames[iSystem]);
 			PspVideoText(20, 55, COLOR_DIM, Text);
 		}
 		{
@@ -988,19 +1111,20 @@ static Bool _RunMenu()
 				if (iDelta == 2)
 				{
 					GbModelE eModel;
-					std::string Path = _BrowseForRom(&eModel);
+					Int32 iZipIndex = -1;
+					std::string Path = _BrowseForRom(&eModel, &iZipIndex);
 					if (!Path.empty())
 					{
 						std::string Error;
-						if (_LoadRom(Path, eModel, &Error)) goto done;
+						if (_LoadRom(Path, eModel, &Error, iZipIndex)) goto done;
 						_MessageBox(Error.c_str(), COLOR_BAD);
 						if (!_bRomLoaded)
 						{
 							// nothing to go back to: keep browsing until a rom loads
 							while (!_bRomLoaded && !_bExitRequested)
 							{
-								Path = _BrowseForRom(&eModel);
-								if (!Path.empty() && !_LoadRom(Path, eModel, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+								Path = _BrowseForRom(&eModel, &iZipIndex);
+								if (!Path.empty() && !_LoadRom(Path, eModel, &Error, iZipIndex)) _MessageBox(Error.c_str(), COLOR_BAD);
 							}
 							goto done;
 						}
@@ -1021,7 +1145,9 @@ static Bool _RunMenu()
 		_DrawPanel("SNGEXticle", "X:select  LEFT/RIGHT:change  O:back");
 		{
 			const char *pTitle = _pRom->GetRomTitle();
-			snprintf(Line, sizeof(Line), "%.21s", pTitle ? pTitle : "");
+			if (pTitle && pTitle[0]) snprintf(Line, sizeof(Line), "%.21s", pTitle);
+			else if (!_RomEntryName.empty()) snprintf(Line, sizeof(Line), "%.21s", _RomEntryName.c_str());
+			else Line[0] = '\0';
 			PspVideoText(428 - PspVideoTextWidth(Line), 24, COLOR_DIM, Line);
 		}
 
@@ -1498,7 +1624,8 @@ static void _MeBootGuard(Bool bStarting)
 	std::string Path = _MeMarkerPath();
 	if (bStarting) _SaveFile(Path, "SNGEXticle was starting the Media Engine\n", 41);
 	else sceIoRemove(Path.c_str());
-	sceIoSync(Path.substr(0, Path.find(':') + 1).c_str(), 0);
+	size_t uColon = Path.find(':');
+	if (uColon != std::string::npos) sceIoSync(Path.substr(0, uColon + 1).c_str(), 0);
 }
 
 // Decides whether the Media Engine may be started. Returns a message for the user, or NULL
@@ -1568,8 +1695,9 @@ int main(int argc, char **argv)
 		while (!_bRomLoaded && !_bExitRequested)
 		{
 			GbModelE eModel;
-			std::string Error, Path = _BrowseForRom(&eModel);
-			if (!Path.empty() && !_LoadRom(Path, eModel, &Error)) _MessageBox(Error.c_str(), COLOR_BAD);
+			Int32 iZipIndex = -1;
+			std::string Error, Path = _BrowseForRom(&eModel, &iZipIndex);
+			if (!Path.empty() && !_LoadRom(Path, eModel, &Error, iZipIndex)) _MessageBox(Error.c_str(), COLOR_BAD);
 		}
 		_SaveSettings();
 		if (_bRomLoaded) _RunGame();

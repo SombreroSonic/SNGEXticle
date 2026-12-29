@@ -260,7 +260,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		return;
 	}
 
-	if (uAddr < 0x2140)
+	if (uAddr >= 0x2100 && uAddr < 0x2134)
 	{
 		// enqueue write to ppu, if it fails (full) then force a sync 
 		#if SNPPU_WRITEQUEUE
@@ -277,6 +277,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		pSnes->m_PPU.Write8(uAddr, uData);
 		#endif
 	} else
+	if (uAddr >= 0x2140)
 	{
 		switch(uAddr)
 		{
@@ -611,9 +612,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
             }
             break;
 
-		case 0x4211:	// TIMEUP 
-			pIO->m_Regs.timeup &= ~0x80;
-			pSnes->UpdateIRQ();
+		case 0x4211:	// TIMEUP (read-only / read-to-ack per SNES spec)
 			break;
 
 		case 0x4212:	// HVBJOY
@@ -842,6 +841,7 @@ void SnesSystem::ResetChips()
 	SetSlowRom();
 
 	m_PPU.Reset();
+	m_PPU.SetRegionPal(m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL);
 	m_DMAC.Reset();
 	m_IO.Reset();
 	m_SpcIO.Reset();
@@ -861,6 +861,9 @@ void SnesSystem::ResetChips()
 		m_pCoproc->Reset();
 	}
 	m_iCoprocTime = 0;
+	m_uGsuWaitPC = 0xFFFFFFFF;
+	m_iGsuWaitTime = 0;
+	m_iGsuWaitPeriod = 0;
 
 	if (m_bSdd1)
 	{
@@ -1196,9 +1199,13 @@ void SnesSystem::ExecuteLine()
 	PROF_ENTER("ExecLine");
 
     // execute CPU during scanline. The cpu is paused for dram refresh
-    // part way through the line (around dot 134).
+    // part way through the line (around dot 134); the PPU H-counter keeps running.
     ExecuteWithIRQ(SNES_REFRESHCYCLE, nHIRQCycles);
 	SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
+	if (nHIRQCycles >= 0)
+	{
+		nHIRQCycles = (nHIRQCycles < SNES_LINECYCLEDELAY) ? 0 : (nHIRQCycles - SNES_LINECYCLEDELAY);
+	}
     ExecuteWithIRQ(SNES_CYCLESPERLINE - SNES_HBLANKCYCLES - SNES_REFRESHCYCLE, nHIRQCycles);
 
 	// set h-blank enable flag
@@ -1244,7 +1251,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
     SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 	m_uGsuWaitPC = 0xFFFFFFFF;
-	SNSPCResetCounter(&m_Spc, SNCPU_COUNTER_FRAME);
+	SNSPCResetCounter(&m_Spc, SNSPC_COUNTER_FRAME);
 
 #if SNES_DEBUG
     if (Snes_bDebugFrame)
@@ -1296,7 +1303,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
     m_IO.m_Regs.rdnmi |= 0x80;
     SNCPUSignalNMI(&m_Cpu, m_IO.m_Regs.rdnmi & m_IO.m_Regs.nmitimen & 0x80);
 
-    for ( ; m_uLine < 262; m_uLine++)
+    Uint32 nTotalLines = (m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL) ? 312u : 262u;
+    for ( ; m_uLine < nTotalLines; m_uLine++)
 	{
 		ExecuteLine();
 
@@ -1366,7 +1374,9 @@ Int32 SnesSystem::GetSRAMBytes()
 {
     if (m_pRom)
     {
-        return m_pRom->GetSRAMBytes();
+        Uint32 nBytes = m_pRom->GetSRAMBytes();
+        if (nBytes > SNES_SRAMSIZE) nBytes = SNES_SRAMSIZE;
+        return (Int32)nBytes;
     } else
     {
         return 0;
@@ -1375,7 +1385,7 @@ Int32 SnesSystem::GetSRAMBytes()
 
 Uint8 *SnesSystem::GetSRAMData()
 {
-    if (m_pRom && (m_pRom->GetSRAMBytes()>0))
+    if (m_pRom && (GetSRAMBytes() > 0))
     {
         return m_SRam;
     } else

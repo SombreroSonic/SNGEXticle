@@ -153,9 +153,9 @@ Uint16 SNSpcDsp::GetSampleDir(Uint8 uSrcN, Uint32 uOffset)
 	uSampleDir =  m_Regs[SNSPCDSP_REG_DIR] * 0x100 + uSrcN * 0x04;
 	uSampleDir+= uOffset;
 
-	// read word from sample directory
-	uData = m_pMem[uSampleDir + 0] << 0;
-	uData|= m_pMem[uSampleDir + 1] << 8;
+	// read word from sample directory (wrap at 64 KB ARAM boundary)
+	uData = m_pMem[uSampleDir & 0xFFFF] << 0;
+	uData|= m_pMem[(uSampleDir + 1) & 0xFFFF] << 8;
 	return uData;
 }
 

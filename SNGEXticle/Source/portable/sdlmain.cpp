@@ -213,6 +213,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (iScale < 1) iScale = 1;
+	if (iScale > 16) iScale = 16;
 
 	//
 	// load the rom
@@ -263,6 +264,7 @@ int main(int argc, char **argv)
 	if (pRom->LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)
 	{
 		fprintf(stderr, "'%s' is not a valid %s rom\n", pRomFile, bGb ? "Game Boy" : "SNES");
+		free(pRomData);
 		return 1;
 	}
 
@@ -278,6 +280,7 @@ int main(int argc, char **argv)
 		if (!Gb.SetModel(eModel))
 		{
 			fprintf(stderr, "out of memory\n");
+			free(pRomData);
 			return 1;
 		}
 		Gb.SetLcdColors(TRUE);
@@ -309,6 +312,7 @@ int main(int argc, char **argv)
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0)
 	{
 		fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+		free(pRomData);
 		return 1;
 	}
 
@@ -329,6 +333,8 @@ int main(int argc, char **argv)
 	if (!pWindow)
 	{
 		fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+		SDL_Quit();
+		free(pRomData);
 		return 1;
 	}
 	SDL_Renderer *pRenderer = SDL_CreateRenderer(pWindow, -1, SDL_RENDERER_ACCELERATED);
