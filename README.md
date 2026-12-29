@@ -1,6 +1,6 @@
 # SNGEXticle
 
-SNGEXticle is a Super Nintendo (SNES) and Game Boy emulator for Windows, Linux, macOS and the PSP. It is based on
+SNGEXticle is a Super Nintendo (SNES) and Game Boy emulator for Windows, Linux, macOS, the PSP and the PS2. It is based on
 SNESticle, written by Icer Addis between 1997 and 2004, by way of
 [tmaul's fork](https://github.com/tmaul/SNESticle), which made the 2004 source build and run on
 modern Windows.
@@ -15,6 +15,7 @@ Compared with SNESticle, SNGEXticle adds:
 - fixes for ROM over-reads, ROM header checks and undefined behaviour in the CPU and sound code;
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
+- a [PS2 port](#ps2-build);
 - the original [Game Boy](#game-boy), the [Super Game Boy](#super-game-boy) and the
   [Game Boy Color](#game-boy-color).
 
@@ -120,7 +121,8 @@ Add `-DSNGEXTICLE_PSP_ME=OFF` for a [user-mode build](#user-mode-ps-vita-and-psp
 that leaves it out.
 
 Copy `build-psp/EBOOT.PBP` to `ms0:/PSP/GAME/SNGEXticle/`. The XMB icon and background are in
-`SNGEXticle/Data/psp`. The first start makes three folders next to `EBOOT.PBP`, one for each page of
+`SNGEXticle/Data/psp`, with the video and the sound that play while the cursor is on the icon
+(see [below](#the-video-on-the-xmb)). The first start makes three folders next to `EBOOT.PBP`, one for each page of
 the file browser. L and R change the page:
 
 | Page | Folder | Files | Buttons |
@@ -129,7 +131,7 @@ the file browser. L and R change the page:
 | Game Boy | `ROMS/GB` | `.gb` `.gbc` `.sgb` | Cross: Game Boy, Square: Super Game Boy |
 | Game Boy Color | `ROMS/GBC` | `.gb` `.gbc` `.sgb` | Cross: open |
 
-Triangle goes up a folder, so ROMs can be anywhere on the memory stick; each page remembers its folder.
+ROMs may be in ZIP files on every platform; if one holds several, the PSP and the PS2 show a list. Triangle goes up a folder, so ROMs can be anywhere on the memory stick; each page remembers its folder.
 
 | PSP | SNES | | |
 |---|---|---|---|
@@ -250,8 +252,8 @@ PPSSPP at 333 MHz, drawing every frame, with no frame skip:
 | Super Mario Kart | 102 | 79 |
 | Bubsy II | 98 | - |
 | Super Mario RPG | 86 | 58 |
-| Star Fox | 70 | 48 |
-| Super Mario World 2: Yoshi's Island | 69 | - |
+| Star Fox | 79 | 48 |
+| Super Mario World 2: Yoshi's Island | 77 | - |
 
 Yoshi's Island was measured over 5000 frames, into the first level.
 
@@ -267,11 +269,64 @@ hardware will be slower than these figures. Without drawing, the same games run 
 (Star Fox: 90, Yoshi's Island: 110), so the default automatic frame skip should keep most games at full speed.
 Run the benchmark mode on a real PSP to measure it.
 
+### The video on the XMB
+
+`ICON1.PMF` (144x80 pixels) and `SND0.AT3` are made from a video file by `Tools/xmb/mkxmb.py`, which needs
+ffmpeg and numpy:
+
+```bash
+python3 Tools/xmb/mkxmb.py video.mp4 21.95 out
+```
+
+The PSP accepts at most 500 KB for the two files together. That is about 22 seconds, with sound at
+105 kbit/s and video at 64 kbit/s; then both start again. The ATRAC3 encoder and the program that writes the movie
+container are original and small. Their output has been checked with ffmpeg and with a test program in PPSSPP
+that decodes the sound; it has not been tried on a PSP's XMB.
+
+## PS2 build
+
+SNGEXticle runs on a PS2 that can start homebrew. Install the [ps2dev](https://github.com/ps2dev/ps2dev)
+toolchain with ps2sdk and gsKit, then:
+
+```bash
+export PS2DEV=/path/to/ps2dev PS2SDK=$PS2DEV/ps2sdk GSKIT=$PS2DEV/gsKit
+export PATH=$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2SDK/bin:$PATH
+cmake -S . -B build-ps2 -DCMAKE_TOOLCHAIN_FILE=$PS2SDK/ps2dev.cmake
+cmake --build build-ps2
+```
+
+The result is one file, `build-ps2/SNGEXTICLE.ELF`. Put it on a USB drive (FAT32 or exFAT) with the folders
+`ROMS/SNES`, `ROMS/GB` and `ROMS/GBC` next to it and start it with a launcher such as wLaunchELF. If
+the folders are missing, they are made. The ROM browser is that of the PSP, with L1 and R1 to change the page
+and Square for the Super Game Boy. Triangle goes up a folder, and from the top folder of a drive to the list of drives.
+
+| PS2 | SNES | | |
+|---|---|---|---|
+| D-pad / left stick | D-pad | L1 / R1 | L / R |
+| Cross / Circle | B / A | Start / Select | Start / Select |
+| Square / Triangle | Y / X | L2 + R2 | Menu |
+
+The controller in port 2 is the second player. The menu is the PSP's, without the parts about the PSP's
+hardware and with the video output: 480i, 240p, 480p, 576i or 288p. A mode that is not confirmed within ten
+seconds is undone. Holding Start while SNGEXticle starts goes back to the console's normal mode.
+
+Saves, save states and `SETTINGS.TXT` go next to the ELF. An ELF started from a memory card saves there;
+save states take 0.5 MB each. An ELF started from a disc reads games from USB and saves to
+the first memory card.
+
+`BENCH.TXT` works as on the PSP, with `--hash`, `--nodraw`, `--sgb`, `--gbc`, `--shot` and `--input`.
+
+The port has only been run in the PS2 emulator Play!. There, the 13 SNES games of the PSP's table and eight Game Boy
+games (as Game Boy, Super Game Boy and Color) produce the same frames and sound as the desktop build, bit for bit, and the browser, the menu, saving and the video modes
+work. It has not been run on a PS2: USB drives, SD cards in a memory card adapter (MX4SIO) and the
+speed are untested. The main CPU's clock is lower than the PSP's (294 against 333 MHz) and the port does
+not use the vector units, so expect frame skipping, above all in Super FX and SA-1 games.
+
 ## Game Boy
 
 SNGEXticle runs games for the original Game Boy on every platform. Open a `.gb` file like any other
 ROM; a Game Boy cartridge is recognised by its header if it has another name. The SNES's B and A
-keys are the Game Boy's B and A (Cross and Circle on the PSP, Z and X in the SDL2 version, S and X in
+keys are the Game Boy's B and A (Cross and Circle on the PSP and PS2, Z and X in the SDL2 version, S and X in
 the Windows version).
 
 - The whole console is emulated in step: CPU, timers, sprite DMA, picture and all four sound
@@ -392,10 +447,12 @@ instruction, takes Star Fox from 54 to 65 fps.
 - SNESticle: Icer Addis, 1997-2004 ([source](https://github.com/iaddis/SNESticle)), MIT licence
   (see `LICENSE`).
 - Modern Windows build: [tmaul](https://github.com/tmaul/SNESticle) and contributors.
-- zlib 1.1.3, used to read compressed ROMs: Jean-loup Gailly and Mark Adler, zlib licence (see
+- zlib 1.4 (the decompressor only), used to read ROMs in ZIP files: Jean-loup Gailly and Mark Adler, zlib licence (see
   `Gep/Source/common/zlib/zlib.h`).
 - libmecore, used to run code on the PSP's Media Engine: mcidclan, MIT licence
   (see `licenses/libmecore-MIT.txt`).
+- ps2sdk and gsKit, used by the PS2 version: the ps2dev contributors, Academic Free License 2.0
+  (see `licenses/ps2sdk-gsKit-AFL-2.0.txt`).
 
 Apart from SNESticle, on which it is based, SNGEXticle contains no code from other emulators, and it
 contains no console firmware. The start-up program of the

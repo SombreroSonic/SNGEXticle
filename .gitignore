@@ -38,3 +38,7 @@ nvram/
 *.wav
 *.sav
 *.gst
+
+# Tools
+__pycache__/
+/build-ps2/

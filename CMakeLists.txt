@@ -1,5 +1,5 @@
 #
-# Portable build of SNGEXticle (Linux, Windows, PSP)
+# Portable build of SNGEXticle (Linux, Windows, PSP, PS2)
 #
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build
@@ -10,6 +10,7 @@
 #   snpputest    checks the PPU renderer against a per-pixel reference (ctest)
 #   sngexticle    SDL2 frontend (built when SDL2 is found)
 #   sngexticle_psp  PSP EBOOT.PBP (when configured with psp-cmake from pspdev)
+#   sngexticle_ps2  PS2 SNGEXTICLE.ELF (when configured with ps2dev's toolchain file)
 #
 # The Visual Studio project in SNGEXticle/Project/win32 remains the native
 # Windows (DirectX) build.
@@ -64,7 +65,7 @@ add_library(snescore STATIC ${SNESCORE_SOURCES})
 # ZIP ROM loading: prefer system zlib when available, otherwise build the minimal
 # inflate + crc32 subset of the bundled zlib 1.4.
 set(SNGEXTICLE_USE_SYSTEM_ZLIB OFF)
-if(SNGEXTICLE_SYSTEM_ZLIB AND NOT PSP)
+if(SNGEXTICLE_SYSTEM_ZLIB AND NOT PSP AND NOT PS2)
 	find_package(ZLIB QUIET)
 	if(ZLIB_FOUND)
 		set(SNGEXTICLE_USE_SYSTEM_ZLIB ON)
@@ -172,9 +173,47 @@ if(PSP)
 		TARGET sngexticle_psp
 		TITLE "SNGEXticle"
 		ICON_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/ICON0.PNG
+		ANIM_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/ICON1.PMF
 		BACKGROUND_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/PIC1.PNG
+		MUSIC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Data/psp/SND0.AT3
 		BUILD_PRX
 	)
+	return()
+endif()
+
+if(PS2)
+	# PS2 homebrew (ps2dev toolchain, with ps2sdk and gsKit):
+	#   cmake -S . -B build-ps2 -DCMAKE_TOOLCHAIN_FILE=$PS2SDK/ps2dev.cmake && cmake --build build-ps2
+	# produces build-ps2/SNGEXTICLE.ELF. The IOP modules it needs are inside.
+	enable_language(ASM)
+	set(PS2SDK_DIR $ENV{PS2SDK})
+	set(GSKIT_DIR $ENV{GSKIT})
+	if(NOT GSKIT_DIR)
+		set(GSKIT_DIR $ENV{PS2DEV}/gsKit)
+	endif()
+	target_compile_options(snescore PRIVATE
+		-O3 -fomit-frame-pointer
+		$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
+	)
+	add_executable(sngexticle_ps2
+		${SNS}/ps2/ps2main.cpp
+		${SNS}/ps2/ps2sys.cpp
+		${SNS}/ps2/ps2input.cpp
+		${SNS}/ps2/ps2video.cpp
+		${SNS}/ps2/ps2sound.cpp
+		${SNS}/ps2/ps2irx.S
+	)
+	target_include_directories(sngexticle_ps2 PRIVATE
+		${PS2SDK_DIR}/ee/include ${PS2SDK_DIR}/common/include ${GSKIT_DIR}/include)
+	target_compile_options(sngexticle_ps2 PRIVATE
+		$<$<COMPILE_LANGUAGE:CXX>:-O3 -fomit-frame-pointer -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter -Wno-write-strings>
+		$<$<COMPILE_LANGUAGE:ASM>:-Wa,-I${PS2SDK_DIR}/iop/irx>
+	)
+	target_link_directories(sngexticle_ps2 PRIVATE ${PS2SDK_DIR}/ee/lib ${GSKIT_DIR}/lib)
+	target_link_libraries(sngexticle_ps2 PRIVATE snescore
+		gskit dmakit audsrv pad fileXio patches -ldebug
+		-Wl,--defsym,_stack_size=0x80000)
+	set_target_properties(sngexticle_ps2 PROPERTIES OUTPUT_NAME SNGEXTICLE SUFFIX .ELF LINK_FLAGS_RELEASE -s)
 	return()
 endif()
 
