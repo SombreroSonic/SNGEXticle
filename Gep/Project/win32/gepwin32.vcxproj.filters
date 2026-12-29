@@ -76,6 +76,9 @@
     <ClCompile Include="..\..\Source\common\wavfile.cpp">
       <Filter>Source Files\Common</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Source\common\ziprom.cpp">
+      <Filter>Source Files\Common</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Source\common\zlib\adler32.c">
       <Filter>Source Files\Common\ZLIB</Filter>
     </ClCompile>
@@ -286,6 +289,9 @@
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Include\common\wavfile.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Include\common\ziprom.h">
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Include\win32\winddraw.h">

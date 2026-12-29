@@ -20,6 +20,7 @@ project(SNGEXticle C CXX)
 
 option(SNGEXTICLE_SDL "Build the SDL2 frontend if SDL2 is available" ON)
 option(SNGEXTICLE_NATIVE "Optimise for the build machine's CPU (-march=native)" OFF)
+option(SNGEXTICLE_SYSTEM_ZLIB "Use system zlib when available for ZIP ROM loading" ON)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,10 +55,51 @@ list(APPEND SNESCORE_SOURCES
 	${GEP}/Source/common/mixconvert.cpp
 	${GEP}/Source/common/pixelformat.cpp
 	${GEP}/Source/common/surface.cpp
+	${GEP}/Source/common/ziprom.cpp
 	${GEP}/Source/win32/rendersurface.cpp
 )
 
 add_library(snescore STATIC ${SNESCORE_SOURCES})
+
+# ZIP ROM loading: prefer system zlib when available, otherwise build the minimal
+# inflate + crc32 subset of the bundled zlib 1.1.3.
+set(SNGEXTICLE_USE_SYSTEM_ZLIB OFF)
+if(SNGEXTICLE_SYSTEM_ZLIB AND NOT PSP)
+	find_package(ZLIB QUIET)
+	if(ZLIB_FOUND)
+		set(SNGEXTICLE_USE_SYSTEM_ZLIB ON)
+	endif()
+endif()
+
+if(SNGEXTICLE_USE_SYSTEM_ZLIB)
+	message(STATUS "Using system zlib ${ZLIB_VERSION_STRING} for ZIP ROM support")
+	target_link_libraries(snescore PUBLIC ZLIB::ZLIB)
+else()
+	message(STATUS "Using bundled zlib 1.1.3 (inflate + crc32) for ZIP ROM support")
+	add_library(sneszlib STATIC
+		${GEP}/Source/common/zlib/adler32.c
+		${GEP}/Source/common/zlib/crc32.c
+		${GEP}/Source/common/zlib/infblock.c
+		${GEP}/Source/common/zlib/infcodes.c
+		${GEP}/Source/common/zlib/inffast.c
+		${GEP}/Source/common/zlib/inflate.c
+		${GEP}/Source/common/zlib/inftrees.c
+		${GEP}/Source/common/zlib/infutil.c
+		${GEP}/Source/common/zlib/zutil.c
+	)
+	target_include_directories(sneszlib PRIVATE ${GEP}/Source/common/zlib)
+	target_include_directories(snescore PRIVATE ${GEP}/Source/common/zlib)
+	if(MSVC)
+		target_compile_definitions(sneszlib PRIVATE _CRT_SECURE_NO_WARNINGS)
+		target_compile_options(sneszlib PRIVATE /w)
+	else()
+		target_compile_options(sneszlib PRIVATE -std=gnu89 -w)
+		if(PSP)
+			target_compile_options(sneszlib PRIVATE -O3 -fomit-frame-pointer)
+		endif()
+	endif()
+	target_link_libraries(snescore PRIVATE sneszlib)
+endif()
 
 # the portable headers must come first: SNGEXticle/Source/win32 has its own types.h
 target_include_directories(snescore PUBLIC

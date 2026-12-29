@@ -27,6 +27,7 @@
 #include <SDL.h>
 #include "types.h"
 #include "dataio.h"
+#include "ziprom.h"
 #include "rendersurface.h"
 #include "mixbuffer.h"
 #include "snes.h"
@@ -225,6 +226,27 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	const char *pRomName = pRomFile;
+	Char ZipEntryName[256];
+	if (ZipIsFileName(pRomFile) || ZipIsArchive(pRomData, nRomBytes))
+	{
+		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
+		Uint8 *pExtracted = NULL;
+		Uint32 nExtracted = 0;
+		const Char *pError = "invalid ZIP archive";
+		if (!ZipExtractRom(pRomData, nRomBytes, kRomExts, 32 * 1024 * 1024,
+			&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pError))
+		{
+			fprintf(stderr, "'%s': %s\n", pRomFile, pError);
+			free(pRomData);
+			return 1;
+		}
+		free(pRomData);
+		pRomData = pExtracted;
+		nRomBytes = nExtracted;
+		pRomName = ZipEntryName;
+	}
+
 	static SnesRom Rom;
 	static SnesSystem Snes;
 	static GbRom CartRom;
@@ -235,7 +257,7 @@ int main(int argc, char **argv)
 
 	CMemFileIO FileIO;
 	FileIO.Open(pRomData, nRomBytes);
-	const Bool bGb = GbRom::IsGbFileName(pRomFile) || GbRom::IsGbRom(pRomData, nRomBytes);
+	const Bool bGb = GbRom::IsGbFileName(pRomName) || GbRom::IsGbRom(pRomData, nRomBytes);
 	Emu::Rom *pRom = bGb ? (Emu::Rom *)&CartRom : (Emu::Rom *)&Rom;
 	Emu::System *pSystem = bGb ? (Emu::System *)&Gb : (Emu::System *)&Snes;
 	if (pRom->LoadRom(&FileIO) != Emu::Rom::LOADERROR_NONE)

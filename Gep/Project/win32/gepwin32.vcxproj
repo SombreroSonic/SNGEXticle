@@ -183,6 +183,7 @@
     <ClCompile Include="..\..\Source\common\proflog.c" />
     <ClCompile Include="..\..\Source\common\surface.cpp" />
     <ClCompile Include="..\..\Source\common\wavfile.cpp" />
+    <ClCompile Include="..\..\Source\common\ziprom.cpp" />
     <ClCompile Include="..\..\Source\common\zlib\adler32.c" />
     <ClCompile Include="..\..\Source\common\zlib\compress.c" />
     <ClCompile Include="..\..\Source\common\zlib\crc32.c" />
@@ -234,6 +235,7 @@
     <ClInclude Include="..\..\Include\common\rendersurface.h" />
     <ClInclude Include="..\..\Include\common\surface.h" />
     <ClInclude Include="..\..\Include\common\wavfile.h" />
+    <ClInclude Include="..\..\Include\common\ziprom.h" />
     <ClInclude Include="..\..\Include\win32\ddsurface.h" />
     <ClInclude Include="..\..\Include\win32\dsbuffer.h" />
     <ClInclude Include="..\..\Include\win32\inputjoystick.h" />

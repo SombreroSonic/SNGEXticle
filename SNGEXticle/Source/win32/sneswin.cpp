@@ -6,6 +6,7 @@
 #include "types.h"
 #include "console.h"
 #include "dataio.h"
+#include "ziprom.h"
 #include "sneswin.h"
 #include "winddraw.h"
 #include "windsound.h"
@@ -41,6 +42,7 @@ Emu::MovieClip *s_pMovieClip;
 
 static SnesRom			m_Rom;
 static GbRom			m_GbRom;
+static Uint8			*s_pZipRomData = NULL;
 static CDDSurface		m_DDSurface;
 
 #include <chrono>
@@ -675,6 +677,10 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	Char Title[256];
 	Emu::Rom::LoadErrorE  eRomError;
 	CFileIO FileIO;
+	CMemFileIO MemIO;
+	CDataIO *pDataIO = &FileIO;
+	Uint8 *pZipExtracted = NULL;
+	Bool bGb = FALSE;
 
 	FreeRom();
 
@@ -689,20 +695,62 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 		return FALSE;
 	}
 
-	// a Game Boy cartridge is known by its header, whatever the file is called
-	Uint8 Header[0x150];
-	Bool bGb = GbRom::IsGbFileName(Path);
-	if (!bGb && FileIO.Read(Header, sizeof(Header)) == sizeof(Header)) bGb = GbRom::IsGbRom(Header, 0x8000);
+	Uint8 Magic[4] = {0, 0, 0, 0};
+	size_t nMagic = FileIO.Read(Magic, sizeof(Magic));
 	FileIO.Seek(0, SEEK_SET);
 
-	eRomError = bGb ? m_GbRom.LoadRom(&FileIO) : m_Rom.LoadRom(&FileIO);
+	if (ZipIsFileName(Path) || ZipIsArchive(Magic, (Uint32)nMagic))
+	{
+		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
+		FileIO.Seek(0, SEEK_END);
+		size_t nZipBytes = FileIO.GetPos();
+		FileIO.Seek(0, SEEK_SET);
+
+		Uint8 *pZipBuf = (nZipBytes > 0 && nZipBytes <= 64u * 1024u * 1024u) ? (Uint8 *)malloc(nZipBytes) : NULL;
+		if (!pZipBuf || FileIO.Read(pZipBuf, (Int32)nZipBytes) != nZipBytes)
+		{
+			free(pZipBuf);
+			FileIO.Close();
+			ConError("ERROR: Cannot read zip file '%s'\n", Path);
+			return FALSE;
+		}
+		FileIO.Close();
+
+		Uint32 nExtracted = 0;
+		Char EntryName[256];
+		const Char *pZipError = "Invalid ZIP archive";
+		if (!ZipExtractRom(pZipBuf, (Uint32)nZipBytes, kRomExts, 32u * 1024u * 1024u,
+			&pZipExtracted, &nExtracted, EntryName, sizeof(EntryName), &pZipError))
+		{
+			free(pZipBuf);
+			ConError("ERROR: Cannot load zip rom %s (%s)\n", Path, pZipError);
+			return FALSE;
+		}
+		free(pZipBuf);
+
+		bGb = GbRom::IsGbFileName(EntryName) || GbRom::IsGbRom(pZipExtracted, nExtracted);
+		MemIO.Open(pZipExtracted, nExtracted);
+		pDataIO = &MemIO;
+	}
+	else
+	{
+		// a Game Boy cartridge is known by its header, whatever the file is called
+		Uint8 Header[0x150];
+		bGb = GbRom::IsGbFileName(Path);
+		if (!bGb && FileIO.Read(Header, sizeof(Header)) == sizeof(Header)) bGb = GbRom::IsGbRom(Header, 0x8000);
+		FileIO.Seek(0, SEEK_SET);
+	}
+
+	eRomError = bGb ? m_GbRom.LoadRom(pDataIO) : m_Rom.LoadRom(pDataIO);
 	if (eRomError != Emu::Rom::LOADERROR_NONE)
 	{
+		free(pZipExtracted);
 		ConError("ERROR: Cannot load rom %s (error %d)\n", Path, eRomError);
 		return FALSE;
 	}
 
-	FileIO.Close();
+	pDataIO->Close();
+	s_pZipRomData = pZipExtracted;
 
 	// set rom
 	m_bGb     = bGb;
@@ -783,6 +831,8 @@ void CSnesWin::FreeRom()
 	m_Snes.SetRom(NULL);
 	m_Gb.SetRom(NULL);
 	m_GbRom.Unload();
+	free(s_pZipRomData);
+	s_pZipRomData = NULL;
 	m_bGb = FALSE;
 	m_pSystem = &m_Snes;
 	//m_Rom.Unload();
@@ -812,7 +862,7 @@ void CSnesWin::OpenRomDlg()
 	ofn.hwndOwner = GetWnd();
 	ofn.lpstrFile = szFile;
 	ofn.nMaxFile = sizeof(szFile);
-	ofn.lpstrFilter = "SNES and Game Boy Roms\0*.SMC;*.FIG;*.SFC;*.SWC;*.GB;*.GBC\0SNES Roms\0*.SMC;*.FIG;*.SFC;*.SWC\0Game Boy Roms\0*.GB;*.GBC\0";
+	ofn.lpstrFilter = "SNES and Game Boy Roms\0*.SMC;*.FIG;*.SFC;*.SWC;*.GB;*.GBC;*.SGB;*.ZIP\0SNES Roms\0*.SMC;*.FIG;*.SFC;*.SWC;*.ZIP\0Game Boy Roms\0*.GB;*.GBC;*.SGB;*.ZIP\0";
 	ofn.nFilterIndex = 1;
 	ofn.lpstrFileTitle = NULL;
 	ofn.nMaxFileTitle = 0;

@@ -43,6 +43,7 @@
 #include <psprtc.h>
 #include "types.h"
 #include "dataio.h"
+#include "ziprom.h"
 #include "rendersurface.h"
 #include "snes.h"
 #include "snrom.h"
@@ -455,9 +456,30 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 		return FALSE;
 	}
 
+	const char *pRomName = Path.c_str();
+	Char ZipEntryName[256];
+	if (ZipIsFileName(Path.c_str()) || ZipIsArchive(pData, nBytes))
+	{
+		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
+		Uint8 *pExtracted = NULL;
+		Uint32 nExtracted = 0;
+		const Char *pZipError = "Invalid ZIP archive";
+		if (!ZipExtractRom(pData, nBytes, kRomExts, 16 * 1024 * 1024,
+			&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError))
+		{
+			free(pData);
+			*pError = pZipError;
+			return FALSE;
+		}
+		free(pData);
+		pData = pExtracted;
+		nBytes = nExtracted;
+		pRomName = ZipEntryName;
+	}
+
 	CMemFileIO FileIO;
 	FileIO.Open(pData, nBytes);
-	Bool bGb = GbRom::IsGbFileName(Path.c_str()) || GbRom::IsGbRom(pData, nBytes);
+	Bool bGb = GbRom::IsGbFileName(pRomName) || GbRom::IsGbRom(pData, nBytes);
 	if ((bGb ? _GbRom.LoadRom(&FileIO) : _Rom.LoadRom(&FileIO)) != Emu::Rom::LOADERROR_NONE)
 	{
 		free(pData);
@@ -619,6 +641,7 @@ static Bool _IsRomFile(const char *pName, int iSystem)
 {
 	const char *pDot = strrchr(pName, '.');
 	if (!pDot) return FALSE;
+	if (!strcasecmp(pDot, ".zip")) return TRUE;
 	if (iSystem != SYSTEM_SNES) return GbRom::IsGbFileName(pName);
 	return !strcasecmp(pDot, ".sfc") || !strcasecmp(pDot, ".smc") || !strcasecmp(pDot, ".swc") ||
 	       !strcasecmp(pDot, ".fig") || !strcasecmp(pDot, ".bin");

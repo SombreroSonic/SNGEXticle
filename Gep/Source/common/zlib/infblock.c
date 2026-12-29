@@ -249,10 +249,15 @@ int r;
                              &s->sub.trees.tb, s->hufts, z);
       if (t != Z_OK)
       {
-        ZFREE(z, s->sub.trees.blens);
-        r = t;
-        if (r == Z_DATA_ERROR)
+        /* Altered from original zlib 1.1.3 (CVE-2002-0059 double-free fix):
+         * only free blens when switching out of BTREE; otherwise
+         * inflate_blocks_reset() frees it. */
+        if (t == (uInt)Z_DATA_ERROR)
+        {
+          ZFREE(z, s->sub.trees.blens);
           s->mode = BAD;
+        }
+        r = t;
         LEAVE
       }
       s->sub.trees.index = 0;
@@ -313,11 +318,16 @@ int r;
         t = inflate_trees_dynamic(257 + (t & 0x1f), 1 + ((t >> 5) & 0x1f),
                                   s->sub.trees.blens, &bl, &bd, &tl, &td,
                                   s->hufts, z);
-        ZFREE(z, s->sub.trees.blens);
+        /* Altered from original zlib 1.1.3 (CVE-2002-0059 double-free fix):
+         * only free blens when leaving DTREE; otherwise
+         * inflate_blocks_reset() frees it. */
         if (t != Z_OK)
         {
           if (t == (uInt)Z_DATA_ERROR)
+          {
+            ZFREE(z, s->sub.trees.blens);
             s->mode = BAD;
+          }
           r = t;
           LEAVE
         }
@@ -327,6 +337,7 @@ int r;
           r = Z_MEM_ERROR;
           LEAVE
         }
+        ZFREE(z, s->sub.trees.blens);
         s->sub.decode.codes = c;
       }
       s->mode = CODES;
