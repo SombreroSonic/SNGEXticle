@@ -69,14 +69,19 @@ extern "C" {
 // both triggers together. (L1 and R1 are the L and R buttons of the SNES)
 #define MENU_COMBO	(PS2BTN_L2 | PS2BTN_R2)
 
-// menu colours
-#define COLOR_TEXT		PS2RGB(220, 220, 220)
-#define COLOR_DIM		PS2RGB(120, 120, 130)
-#define COLOR_HILITE	PS2RGB(255, 210,  80)
-#define COLOR_TITLE		PS2RGB(120, 180, 255)
-#define COLOR_PANEL		PS2RGB( 16,  20,  40)
-#define COLOR_GOOD		PS2RGB(120, 230, 120)
-#define COLOR_BAD		PS2RGB(255, 100, 100)
+// menu colours (slate-blue 4:3 console UI)
+#define COLOR_BG		PS2RGB( 10,  14,  24)
+#define COLOR_SCRIM		PS2RGB(  6,  10,  22)
+#define COLOR_PANEL		PS2RGB( 16,  22,  38)
+#define COLOR_HEADER	PS2RGB( 22,  31,  54)
+#define COLOR_ROW_SEL	PS2RGB( 36,  56,  94)
+#define COLOR_BORDER	PS2RGB( 58,  82, 128)
+#define COLOR_TEXT		PS2RGB(228, 232, 240)
+#define COLOR_DIM		PS2RGB(132, 144, 168)
+#define COLOR_HILITE	PS2RGB(255, 208,  76)
+#define COLOR_TITLE		PS2RGB(116, 186, 255)
+#define COLOR_GOOD		PS2RGB(118, 226, 148)
+#define COLOR_BAD		PS2RGB(255, 108, 108)
 
 //
 // settings
@@ -515,40 +520,95 @@ static Bool _LoadState(int iSlot)
 }
 
 //
-// ui drawing helpers
-//
-// A television cuts off the edges of the picture: everything stays inside of UI_X..UI_X + UI_W
+// ui drawing helpers (virtual 640x480 4:3 grid with ~6% CRT overscan safe margins)
 //
 
-#define UI_X		40
-#define UI_W		560
-#define UI_RIGHT	(UI_X + UI_W)
-#define UI_ROW		17
+#define UI_X			36
+#define UI_W			568
+#define UI_RIGHT		(UI_X + UI_W)
+#define UI_TOP			28
+#define UI_BOTTOM		452
+#define UI_LIST_Y		108
+#define UI_LIST_H		302
+#define UI_LIST_ROWS	11
+#define UI_LIST_PITCH	26
+
+static void _TextRightEx(Int32 iX, Int32 iY, Int32 iCharW, Int32 iCharH, Uint32 uColor, const char *pText, Bool bShadow)
+{
+	Ps2VideoTextEx(iX - Ps2VideoTextWidthEx(pText, iCharW), iY, iCharW, iCharH, uColor, pText, bShadow);
+}
 
 static void _TextRight(Int32 iX, Int32 iY, Uint32 uColor, const char *pText)
 {
-	Ps2VideoText(iX - Ps2VideoTextWidth(pText), iY, uColor, pText);
+	_TextRightEx(iX, iY, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, uColor, pText, FALSE);
+}
+
+static void _TextCenterEx(Int32 iX, Int32 iY, Int32 iCharW, Int32 iCharH, Uint32 uColor, const char *pText, Bool bShadow)
+{
+	Ps2VideoTextEx(iX - Ps2VideoTextWidthEx(pText, iCharW) / 2, iY, iCharW, iCharH, uColor, pText, bShadow);
 }
 
 static void _TextCenter(Int32 iX, Int32 iY, Uint32 uColor, const char *pText)
 {
-	Ps2VideoText(iX - Ps2VideoTextWidth(pText) / 2, iY, uColor, pText);
+	_TextCenterEx(iX, iY, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, uColor, pText, FALSE);
 }
 
-static void _DrawBox(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Uint32 uLineColor)
+static void _DrawBox(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Uint32 uFillColor, Uint32 uBorderColor, Uint32 uAlpha = 0x80)
 {
-	Ps2VideoFillRect(iX, iY, iW, iH, COLOR_PANEL);
-	Ps2VideoFillRect(iX, iY, iW, 2, uLineColor);
-	Ps2VideoFillRect(iX, iY + iH - 2, iW, 2, uLineColor);
+	if (uAlpha < 0x80) Ps2VideoFillRectAlpha(iX, iY, iW, iH, uFillColor, uAlpha);
+	else Ps2VideoFillRect(iX, iY, iW, iH, uFillColor);
+	Ps2VideoFillRect(iX, iY, iW, 2, uBorderColor);
+	Ps2VideoFillRect(iX, iY + iH - 2, iW, 2, uBorderColor);
+	Ps2VideoFillRect(iX, iY, 2, iH, uBorderColor);
+	Ps2VideoFillRect(iX + iW - 2, iY, 2, iH, uBorderColor);
+}
+
+static void _DrawScrollbar(Int32 iX, Int32 iY, Int32 iH, Int32 iTop, Int32 nVisible, Int32 nTotal)
+{
+	if (nTotal <= nVisible || nTotal <= 0) return;
+	Int32 iThumbH = (iH * nVisible) / nTotal;
+	if (iThumbH < 18) iThumbH = 18;
+	Int32 iMaxTop = nTotal - nVisible;
+	Int32 iThumbY = iY + ((iH - iThumbH) * iTop) / iMaxTop;
+	Ps2VideoFillRect(iX, iY, 6, iH, COLOR_HEADER);
+	Ps2VideoFillRect(iX, iThumbY, 6, iThumbH, COLOR_TITLE);
+}
+
+static void _DrawTabBar(Int32 iX, Int32 iY, Int32 iW, Int32 iH, const char * const *pNames, Int32 nTabs, Int32 iActive, Bool bTitleFont)
+{
+	const Int32 iBadgeW = 42;
+	const Int32 iGap = 8;
+	const Int32 iTabsX = iX + iBadgeW + 6;
+	const Int32 iTabsW = iW - (iBadgeW + 6) * 2;
+	const Int32 iTabW = (iTabsW - iGap * (nTabs - 1)) / nTabs;
+	const Int32 iStart = iTabsX + (iTabsW - (iTabW * nTabs + iGap * (nTabs - 1))) / 2;
+	const Int32 iCW = bTitleFont ? PS2VIDEO_TITLE_W : PS2VIDEO_CHAR_W;
+	const Int32 iCH = bTitleFont ? PS2VIDEO_TITLE_H : PS2VIDEO_CHAR_H;
+
+	_DrawBox(iX, iY, iBadgeW, iH, COLOR_HEADER, COLOR_BORDER);
+	_TextCenter(iX + iBadgeW / 2, iY + (iH - PS2VIDEO_CHAR_H) / 2, COLOR_DIM, "L1");
+	_DrawBox(iX + iW - iBadgeW, iY, iBadgeW, iH, COLOR_HEADER, COLOR_BORDER);
+	_TextCenter(iX + iW - iBadgeW / 2, iY + (iH - PS2VIDEO_CHAR_H) / 2, COLOR_DIM, "R1");
+
+	for (Int32 i = 0; i < nTabs; i++)
+	{
+		Int32 tx = iStart + i * (iTabW + iGap);
+		Bool bAct = (i == iActive);
+		_DrawBox(tx, iY, iTabW, iH, bAct ? COLOR_HEADER : COLOR_PANEL, bAct ? COLOR_HILITE : COLOR_BORDER);
+		if (bAct) Ps2VideoFillRect(tx + 2, iY + iH - 4, iTabW - 4, 4, COLOR_HILITE);
+		_TextCenterEx(tx + iTabW / 2, iY + (iH - iCH) / 2 - (bAct ? 1 : 0), iCW, iCH,
+			bAct ? COLOR_HILITE : COLOR_DIM, pNames[i], bAct);
+	}
 }
 
 static void _BeginUiFrame(Bool bGameBehind)
 {
-	Ps2VideoClear(0);
+	Ps2VideoClear(COLOR_BG);
 	if (bGameBehind && _bRomLoaded)
 	{
 		_UpdateView();
 		Ps2VideoDrawPicture((Ps2ScaleE)_Settings.iScale, _Settings.bFilter, TRUE);
+		Ps2VideoFillRectAlpha(0, 0, PS2VIDEO_W, PS2VIDEO_H, COLOR_SCRIM, 0x4C);
 	}
 }
 
@@ -561,7 +621,9 @@ static void _EndUiFrame()
 static void _DrawNotice(const char *pText)
 {
 	_BeginUiFrame(FALSE);
-	_TextCenter(PS2VIDEO_W / 2, PS2VIDEO_H / 2 - 8, COLOR_TITLE, pText);
+	_DrawBox(90, 198, 460, 84, COLOR_PANEL, COLOR_TITLE);
+	Ps2VideoFillRect(92, 200, 456, 4, COLOR_TITLE);
+	_TextCenterEx(PS2VIDEO_W / 2, 232, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_TITLE, pText, TRUE);
 	_EndUiFrame();
 }
 
@@ -573,9 +635,14 @@ static void _MessageBox(const char *pText, Uint32 uColor)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
 		_BeginUiFrame(TRUE);
-		_DrawBox(80, 180, 480, 80, uColor);
-		_TextCenter(320, 198, uColor, pText);
-		_TextCenter(320, 228, COLOR_DIM, "Press any button");
+		_DrawBox(70, 174, 500, 132, COLOR_PANEL, uColor, 0x78);
+		Ps2VideoFillRect(72, 176, 496, 36, COLOR_HEADER);
+		Ps2VideoFillRect(72, 212, 496, 2, uColor);
+		_TextCenterEx(PS2VIDEO_W / 2, 185, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, uColor, "Notice", TRUE);
+		std::string Msg = pText ? pText : "";
+		if (Msg.size() > 38) Msg = Msg.substr(0, 35) + "...";
+		_TextCenter(PS2VIDEO_W / 2, 232, COLOR_TEXT, Msg.c_str());
+		_TextCenter(PS2VIDEO_W / 2, 270, COLOR_DIM, "Press any button");
 		_EndUiFrame();
 		if (uPressed) break;
 	}
@@ -606,11 +673,14 @@ static void _ChangeMode(int iMode)
 			return;
 		}
 		if (uPressed & PS2BTN_CIRCLE) break;
-		snprintf(Text, sizeof(Text), "X:keep  O:back  (%d)", (int)((uEnd - Ps2TimeUs()) / 1000000) + 1);
+		snprintf(Text, sizeof(Text), "X:Keep  O:Revert  (%d)", (int)((uEnd - Ps2TimeUs()) / 1000000) + 1);
 		_BeginUiFrame(TRUE);
-		_DrawBox(80, 180, 480, 80, COLOR_TITLE);
-		_TextCenter(320, 198, COLOR_TEXT, "Can you read this?");
-		_TextCenter(320, 228, COLOR_HILITE, Text);
+		_DrawBox(70, 174, 500, 132, COLOR_PANEL, COLOR_TITLE, 0x78);
+		Ps2VideoFillRect(72, 176, 496, 36, COLOR_HEADER);
+		Ps2VideoFillRect(72, 212, 496, 2, COLOR_TITLE);
+		_TextCenterEx(PS2VIDEO_W / 2, 185, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_TITLE, "Video Output", TRUE);
+		_TextCenter(PS2VIDEO_W / 2, 230, COLOR_TEXT, "Can you read this clearly?");
+		_TextCenter(PS2VIDEO_W / 2, 266, COLOR_HILITE, Text);
 		_EndUiFrame();
 	}
 	Ps2VideoSetMode(eOld);
@@ -681,7 +751,7 @@ static std::string _ParentDir(const std::string &Dir)
 	return Dir.substr(0, uSlash + 1);
 }
 
-static const char *_SystemNames[SYSTEM_NUM] = {"SNES", "Game Boy", "Game Boy Color"};
+static const char *_SystemNames[SYSTEM_NUM] = {"SNES", "Game Boy", "GB Color"};
 
 // The folder ROMS: next to the ELF. An ELF on a memory card or disc has it on a USB drive
 static std::string _RomsDir()
@@ -774,9 +844,9 @@ static Bool _ChooseZipEntry(const std::string &ZipPath, int iSystem, GbModelE *p
 	}
 
 	int iSel = 0, iTop = 0;
-	const int nVisible = 18;
+	const int nVisible = UI_LIST_ROWS;
 	std::string ArchiveLabel = _BaseName(ZipPath) + ".zip";
-	if (ArchiveLabel.size() > 50) ArchiveLabel = ArchiveLabel.substr(0, 47) + "...";
+	if (ArchiveLabel.size() > 28) ArchiveLabel = ArchiveLabel.substr(0, 25) + "...";
 
 	_ReadButtons(NULL);
 	for (;;)
@@ -809,31 +879,56 @@ static Bool _ChooseZipEntry(const std::string &ZipPath, int iSystem, GbModelE *p
 		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
 
 		_BeginUiFrame(FALSE);
-		_DrawBox(UI_X - 8, 24, UI_W + 16, 26, COLOR_PANEL);
-		Ps2VideoFillRect(UI_X - 8, 48, UI_W + 16, 2, COLOR_HILITE);
-		Ps2VideoText(UI_X, 29, COLOR_HILITE, "ZIP Archive");
-		_TextRight(UI_RIGHT, 29, COLOR_TITLE, ArchiveLabel.c_str());
+		// Header bar
+		_DrawBox(UI_X, UI_TOP, UI_W, 38, COLOR_HEADER, COLOR_HILITE);
+		Ps2VideoFillRect(UI_X + 2, UI_TOP + 34, UI_W - 4, 4, COLOR_HILITE);
+		Ps2VideoTextEx(UI_X + 14, UI_TOP + 8, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_HILITE, "ZIP Archive", TRUE);
+		_TextRight(UI_RIGHT - 14, UI_TOP + 10, COLOR_TITLE, ArchiveLabel.c_str());
 
+		// Info strip
 		char Info[64];
 		if (nTotal > nShown) snprintf(Info, sizeof(Info), "%u of %u ROMs shown", (unsigned)nShown, (unsigned)nTotal);
 		else snprintf(Info, sizeof(Info), "%u ROMs in archive", (unsigned)nShown);
-		Ps2VideoText(UI_X, 56, COLOR_DIM, Info);
+		_DrawBox(UI_X, 74, UI_W, 28, COLOR_PANEL, COLOR_BORDER);
+		Ps2VideoText(UI_X + 12, 80, COLOR_TITLE, Info);
+		char PosStr[24];
+		snprintf(PosStr, sizeof(PosStr), "%d / %u", iSel + 1, (unsigned)nShown);
+		_TextRight(UI_RIGHT - 12, 80, COLOR_DIM, PosStr);
 
+		// Main list card
+		_DrawBox(UI_X, UI_LIST_Y, UI_W, UI_LIST_H, COLOR_PANEL, COLOR_BORDER);
+		Bool bBar = (int)nShown > nVisible;
+		Int32 iRowRight = UI_RIGHT - (bBar ? 20 : 8);
 		for (int i = 0; i < nVisible && iTop + i < (int)nShown; i++)
 		{
 			const ZipRomEntryT &E = Entries[iTop + i];
-			Int32 iY = 82 + i * UI_ROW;
-			char SizeStr[16];
-			snprintf(SizeStr, sizeof(SizeStr), "%u KB", (unsigned)((E.uUncompBytes + 1023u) / 1024u));
+			Int32 iY = UI_LIST_Y + 8 + i * UI_LIST_PITCH;
+			Bool bSel = (iTop + i == iSel);
+			char SizeStr[20];
+			Uint32 uKB = (E.uUncompBytes + 1023u) / 1024u;
+			if (uKB >= 1024u) snprintf(SizeStr, sizeof(SizeStr), "%u.%u MB", (unsigned)(uKB / 1024u), (unsigned)(((uKB % 1024u) * 10u) / 1024u));
+			else snprintf(SizeStr, sizeof(SizeStr), "%u KB", (unsigned)uKB);
 			std::string Label = E.Name;
 			size_t uSlash = Label.find_last_of("/\\");
 			if (uSlash != std::string::npos) Label = Label.substr(uSlash + 1);
-			if (Label.size() > 56) Label = Label.substr(0, 53) + "...";
-			if (iTop + i == iSel) Ps2VideoText(UI_X, iY, COLOR_HILITE, ">");
-			Ps2VideoText(UI_X + 16, iY, (iTop + i == iSel) ? COLOR_HILITE : COLOR_TEXT, Label.c_str());
-			_TextRight(UI_RIGHT, iY, COLOR_DIM, SizeStr);
+			Int32 iAvail = (iRowRight - (UI_X + 16) - Ps2VideoTextWidth(SizeStr) - 12) / PS2VIDEO_CHAR_W;
+			if (iAvail > 3 && (Int32)Label.size() > iAvail) Label = Label.substr(0, (size_t)(iAvail - 3)) + "...";
+
+			if (bSel)
+			{
+				Ps2VideoFillRect(UI_X + 6, iY - 1, iRowRight - (UI_X + 6), UI_LIST_PITCH - 2, COLOR_ROW_SEL);
+				Ps2VideoFillRect(UI_X + 6, iY - 1, 4, UI_LIST_PITCH - 2, COLOR_HILITE);
+			}
+			Ps2VideoTextEx(UI_X + 16, iY + 3, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H,
+				bSel ? COLOR_HILITE : COLOR_TEXT, Label.c_str(), bSel);
+			_TextRight(iRowRight - 8, iY + 3, bSel ? COLOR_HILITE : COLOR_DIM, SizeStr);
 		}
-		Ps2VideoText(UI_X, 402, COLOR_DIM, (iSystem == SYSTEM_GB) ? "X:open  SQUARE:Super Game Boy  O:back" : "X:open  O:back");
+		if (bBar) _DrawScrollbar(UI_RIGHT - 12, UI_LIST_Y + 8, UI_LIST_H - 16, iTop, nVisible, (int)nShown);
+
+		// Footer bar
+		_DrawBox(UI_X, 418, UI_W, 34, COLOR_HEADER, COLOR_BORDER);
+		_TextCenter(PS2VIDEO_W / 2, 427, COLOR_DIM,
+			(iSystem == SYSTEM_GB) ? "X:Open  Sq:SGB  L/R:Page  O:Back" : "X:Open  L/R:Page  O:Back");
 		_EndUiFrame();
 	}
 }
@@ -845,7 +940,7 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 	std::vector<Ps2DirEntryT> Entries;
 	std::string Dir;
 	int iSel = 0, iTop = 0, i;
-	const int nVisible = 18;
+	const int nVisible = UI_LIST_ROWS;
 
 	*peModel = GBMODEL_GB;
 	*piZipIndex = -1;
@@ -920,44 +1015,63 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
 
 		_BeginUiFrame(FALSE);
-		Ps2VideoText(UI_X - 8, 29, COLOR_DIM, "L1");
-		_TextRight(UI_RIGHT + 8, 29, COLOR_DIM, "R1");
-		for (i = 0; i < SYSTEM_NUM; i++)
+		// Symmetric 4:3 tab bar
+		_DrawTabBar(UI_X, UI_TOP, UI_W, 38, _SystemNames, SYSTEM_NUM, iSystem, TRUE);
+
+		// Path & count strip
+		_DrawBox(UI_X, 74, UI_W, 28, COLOR_PANEL, COLOR_BORDER);
 		{
-			// three pages, side by side
-			Int32 iX = 60 + i * 175;
-			if (i == iSystem) Ps2VideoFillRect(iX, 24, 169, 24, COLOR_PANEL);
-			Ps2VideoFillRect(iX, 48, 169, 2, (i == iSystem) ? COLOR_HILITE : COLOR_DIM);
-			_TextCenter(iX + 84, 29, (i == iSystem) ? COLOR_HILITE : COLOR_DIM, _SystemNames[i]);
-		}
-		{
+			char CountStr[24];
+			snprintf(CountStr, sizeof(CountStr), "%d items", nEntries);
+			Int32 iMaxDir = (UI_W - 36 - Ps2VideoTextWidth(CountStr)) / PS2VIDEO_CHAR_W;
 			std::string Label = Dir.empty() ? "Drives" : Dir;
-			if (Label.size() > 70) Label = "..." + Label.substr(Label.size() - 67);
-			Ps2VideoText(UI_X, 56, COLOR_DIM, Label.c_str());
+			if (iMaxDir > 3 && (Int32)Label.size() > iMaxDir) Label = "..." + Label.substr(Label.size() - (size_t)(iMaxDir - 3));
+			Ps2VideoText(UI_X + 12, 80, COLOR_TITLE, Label.c_str());
+			_TextRight(UI_RIGHT - 12, 80, COLOR_DIM, CountStr);
 		}
+
+		// File list card
+		_DrawBox(UI_X, UI_LIST_Y, UI_W, UI_LIST_H, COLOR_PANEL, COLOR_BORDER);
+		Bool bBar = nEntries > nVisible;
+		Int32 iRowRight = UI_RIGHT - (bBar ? 20 : 8);
 		for (i = 0; i < nVisible && iTop + i < nEntries; i++)
 		{
 			const Ps2DirEntryT &E = Entries[iTop + i];
-			Int32 iY = 82 + i * UI_ROW;
+			Int32 iY = UI_LIST_Y + 8 + i * UI_LIST_PITCH;
+			Bool bSel = (iTop + i == iSel);
 			Bool bZip = !E.bDir && ZipIsFileName(E.Name.c_str());
-			std::string Label = E.bDir ? "[" + E.Name + "]" : bZip ? "[ZIP] " + E.Name : E.Name;
-			if (Label.size() > 68) Label = Label.substr(0, 65) + "...";
-			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : (bZip ? COLOR_GOOD : COLOR_TEXT));
-			if (iTop + i == iSel) Ps2VideoText(UI_X, iY, COLOR_HILITE, ">");
-			Ps2VideoText(UI_X + 16, iY, uColor, Label.c_str());
+			const char *pTag = E.bDir ? "[DIR]" : (bZip ? "[ZIP]" : NULL);
+			Uint32 uTagColor = bSel ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : COLOR_GOOD);
+			Uint32 uColor = bSel ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : (bZip ? COLOR_GOOD : COLOR_TEXT));
+			Int32 iTextX = UI_X + 16 + (pTag ? 72 : 0);
+			Int32 iAvail = (iRowRight - iTextX - 8) / PS2VIDEO_CHAR_W;
+			std::string Label = E.Name;
+			if (iAvail > 3 && (Int32)Label.size() > iAvail) Label = Label.substr(0, (size_t)(iAvail - 3)) + "...";
+
+			if (bSel)
+			{
+				Ps2VideoFillRect(UI_X + 6, iY - 1, iRowRight - (UI_X + 6), UI_LIST_PITCH - 2, COLOR_ROW_SEL);
+				Ps2VideoFillRect(UI_X + 6, iY - 1, 4, UI_LIST_PITCH - 2, COLOR_HILITE);
+			}
+			if (pTag) Ps2VideoTextEx(UI_X + 16, iY + 3, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, uTagColor, pTag, bSel);
+			Ps2VideoTextEx(iTextX, iY + 3, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, uColor, Label.c_str(), bSel);
 		}
 		if (nEntries == 0 || (nEntries == 1 && Entries[0].Name == ".."))
 		{
 			char Text[80];
 			if (Dir.empty()) snprintf(Text, sizeof(Text), "No drives found");
-			else snprintf(Text, sizeof(Text), "Put your %s ROMs (.zip ok) into this folder", _SystemNames[iSystem]);
-			Ps2VideoText(UI_X + 16, 116, COLOR_DIM, Text);
+			else snprintf(Text, sizeof(Text), "Put your %s ROMs (.zip ok) here", _SystemNames[iSystem]);
+			_TextCenter(PS2VIDEO_W / 2, UI_LIST_Y + UI_LIST_H / 2 - PS2VIDEO_CHAR_H / 2, COLOR_DIM, Text);
 		}
+		if (bBar) _DrawScrollbar(UI_RIGHT - 12, UI_LIST_Y + 8, UI_LIST_H - 16, iTop, nVisible, nEntries);
+
+		// Footer bar
+		_DrawBox(UI_X, 418, UI_W, 34, COLOR_HEADER, COLOR_BORDER);
 		{
-			std::string Help = (iSystem == SYSTEM_GB) ? "X:Game Boy  SQUARE:Super Game Boy" : "X:open";
-			Help += "  TRIANGLE:up";
-			if (_bRomLoaded) Help += "  O:back";
-			Ps2VideoText(UI_X, 402, COLOR_DIM, Help.c_str());
+			std::string Help = (iSystem == SYSTEM_GB) ? "X:GB  Sq:SGB" : "X:Open";
+			Help += "  L1/R1:Sys  Tri:Up";
+			if (_bRomLoaded) Help += "  O:Back";
+			_TextCenter(PS2VIDEO_W / 2, 427, COLOR_DIM, Help.c_str());
 		}
 		_EndUiFrame();
 	}
@@ -990,7 +1104,17 @@ enum MenuItemE
 	MENU_NUM
 };
 
-static const char *_ScaleNames[PS2SCALE_NUM] = {"Fit (4:3 screen)", "Full screen", "Sharp (whole pixels)", "Fit (16:9 screen)"};
+enum MenuTabE
+{
+	MENUTAB_GAME,
+	MENUTAB_VIDEO,
+	MENUTAB_OPTIONS,
+
+	MENUTAB_NUM
+};
+
+static const char *_MenuTabNames[MENUTAB_NUM] = {"Game", "Video", "Options"};
+static const char *_ScaleNames[PS2SCALE_NUM] = {"Square pixels", "Stretch 4:3", "Sharp integer", "16:9 wide"};
 
 // some items are only for the Game Boy
 static Bool _IsMenuItemShown(int iItem)
@@ -998,6 +1122,37 @@ static Bool _IsMenuItemShown(int iItem)
 	if (iItem == MENU_SGBBORDER) return _bGb && _Gb.IsSgb();
 	if (iItem == MENU_GBCOLORS) return _bGb;
 	return TRUE;
+}
+
+static int _MenuItemTab(int iItem)
+{
+	switch (iItem)
+	{
+	case MENU_SCALE:
+	case MENU_FILTER:
+	case MENU_FRAMESKIP:
+	case MENU_MODE:
+	case MENU_SGBBORDER:
+	case MENU_GBCOLORS:
+		return MENUTAB_VIDEO;
+	case MENU_SOUND:
+	case MENU_SHOWFPS:
+	case MENU_VSYNC:
+	case MENU_ANALOG:
+		return MENUTAB_OPTIONS;
+	default:
+		return MENUTAB_GAME;
+	}
+}
+
+static int _CollectTabItems(int iTab, int *pItems)
+{
+	int nCount = 0;
+	for (int i = 0; i < MENU_NUM; i++)
+	{
+		if (_MenuItemTab(i) == iTab && _IsMenuItemShown(i)) pItems[nCount++] = i;
+	}
+	return nCount;
 }
 
 // loads a rom from the browser. Returns FALSE if nothing was chosen or it cannot be loaded
@@ -1016,9 +1171,9 @@ static Bool _ChooseRom()
 // returns FALSE if the user chose to exit
 static Bool _RunMenu()
 {
-	static int _iSel;
-	char Line[96];
-	const char *pStatus = NULL;
+	static int _iTab, _iRow;
+	int TabItems[MENU_NUM];
+	char Status[64] = "";
 	int iStateSlot = -1;			// the slot that bHaveState is for
 	Bool bHaveState = FALSE;
 	Uint32 uStatusColor = COLOR_GOOD;
@@ -1026,10 +1181,14 @@ static Bool _RunMenu()
 	Ps2SoundSetEnabled(FALSE);
 	_WriteSram(FALSE);
 
-	while (!_IsMenuItemShown(_iSel)) _iSel--;		// (the game may be another one now)
 	_ReadButtons(NULL);
 	while (!_bExitRequested)
 	{
+		int nTabItems = _CollectTabItems(_iTab, TabItems);
+		if (_iRow >= nTabItems) _iRow = nTabItems - 1;
+		if (_iRow < 0) _iRow = 0;
+		int iSel = TabItems[_iRow];
+
 		Uint32 uPressed = _ReadMenuButtons();
 		int iDelta = 0;
 
@@ -1040,8 +1199,14 @@ static Bool _RunMenu()
 			bHaveState = Ps2FileExists(_StatePath(iStateSlot).c_str());
 		}
 
-		if (uPressed & PS2BTN_UP)    do _iSel = (_iSel + MENU_NUM - 1) % MENU_NUM; while (!_IsMenuItemShown(_iSel));
-		if (uPressed & PS2BTN_DOWN)  do _iSel = (_iSel + 1) % MENU_NUM; while (!_IsMenuItemShown(_iSel));
+		if (uPressed & (PS2BTN_L1 | PS2BTN_R1))
+		{
+			_iTab = (_iTab + ((uPressed & PS2BTN_R1) ? 1 : MENUTAB_NUM - 1)) % MENUTAB_NUM;
+			_iRow = 0;
+			continue;
+		}
+		if (uPressed & PS2BTN_UP)    _iRow = (_iRow + nTabItems - 1) % nTabItems;
+		if (uPressed & PS2BTN_DOWN)  _iRow = (_iRow + 1) % nTabItems;
 		if (uPressed & PS2BTN_LEFT)  iDelta = -1;
 		if (uPressed & PS2BTN_RIGHT) iDelta = 1;
 		if (uPressed & PS2BTN_CROSS) iDelta = 2;		// "activate" (or step forward for options)
@@ -1050,8 +1215,8 @@ static Bool _RunMenu()
 		if (iDelta)
 		{
 			int iStep = (iDelta < 0) ? -1 : 1;
-			pStatus = NULL;
-			switch (_iSel)
+			Status[0] = '\0';
+			switch (iSel)
 			{
 			case MENU_RESUME:
 				if (iDelta == 2) goto done;
@@ -1060,7 +1225,7 @@ static Bool _RunMenu()
 				if (iDelta == 2)
 				{
 					Bool bOk = _SaveState(_Settings.iSlot);
-					pStatus = bOk ? "State saved" : "Could not save the state";
+					snprintf(Status, sizeof(Status), bOk ? "State saved to slot %d" : "Could not save state", _Settings.iSlot);
 					uStatusColor = bOk ? COLOR_GOOD : COLOR_BAD;
 					iStateSlot = -1;
 				}
@@ -1069,7 +1234,7 @@ static Bool _RunMenu()
 				if (iDelta == 2)
 				{
 					if (_LoadState(_Settings.iSlot)) goto done;
-					pStatus = "No state in this slot";
+					snprintf(Status, sizeof(Status), "Slot %d is empty", _Settings.iSlot);
 					uStatusColor = COLOR_BAD;
 				}
 				break;
@@ -1141,55 +1306,99 @@ static Bool _RunMenu()
 			}
 		}
 
+		// Recompute after any change (e.g. switching games)
+		nTabItems = _CollectTabItems(_iTab, TabItems);
+		if (_iRow >= nTabItems) _iRow = nTabItems - 1;
+		if (_iRow < 0) _iRow = 0;
+
+		const Int32 iBoxX = 48, iBoxY = 34, iBoxW = 544, iBoxH = 412;
+		const Int32 iBoxR = iBoxX + iBoxW;
+
 		_BeginUiFrame(TRUE);
-		_DrawBox(60, 24, 520, 400, COLOR_TITLE);
-		Ps2VideoText(80, 34, COLOR_TITLE, "SNGEXticle");
-		Ps2VideoText(80, 402, COLOR_DIM, "X:select  LEFT/RIGHT:change  O:back");
+		_DrawBox(iBoxX, iBoxY, iBoxW, iBoxH, COLOR_PANEL, COLOR_BORDER, 0x76);
+
+		// Header bar
+		Ps2VideoFillRect(iBoxX + 2, iBoxY + 2, iBoxW - 4, 38, COLOR_HEADER);
+		Ps2VideoFillRect(iBoxX + 2, iBoxY + 40, iBoxW - 4, 2, COLOR_TITLE);
+		Ps2VideoTextEx(iBoxX + 18, iBoxY + 12, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_TITLE, "SNGEXticle", TRUE);
 		{
+			char GameTitle[32];
 			const char *pTitle = _pRom->GetRomTitle();
-			if (pTitle && pTitle[0]) snprintf(Line, sizeof(Line), "%.21s", pTitle);
-			else snprintf(Line, sizeof(Line), "%.21s", _RomEntryName.c_str());
-			_TextRight(560, 34, COLOR_DIM, Line);
+			if (pTitle && pTitle[0]) snprintf(GameTitle, sizeof(GameTitle), "%.21s", pTitle);
+			else snprintf(GameTitle, sizeof(GameTitle), "%.21s", _RomEntryName.c_str());
+			_TextRight(iBoxR - 18, iBoxY + 13, COLOR_DIM, GameTitle);
 		}
 
-		Int32 iY = 60;
-		for (int i = 0; i < MENU_NUM; i++)
+		// Category tab bar (Game | Video | Options)
+		_DrawTabBar(iBoxX + 14, iBoxY + 50, iBoxW - 28, 32, _MenuTabNames, MENUTAB_NUM, _iTab, FALSE);
+
+		// Spacious 2-column rows
+		const Int32 iRowStartY = iBoxY + 98;
+		const Int32 iRowPitch = (nTabItems >= 7) ? 33 : 36;
+		for (int idx = 0; idx < nTabItems; idx++)
 		{
-			if (!_IsMenuItemShown(i)) continue;
-			if (i == MENU_SCALE || i == MENU_RESET) iY += 8;		// three groups
-			Uint32 uColor = (i == _iSel) ? COLOR_HILITE : COLOR_TEXT;
-			switch (i)
+			int iItem = TabItems[idx];
+			Int32 iY = iRowStartY + idx * iRowPitch;
+			Bool bSel = (idx == _iRow);
+			const char *pLabel = "";
+			char Value[48];
+			Value[0] = '\0';
+
+			switch (iItem)
 			{
-			case MENU_RESUME:    snprintf(Line, sizeof(Line), "Resume game"); break;
-			case MENU_SAVESTATE: snprintf(Line, sizeof(Line), "Save state"); break;
-			case MENU_LOADSTATE: snprintf(Line, sizeof(Line), "Load state%s", bHaveState ? "" : "  (empty)"); break;
-			case MENU_SLOT:      snprintf(Line, sizeof(Line), "State slot        %d", _Settings.iSlot); break;
-			case MENU_SCALE:     snprintf(Line, sizeof(Line), "Screen size       %s", _ScaleNames[_Settings.iScale]); break;
-			case MENU_FILTER:    snprintf(Line, sizeof(Line), "Smoothing         %s", _Settings.bFilter ? "on" : "off"); break;
+			case MENU_RESUME:    pLabel = "Resume game"; break;
+			case MENU_SAVESTATE: pLabel = "Save state"; snprintf(Value, sizeof(Value), "Slot %d", _Settings.iSlot); break;
+			case MENU_LOADSTATE: pLabel = "Load state"; snprintf(Value, sizeof(Value), bHaveState ? "Slot %d" : "Empty", _Settings.iSlot); break;
+			case MENU_SLOT:      pLabel = "State slot"; snprintf(Value, sizeof(Value), "< %d >", _Settings.iSlot); break;
+			case MENU_SCALE:     pLabel = "Screen size"; snprintf(Value, sizeof(Value), "< %s >", _ScaleNames[_Settings.iScale]); break;
+			case MENU_FILTER:    pLabel = "Smoothing"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bFilter ? "On" : "Off"); break;
 			case MENU_FRAMESKIP:
-				if (_Settings.iFrameSkip < 0) snprintf(Line, sizeof(Line), "Frame skip        auto");
-				else snprintf(Line, sizeof(Line), "Frame skip        %d", _Settings.iFrameSkip);
+				pLabel = "Frame skip";
+				if (_Settings.iFrameSkip < 0) snprintf(Value, sizeof(Value), "< Auto >");
+				else snprintf(Value, sizeof(Value), "< %d >", _Settings.iFrameSkip);
 				break;
-			case MENU_MODE:      snprintf(Line, sizeof(Line), "Video output      %s", Ps2VideoGetModeName(_GetMode())); break;
-			case MENU_SOUND:     snprintf(Line, sizeof(Line), "Sound             %s", _Settings.bSound ? "on" : "off"); break;
-			case MENU_SHOWFPS:   snprintf(Line, sizeof(Line), "Show FPS          %s", _Settings.bShowFps ? "on" : "off"); break;
-			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
-			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
-			case MENU_SGBBORDER: snprintf(Line, sizeof(Line), "SGB border        %s", !_Settings.bSgbBorder ? "off" : (_Gb.HasSgbBorder() ? "on" : "on (this game has none)")); break;
+			case MENU_MODE:      pLabel = "Video output"; snprintf(Value, sizeof(Value), "< %s >", Ps2VideoGetModeName(_GetMode())); break;
+			case MENU_SOUND:     pLabel = "Sound"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bSound ? "On" : "Off"); break;
+			case MENU_SHOWFPS:   pLabel = "Show FPS"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bShowFps ? "On" : "Off"); break;
+			case MENU_VSYNC:     pLabel = "Wait for VSync"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bVsync ? "On" : "Off"); break;
+			case MENU_ANALOG:    pLabel = "Analog as D-pad"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bAnalog ? "On" : "Off"); break;
+			case MENU_SGBBORDER:
+				pLabel = "SGB border";
+				snprintf(Value, sizeof(Value), "< %s >", !_Settings.bSgbBorder ? "Off" : (_Gb.HasSgbBorder() ? "On" : "On (none)"));
+				break;
 			case MENU_GBCOLORS:
-				if (_Gb.HasColors()) snprintf(Line, sizeof(Line), "Colours           %s", _Settings.bGbcScreen ? "as on a Game Boy Color" : "bright");
-				else if (_Gb.IsCgb()) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else snprintf(Line, sizeof(Line), "Game Boy colours  %s", _GbColorNames[_Settings.iGbColors]);
+				pLabel = _Gb.HasColors() ? "Colours" : "Game Boy colours";
+				if (_Gb.HasColors()) snprintf(Value, sizeof(Value), "< %s >", _Settings.bGbcScreen ? "LCD accurate" : "Bright");
+				else if (_Gb.IsCgb()) snprintf(Value, sizeof(Value), "< %s >", GbSystem::GetPaletteName(_Settings.iGbcPalette));
+				else snprintf(Value, sizeof(Value), "< %s >", _GbColorNames[_Settings.iGbColors]);
 				break;
-			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
-			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
-			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PS2 browser"); break;
+			case MENU_RESET:     pLabel = "Reset game"; break;
+			case MENU_LOADROM:   pLabel = "Load another ROM"; break;
+			case MENU_EXIT:      pLabel = "Exit to PS2 browser"; break;
 			}
-			if (i == _iSel) Ps2VideoText(80, iY, COLOR_HILITE, ">");
-			Ps2VideoText(96, iY, uColor, Line);
-			iY += UI_ROW + 1;
+
+			if (bSel)
+			{
+				Ps2VideoFillRect(iBoxX + 14, iY - 3, iBoxW - 28, iRowPitch - 5, COLOR_ROW_SEL);
+				Ps2VideoFillRect(iBoxX + 14, iY - 3, 4, iRowPitch - 5, COLOR_HILITE);
+			}
+			Int32 iTextY = iY - 3 + ((iRowPitch - 5) - PS2VIDEO_CHAR_H) / 2;
+			Ps2VideoTextEx(iBoxX + 28, iTextY, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H,
+				bSel ? COLOR_HILITE : COLOR_TEXT, pLabel, bSel);
+			if (Value[0])
+			{
+				Uint32 uValColor = bSel ? COLOR_HILITE : ((iItem == MENU_LOADSTATE && !bHaveState) ? COLOR_DIM : COLOR_TITLE);
+				_TextRightEx(iBoxR - 24, iTextY, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, uValColor, Value, bSel);
+			}
 		}
-		if (pStatus) _TextCenter(320, 384, uStatusColor, pStatus);
+
+		// Dedicated status line (strictly above footer, zero overlap)
+		if (Status[0]) _TextCenter(PS2VIDEO_W / 2, iBoxY + iBoxH - 64, uStatusColor, Status);
+
+		// Footer bar
+		Ps2VideoFillRect(iBoxX + 2, iBoxY + iBoxH - 38, iBoxW - 4, 2, COLOR_BORDER);
+		Ps2VideoFillRect(iBoxX + 2, iBoxY + iBoxH - 36, iBoxW - 4, 34, COLOR_HEADER);
+		_TextCenter(PS2VIDEO_W / 2, iBoxY + iBoxH - 27, COLOR_DIM, "X:Select  L/R:Change  L1/R1:Tab  O:Resume");
 		_EndUiFrame();
 	}
 
@@ -1300,7 +1509,11 @@ static void _RunGame()
 			Ps2VideoUpload();
 			Ps2VideoClear(0);
 			Ps2VideoDrawPicture((Ps2ScaleE)_Settings.iScale, _Settings.bFilter, FALSE);
-			if (_Settings.bShowFps) Ps2VideoText(UI_X, 24, COLOR_HILITE, FpsText);
+			if (_Settings.bShowFps && FpsText[0])
+			{
+				Ps2VideoFillRectAlpha(UI_X - 4, UI_TOP - 2, Ps2VideoTextWidth(FpsText) + 12, PS2VIDEO_CHAR_H + 8, COLOR_SCRIM, 0x58);
+				Ps2VideoTextEx(UI_X + 2, UI_TOP + 2, PS2VIDEO_CHAR_W, PS2VIDEO_CHAR_H, COLOR_HILITE, FpsText, TRUE);
+			}
 			Ps2VideoFlip(_Settings.bVsync);
 		} else
 		{
