@@ -22,9 +22,10 @@ void SNSpcTimerSync(SNSpcTimerT *pTimer, Int32 nCycles)
 {
 	if (pTimer->bEnabled)
 	{
-		// wrap-safe unsigned delta avoids signed overflow UB when SNSPC_COUNTER_TOTAL wraps
-		Uint32 uDelta = (Uint32)nCycles - (Uint32)pTimer->iCycleSync;
-		Int64 iElapsed = (Int64)pTimer->nElapsedCycles + (Int64)uDelta;
+		// unsigned subtraction, so that the counter can wrap; the result is signed, so that a
+		// sync that is slightly behind the last one is not taken for four billion cycles
+		Int32 iDelta = (Int32)((Uint32)nCycles - (Uint32)pTimer->iCycleSync);
+		Int64 iElapsed = (Int64)pTimer->nElapsedCycles + iDelta;
 
 		if (pTimer->iDivisor > 0 && iElapsed >= pTimer->iDivisor)
 		{

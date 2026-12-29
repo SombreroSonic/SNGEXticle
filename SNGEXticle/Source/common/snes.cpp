@@ -1222,13 +1222,10 @@ void SnesSystem::ExecuteLine()
 	PROF_ENTER("ExecLine");
 
     // execute CPU during scanline. The cpu is paused for dram refresh
-    // part way through the line (around dot 134); the PPU H-counter keeps running.
+    // part way through the line (around dot 134). The next ExecuteCPU pays the pause back
+    // out of its own cycles, so positions on the line need no correction for it.
     ExecuteWithIRQ(SNES_REFRESHCYCLE, nHIRQCycles);
 	SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
-	if (nHIRQCycles >= 0)
-	{
-		nHIRQCycles = (nHIRQCycles < SNES_LINECYCLEDELAY) ? 0 : (nHIRQCycles - SNES_LINECYCLEDELAY);
-	}
     ExecuteWithIRQ(SNES_CYCLESPERLINE - SNES_HBLANKCYCLES - SNES_REFRESHCYCLE, nHIRQCycles);
 
 	// set h-blank enable flag

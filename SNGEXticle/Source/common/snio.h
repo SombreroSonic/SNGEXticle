@@ -70,6 +70,7 @@ public:
 	void	WriteSerial(Uint8 uData);
 	Uint8	ReadSerial0();
 	Uint8	ReadSerial1();
+	Bool	HasMultitap() const;
 	void	UpdateJoyPads();
 };
 

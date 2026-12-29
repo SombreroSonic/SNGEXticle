@@ -54,8 +54,8 @@ static void _SNSpcBRRFilter(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilt
 {
 	Int32 iFilter0, iFilter1;
 #if 1 //SNSPCBRR_CLAMP
-	Int32 iMin = -0x4000;
-	Int32 iMax = 0x3FFF;
+	Int32 iMin = -0x8000;
+	Int32 iMax = 0x7FFF;
 #endif
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
@@ -156,8 +156,8 @@ static void _SNSpcBRRFilter_9x(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eF
 static void _SNSpcBRRFilter2(Int32 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x4000;
-	Int32 iMax = 0x3FFF;
+	Int32 iMin = -0x8000;
+	Int32 iMax = 0x7FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];
@@ -196,8 +196,8 @@ static void _SNSpcBRRFilter2(Int32 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 static void _SNSpcBRRFilter3(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x4000;
-	Int32 iMax = 0x3FFF;
+	Int32 iMin = -0x8000;
+	Int32 iMax = 0x7FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];
@@ -236,8 +236,8 @@ static void _SNSpcBRRFilter3(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 static void _SNSpcBRRFilter4(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilterType, Int32 iPrev0, Int32 iPrev1)
 {
 	Int32 iFilter0, iFilter1;
-	Int32 iMin = -0x4000;
-	Int32 iMax = 0x3FFF;
+	Int32 iMin = -0x8000;
+	Int32 iMax = 0x7FFF;
 
 	iFilter0 = _SNSpcDsp_FilterParm[eFilterType][0];
 	iFilter1 = _SNSpcDsp_FilterParm[eFilterType][1];

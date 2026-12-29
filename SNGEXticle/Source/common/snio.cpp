@@ -43,16 +43,19 @@ Uint8 SnesIO::ReadSerial0()
 	return uData;
 }
 
+// if joypads 2,3,4 are all disconnected then assume no multitap is installed
+Bool SnesIO::HasMultitap() const
+{
+	return	m_Input.uPad[2]!=EMUSYS_DEVICE_DISCONNECTED ||
+			m_Input.uPad[3]!=EMUSYS_DEVICE_DISCONNECTED ||
+			m_Input.uPad[4]!=EMUSYS_DEVICE_DISCONNECTED;
+}
+
 Uint8 SnesIO::ReadSerial1()
 {
 	Uint32 uData;
 
-	// if joypads 2,3,4 are all disconnected then assume no multitap is installed
-	if (
-		m_Input.uPad[2]==EMUSYS_DEVICE_DISCONNECTED && 
-		m_Input.uPad[3]==EMUSYS_DEVICE_DISCONNECTED && 
-		m_Input.uPad[4]==EMUSYS_DEVICE_DISCONNECTED
-		)
+	if (!HasMultitap())
 	{
 		// no multitap!
 
@@ -142,18 +145,19 @@ void SnesIO::UpdateJoyPads()
 	WriteSerial(1);
 	WriteSerial(0);
 
+	// JOY1 and JOY3 are the two data lines of port 1, JOY2 and JOY4 those of port 2. The multitap
+	// is in port 2, so nothing is ever on JOY3
 	m_Regs.joy1.w = m_Regs.joyserial[0];
-	m_Regs.joy2.w = m_Regs.joyserial[1];
-
-	// multitap enabled?
-	if (m_Regs.wrio & 0x80)
+	m_Regs.joy3.w = 0;
+	if (HasMultitap() && !(m_Regs.wrio & 0x80))
 	{
-		m_Regs.joy3.w = m_Regs.joyserial[2];
-		m_Regs.joy4.w = m_Regs.joyserial[3];
+		// second pair of the multitap
+		m_Regs.joy2.w = m_Regs.joyserial[3];
+		m_Regs.joy4.w = m_Regs.joyserial[4];
 	} else
 	{
-		m_Regs.joy3.w = m_Regs.joyserial[2];
-		m_Regs.joy4.w = m_Regs.joyserial[3];
+		m_Regs.joy2.w = m_Regs.joyserial[1];
+		m_Regs.joy4.w = m_Regs.joyserial[2];
 	}
 
 	// perform dummy reads

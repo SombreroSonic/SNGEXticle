@@ -389,6 +389,7 @@ static SNPPUColorCalibT _ColorCalib = {0.9f, 15.0f, 0.2f};
 
 static Uint8 *_pRomData;
 static std::string _RomPath, _RomEntryName, _SramPath;
+static std::string _SaveName;		// base name of the game's saves and states
 static std::vector<Uint8> _SavedSram;
 static Bool _bRomLoaded;
 static Bool _bBenchMode;		// battery ram is neither loaded nor saved, so runs are repeatable
@@ -462,6 +463,7 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	const char *pRomName = Path.c_str();
 	Char ZipEntryName[256];
 	ZipEntryName[0] = '\0';
+	Uint32 nZipRoms = 0;
 	if (ZipIsFileName(Path.c_str()) || ZipIsArchive(pData, nBytes))
 	{
 		Uint8 *pExtracted = NULL;
@@ -472,6 +474,7 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 				&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError)
 			: ZipExtractRom(pData, nBytes, _kRomExts, 16 * 1024 * 1024,
 				&pExtracted, &nExtracted, ZipEntryName, sizeof(ZipEntryName), &pZipError);
+		ZipListRomEntries(pData, nBytes, _kRomExts, NULL, 0, NULL, &nZipRoms, NULL);
 		if (!bOk)
 		{
 			free(pData);
@@ -520,7 +523,9 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	if (!_bBenchMode) _ApplyMediaEngine();
 	_RomPath = Path;
 	_RomEntryName = ZipEntryName;
-	_SramPath = _SaveDir() + _BaseName(Path) + (bGb ? ".sav" : ".srm");
+	// an archive with several games: each has its own saves
+	_SaveName = _BaseName(nZipRoms > 1 ? std::string(ZipEntryName) : Path);
+	_SramPath = _SaveDir() + _SaveName + (bGb ? ".sav" : ".srm");
 	_bRomLoaded = TRUE;
 
 	Int32 nSramBytes = _pSystem->GetSRAMBytes();
@@ -544,7 +549,7 @@ static std::string _StatePath(int iSlot)
 {
 	char Ext[8];
 	snprintf(Ext, sizeof(Ext), !_bGb ? ".st%d" : _Gb.IsSgb() ? ".ss%d" : _Gb.IsCgb() ? ".cs%d" : ".gs%d", iSlot);
-	return _SaveDir() + _BaseName(_RomPath) + Ext;
+	return _SaveDir() + _SaveName + Ext;
 }
 
 static Bool _SaveState(int iSlot)
