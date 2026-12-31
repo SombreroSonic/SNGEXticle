@@ -26,6 +26,7 @@ public:
 	void                        SetCPU(SNCpu_t *pCPU) {m_pCPU = pCPU;}
 	void                        SetPPU(SnesPPU *pPPU) {m_pPPU = pPPU;}
 	void                        SetSdd1(class SNSdd1 *pSdd1) {m_pSdd1 = pSdd1; m_uSdd1Active = 0;}
+	void                        SetMsu1(class SNMsu1 *pMsu1) {m_pMsu1 = pMsu1;}
 
 	void                        Reset();
 	void                        SaveState(struct SNStateDMACT *pState);
@@ -51,6 +52,7 @@ private:
 	SNCpu_t	*                   m_pCPU;
 	SnesPPU	*                   m_pPPU;
 	class SNSdd1 *              m_pSdd1;		// S-DD1 decompression chip, if any
+	class SNMsu1 *              m_pMsu1;		// MSU-1 streaming chip, if any
 	Uint8                       m_uSdd1Active;	// channels whose decompression has started
 
 	void                        TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes);

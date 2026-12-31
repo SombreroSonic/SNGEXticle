@@ -229,6 +229,7 @@ int main(int argc, char **argv)
 
 	const char *pRomName = pRomFile;
 	Char ZipEntryName[256];
+	ZipEntryName[0] = '\0';
 	if (ZipIsFileName(pRomFile) || ZipIsArchive(pRomData, nRomBytes))
 	{
 		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
@@ -273,6 +274,7 @@ int main(int argc, char **argv)
 	SNPPUColorCalibrate(&ColorCalib);
 
 	pSystem->SetRom(pRom);
+	if (!bGb && Snes.OpenMsu1(pRomFile, ZipEntryName)) printf("msu1: active\n");
 	if (bGb)
 	{
 		// colour games run on a Color unless told otherwise. Some refuse to run on anything else

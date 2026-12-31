@@ -31,6 +31,13 @@ Bool	Ps2SaveFile(const char *pFileName, const void *pData, Uint32 nBytes);
 Bool	Ps2FileExists(const char *pFileName);
 void	Ps2MakeDir(const char *pDir);
 
+// streaming file access through fileXio (for MSU-1 data/audio files)
+void	*Ps2FileOpenRead(const char *pFileName);
+void	Ps2FileClose(void *pHandle);
+Uint64	Ps2FileSize(void *pHandle);
+Bool	Ps2FileSeek(void *pHandle, Uint64 uOffset);
+Uint32	Ps2FileRead(void *pHandle, void *pBuf, Uint32 nBytes);
+
 // The entries of a folder, without those whose name starts with a dot. FALSE if there is no such folder
 Bool	Ps2ReadDir(const char *pDir, std::vector<Ps2DirEntryT> *pEntries);
 

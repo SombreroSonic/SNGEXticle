@@ -47,6 +47,9 @@ class GbRom;
 // colour sets for games without colour on a Game Boy Color
 #define GBCGB_PALETTES		5
 
+// four-shade palettes for original Game Boy games
+#define GB_SHADES_NUM		8
+
 enum GbModelE
 {
 	GBMODEL_GB,
@@ -514,6 +517,8 @@ public:
 
 	// the screen's four shades, 0xRRGGBB, lightest first
 	void			SetShades(const Uint32 *pRgb);
+	static const Char	*GetShadeName(Int32 iPalette);
+	static const Uint32	*GetShadeColors(Int32 iPalette);
 
 	// which console it is (set before Reset). Returns FALSE if there is not enough memory; it is a
 	// plain Game Boy then

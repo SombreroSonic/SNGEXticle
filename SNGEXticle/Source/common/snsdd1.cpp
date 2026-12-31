@@ -120,7 +120,13 @@ void SNSdd1::MapBanks()
 
 	for (Uint32 uBank = 0xC0; uBank <= 0xFF; uBank++)
 	{
-		Uint32 uOffset = (Uint32)m_uBank[(uBank >> 4) & 3] * 0x100000 + (uBank & 0x0F) * 0x10000;
+		Uint32 uBankIdx = m_uBank[(uBank >> 4) & 3] & 0x0F;
+		// SHVC-LN3B-01 (Star Ocean): 4 MB mask ROM + 2 MB mask ROM; banks 6-7 mirror 4-5
+		if (uBankIdx >= 4 && m_uRomBytes == 0x600000)
+		{
+			uBankIdx = 4 + (uBankIdx & 1);
+		}
+		Uint32 uOffset = uBankIdx * 0x100000 + (uBank & 0x0F) * 0x10000;
 		uOffset %= m_uRomBytes;
 		if (uOffset + 0x10000 > m_uRomBytes) uOffset = 0;
 		SNCPUSetBank(m_pCpu, uBank << 16, 0x10000, (Uint8 *)m_pRom + uOffset, FALSE);

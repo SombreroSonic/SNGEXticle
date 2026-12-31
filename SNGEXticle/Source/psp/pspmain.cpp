@@ -32,6 +32,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 #include <string>
@@ -130,20 +131,10 @@ struct SettingsT
 	int		iSystem;		// ... and page
 	int		iMediaEngine;	// PspMediaEngineE
 	int		bGpuPalette;	// palette lookup of plain lines on the GPU
-	int		iGbColors;		// Game Boy shades: 0..GBCOLORS_NUM-1
+	int		iGbColors;		// Game Boy shades: 0..GB_SHADES_NUM-1
 	int		bSgbBorder;		// show the Super Game Boy's border
 	int		iGbcPalette;	// Game Boy Color: the colours for games that have none
 	int		bGbcScreen;		// ... and colours as on its screen, for games that have their own
-};
-
-#define GBCOLORS_NUM	3
-
-static const char *_GbColorNames[GBCOLORS_NUM] = {"grey", "green", "warm"};
-static const Uint32 _GbColors[GBCOLORS_NUM][4] =
-{
-	{0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000},
-	{0xD2E08C, 0x93B457, 0x47783C, 0x14331E},
-	{0xF4E8CC, 0xC2A982, 0x75604A, 0x261C18},
 };
 
 static SettingsT _Settings =
@@ -262,7 +253,7 @@ static void _LoadSettings()
 	if (_Settings.iScale < 0 || _Settings.iScale >= PSPSCALE_NUM) _Settings.iScale = PSPSCALE_FIT;
 	if (_Settings.iFrameSkip < -1 || _Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
 	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
-	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GBCOLORS_NUM) _Settings.iGbColors = 0;
+	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GB_SHADES_NUM) _Settings.iGbColors = 0;
 	if (_Settings.iGbcPalette < 0 || _Settings.iGbcPalette >= GBCGB_PALETTES) _Settings.iGbcPalette = 0;
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
 	if (_Settings.iSystem < 0 || _Settings.iSystem >= SYSTEM_NUM) _Settings.iSystem = SYSTEM_SNES;
@@ -394,11 +385,59 @@ static std::vector<Uint8> _SavedSram;
 static Bool _bRomLoaded;
 static Bool _bBenchMode;		// battery ram is neither loaded nor saved, so runs are repeatable
 
+// 64-bit sceIo backend so MSU-1 .msu data files can exceed 2 GB on FAT32
+static void *_PspMsuOpen(const char *pPath, void *pUser)
+{
+	(void)pUser;
+	SceUID Fd = sceIoOpen(pPath, PSP_O_RDONLY, 0);
+	return (Fd >= 0) ? (void *)(intptr_t)(Fd + 1) : NULL;
+}
+
+static void _PspMsuClose(void *pHandle, void *pUser)
+{
+	(void)pUser;
+	if (pHandle) sceIoClose((SceUID)((intptr_t)pHandle - 1));
+}
+
+static Uint64 _PspMsuSize(void *pHandle, void *pUser)
+{
+	(void)pUser;
+	if (!pHandle) return 0;
+	SceUID Fd = (SceUID)((intptr_t)pHandle - 1);
+	SceOff iCur = sceIoLseek(Fd, 0, PSP_SEEK_CUR);
+	SceOff iEnd = sceIoLseek(Fd, 0, PSP_SEEK_END);
+	sceIoLseek(Fd, iCur, PSP_SEEK_SET);
+	return (iEnd >= 0) ? (Uint64)iEnd : 0;
+}
+
+static Bool _PspMsuSeek(void *pHandle, Uint64 uOffset, void *pUser)
+{
+	(void)pUser;
+	if (!pHandle) return FALSE;
+	SceUID Fd = (SceUID)((intptr_t)pHandle - 1);
+	return sceIoLseek(Fd, (SceOff)uOffset, PSP_SEEK_SET) >= 0;
+}
+
+static Uint32 _PspMsuRead(void *pHandle, void *pBuf, Uint32 nBytes, void *pUser)
+{
+	(void)pUser;
+	if (!pHandle || !pBuf || nBytes == 0) return 0;
+	SceUID Fd = (SceUID)((intptr_t)pHandle - 1);
+	int nRead = sceIoRead(Fd, pBuf, nBytes);
+	return (nRead > 0) ? (Uint32)nRead : 0;
+}
+
+static const SNMsu1FileOpsT _PspMsu1Ops =
+{
+	_PspMsuOpen, _PspMsuClose, _PspMsuSize, _PspMsuSeek, _PspMsuRead, NULL
+};
+
 static void _InitCore()
 {
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
 	SNSPCSetExecuteFunc(SNSPCExecute_C);
 	SNPPUColorCalibrate(&_ColorCalib);
+	_Snes.SetMsu1FileOps(&_PspMsu1Ops);
 
 	// render straight into the GPU texture (RGBA8 is the PSP's native 32-bit layout)
 	_Surface.Set((Uint8 *)PspVideoGetTexture(), PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W * 4,
@@ -438,7 +477,7 @@ static void _UpdateView()
 static void _ApplyGbColors()
 {
 	// (the same colours in every benchmark)
-	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
+	_Gb.SetShades(GbSystem::GetShadeColors(_bBenchMode ? 0 : _Settings.iGbColors));
 	_Gb.SetPalette(_bBenchMode ? 0 : _Settings.iGbcPalette);
 	_Gb.SetLcdColors(!_bBenchMode && _Settings.bGbcScreen);
 }
@@ -508,6 +547,8 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	// the other console's rom is not needed any more
 	if (bGb) _Rom.Unload(); else _GbRom.Unload();
 	_pSystem->SetRom(_pRom);
+	if (!bGb) _Snes.OpenMsu1(Path.c_str(), ZipEntryName);
+	else _Snes.CloseMsu1();
 	// some games refuse to run on anything but a Color
 	if (bGb && !_bBenchMode && _GbRom.IsColorOnly()) eModel = GBMODEL_GBC;
 	if (!_Gb.SetModel(bGb ? eModel : GBMODEL_GB))
@@ -1095,7 +1136,7 @@ static Bool _RunMenu()
 				{
 					if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
 					else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
-					else _Settings.iGbColors = (_Settings.iGbColors + GBCOLORS_NUM + iStep) % GBCOLORS_NUM;
+					else _Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
 					_ApplyGbColors();
 					_Gb.Present(&_Surface);
 					break;
@@ -1187,7 +1228,7 @@ static Bool _RunMenu()
 			case MENU_GPUPALETTE:
 				if (_bGb && _Gb.HasColors()) snprintf(Line, sizeof(Line), "Colours           %s", _Settings.bGbcScreen ? "as on a Game Boy Color" : "bright");
 				else if (_bGb && _Gb.IsCgb()) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", _GbColorNames[_Settings.iGbColors]);
+				else if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetShadeName(_Settings.iGbColors));
 				else snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU");
 				break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
@@ -1307,7 +1348,15 @@ static void _RunGame()
 		} else
 		{
 			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-			PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
+			if (_Snes.IsMsu1Active() && _Snes.GetMsu1()->IsPlaying())
+			{
+				CMsuMixBuffer MsuMix(_Snes.GetMsu1(), &_MixBuffer, _MixBuffer.m_nFrameSamples);
+				PspMeAudioFrame(&MsuMix, _MixBuffer.m_nFrameSamples);
+				MsuMix.Finish();
+			} else
+			{
+				PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
+			}
 		}
 		uFrame++;
 		nFpsFrames++;
@@ -1534,7 +1583,15 @@ static void _RunBenchmark(const std::string &ListFile)
 			} else
 			{
 				_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-				PspMeAudioFrame(&BenchAudio, BenchAudio.m_nFrameSamples);
+				if (_Snes.IsMsu1Active() && _Snes.GetMsu1()->IsPlaying())
+				{
+					CMsuMixBuffer MsuMix(_Snes.GetMsu1(), &BenchAudio, BenchAudio.m_nFrameSamples);
+					PspMeAudioFrame(&MsuMix, BenchAudio.m_nFrameSamples);
+					MsuMix.Finish();
+				} else
+				{
+					PspMeAudioFrame(&BenchAudio, BenchAudio.m_nFrameSamples);
+				}
 			}
 
 			// the finished frame as the GPU builds it (with GPU palette lookup, the emulator's own

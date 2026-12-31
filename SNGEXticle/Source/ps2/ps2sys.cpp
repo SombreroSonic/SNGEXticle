@@ -17,6 +17,7 @@
 #include <fileXio_rpc.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <malloc.h>
 #include "ps2sys.h"
@@ -123,6 +124,42 @@ Bool Ps2FileExists(const char *pFileName)
 void Ps2MakeDir(const char *pDir)
 {
 	fileXioMkdir(pDir, 0777);
+}
+
+void *Ps2FileOpenRead(const char *pFileName)
+{
+	int iFile = fileXioOpen(pFileName, FIO_O_RDONLY);
+	return (iFile >= 0) ? (void *)(intptr_t)(iFile + 1) : NULL;
+}
+
+void Ps2FileClose(void *pHandle)
+{
+	if (pHandle) fileXioClose((int)((intptr_t)pHandle - 1));
+}
+
+Uint64 Ps2FileSize(void *pHandle)
+{
+	if (!pHandle) return 0;
+	int iFile = (int)((intptr_t)pHandle - 1);
+	s64 iCur = fileXioLseek64(iFile, 0, SEEK_CUR);
+	s64 iEnd = fileXioLseek64(iFile, 0, SEEK_END);
+	if (iCur >= 0) fileXioLseek64(iFile, iCur, SEEK_SET);
+	return (iEnd >= 0) ? (Uint64)iEnd : 0;
+}
+
+Bool Ps2FileSeek(void *pHandle, Uint64 uOffset)
+{
+	if (!pHandle) return FALSE;
+	int iFile = (int)((intptr_t)pHandle - 1);
+	return fileXioLseek64(iFile, (s64)uOffset, SEEK_SET) >= 0;
+}
+
+Uint32 Ps2FileRead(void *pHandle, void *pBuf, Uint32 nBytes)
+{
+	if (!pHandle || !pBuf || nBytes == 0) return 0;
+	int iFile = (int)((intptr_t)pHandle - 1);
+	int nRead = fileXioRead(iFile, pBuf, (int)nBytes);
+	return (nRead > 0) ? (Uint32)nRead : 0;
 }
 
 Bool Ps2ReadDir(const char *pDir, std::vector<Ps2DirEntryT> *pEntries)

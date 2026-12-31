@@ -12,6 +12,7 @@ extern "C" {
 #include "sndma.h"
 #include "snppu.h"
 #include "snsdd1.h"
+#include "snmsu1.h"
 
 #define SNESDMA_DEBUG 0
 
@@ -516,8 +517,15 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 			    break;
 		    case 1:
 		    case 3: // 0
-			    // read data into dma buffer (no increment)
-			    memset(DmaBuffer, SNCPURead8(m_pCPU, pChan->a1tx | (pChan->a1bx << 16)), nBytes);
+			    // MSU-1 fixed-source DMA from $2001 streams sequential bytes from the .msu file
+			    if (m_pMsu1 && pChan->a1tx == 0x2001 && (pChan->a1bx & 0x7F) < 0x40)
+			    {
+			        m_pMsu1->ReadData(DmaBuffer, nBytes);
+			    } else
+			    {
+			        // read data into dma buffer (no increment)
+			        memset(DmaBuffer, SNCPURead8(m_pCPU, pChan->a1tx | (pChan->a1bx << 16)), nBytes);
+			    }
 			    break;
 		    }
 		    PROF_LEAVE("DMAREADMEM");

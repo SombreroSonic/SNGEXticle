@@ -21,6 +21,7 @@ Int32 SnesSystem::GetChipStateSize()
 #endif
 	if (m_pCoproc) nBytes += m_pCoproc->GetStateSize();
 	if (m_bSdd1) nBytes += m_Sdd1.GetStateSize();
+	if (m_bMsu1) nBytes += m_Msu1.GetStateSize();
 	return nBytes;
 }
 
@@ -48,6 +49,11 @@ void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
 			m_Sdd1.SaveState(pChip);
 			pChip += m_Sdd1.GetStateSize();
 		}
+		if (m_bMsu1)
+		{
+			m_Msu1.SaveState(pChip);
+			pChip += m_Msu1.GetStateSize();
+		}
 	}
 }
 
@@ -73,6 +79,11 @@ void SnesSystem::RestoreState(void *pState, Int32 nStateBytes)
 		{
 			m_Sdd1.RestoreState(pChip);
 			pChip += m_Sdd1.GetStateSize();
+		}
+		if (m_bMsu1)
+		{
+			m_Msu1.RestoreState(pChip);
+			pChip += m_Msu1.GetStateSize();
 		}
 	}
 }

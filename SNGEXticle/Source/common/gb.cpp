@@ -17,10 +17,45 @@
 // falling edges of these divider bits clock the timer: TAC selects one
 static const Uint8 _Gb_TimerShift[4] = {10, 4, 6, 8};
 
+// four-shade palettes for monochrome Game Boy games, lightest to darkest (0xRRGGBB)
+static const Char * const _Gb_ShadeNames[GB_SHADES_NUM] =
+{
+	"GB Pocket",
+	"DMG Pea Soup",
+	"Warm Paper",
+	"GB Light",
+	"Cherry Blossom",
+	"Virtual Boy",
+	"Amber CRT",
+	"Ice Blue",
+};
+
+static const Uint32 _Gb_ShadeColors[GB_SHADES_NUM][4] =
+{
+	{0xF8F8F8, 0xB0B0B0, 0x585858, 0x080808},	// GB Pocket (crisp greyscale)
+	{0x9BBC0F, 0x769F22, 0x306230, 0x0F380F},	// DMG Pea Soup
+	{0xF4E8CC, 0xC2A982, 0x75604A, 0x261C18},	// Warm Paper
+	{0xBCECE0, 0x6BC4B8, 0x267B78, 0x0B2B2E},	// GB Light (teal)
+	{0xFFE8EE, 0xEFA0B8, 0xAD4D6E, 0x361422},	// Cherry Blossom
+	{0xFF1A1A, 0xA80000, 0x520000, 0x000000},	// Virtual Boy (red/black)
+	{0xFFE082, 0xE09624, 0x8A4608, 0x1E0C02},	// Amber CRT
+	{0xDCEEFF, 0x7EB0E8, 0x325E9E, 0x0C1A36},	// Ice Blue
+};
+
+const Char *GbSystem::GetShadeName(Int32 iPalette)
+{
+	if (iPalette < 0 || iPalette >= GB_SHADES_NUM) iPalette = 0;
+	return _Gb_ShadeNames[iPalette];
+}
+
+const Uint32 *GbSystem::GetShadeColors(Int32 iPalette)
+{
+	if (iPalette < 0 || iPalette >= GB_SHADES_NUM) iPalette = 0;
+	return _Gb_ShadeColors[iPalette];
+}
+
 GbSystem::GbSystem()
 {
-	static const Uint32 _Grey[4] = {0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000};
-
 	m_pRom = NULL;
 	m_pRam = NULL;
 	m_uRamBytes = 0;
@@ -40,7 +75,7 @@ GbSystem::GbSystem()
 	memset(m_Delta, 0, sizeof(m_Delta));
 	memset(m_pRead, 0, sizeof(m_pRead));
 	memset(m_pWrite, 0, sizeof(m_pWrite));
-	SetShades(_Grey);
+	SetShades(_Gb_ShadeColors[0]);
 	CgbUpdate();
 }
 

@@ -30,6 +30,7 @@ extern "C" {
 #include "snsa1.h"
 #include "snsdd1.h"
 #include "snobc1.h"
+#include "snmsu1.h"
 
 // a cartridge with registers of its own at $6000-$7FFF in banks $00-$3F and $80-$BF
 class ISnesPort
@@ -89,6 +90,13 @@ public:
 	virtual char *GetString(StringE eString);
     virtual Uint32 GetSampleRate() {return 32000;}
 
+    // MSU-1 data/audio streaming (active when <base>.msu or <base>-N.pcm exists)
+    void    SetMsu1FileOps(const SNMsu1FileOpsT *pOps) {m_Msu1.SetFileOps(pOps);}
+    Bool    OpenMsu1(const char *pRomPath, const char *pEntryName = NULL);
+    void    CloseMsu1();
+    Bool    IsMsu1Active() const {return m_bMsu1;}
+    SNMsu1  *GetMsu1() {return &m_Msu1;}
+
     static Char *GetRegName(Uint32 uAddr);
 
 
@@ -125,6 +133,8 @@ private:
 	SNSdd1		m_Sdd1;
 	Bool		m_bObc1;
 	SNObc1		m_Obc1;
+	Bool		m_bMsu1;
+	SNMsu1		m_Msu1;
 
 	SnesRom		*m_pRom;
 	ISnesPort	*m_pPort;

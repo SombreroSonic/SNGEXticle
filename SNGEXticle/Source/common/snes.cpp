@@ -126,6 +126,11 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 
 	uAddr &= 0xFFFF;
 
+	if (uAddr < 0x2008 && pSnes->m_bMsu1)
+	{
+		return pSnes->m_Msu1.ReadIO(uAddr);
+	}
+
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
 		if (uAddr >= 0x3000 && uAddr < 0x3800 && pSnes->m_pCoproc == &pSnes->m_Sa1)
@@ -260,6 +265,12 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
 	uAddr &= 0xFFFF;
+
+	if (uAddr < 0x2008 && pSnes->m_bMsu1)
+	{
+		pSnes->m_Msu1.WriteIO(uAddr, uData);
+		return;
+	}
 
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
@@ -806,8 +817,10 @@ SnesSystem::SnesSystem()
 	m_DMAC.SetCPU(&m_Cpu);
 	m_DMAC.SetPPU(&m_PPU);
 	m_DMAC.SetSdd1(NULL);
+	m_DMAC.SetMsu1(NULL);
 	m_bSdd1 = FALSE;
 	m_bObc1 = FALSE;
+	m_bMsu1 = FALSE;
 
 	// setup ppu
 	SetPPURender(NULL);
@@ -878,6 +891,10 @@ void SnesSystem::ResetChips()
 	{
 		m_Sdd1.Reset();
 	}
+	if (m_bMsu1)
+	{
+		m_Msu1.Reset();
+	}
 
 #if CODE_DEBUG
 	memset(_CPUHackMem, 0, sizeof(_CPUHackMem));
@@ -911,7 +928,10 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	m_pPort = NULL;
 	m_bSdd1 = FALSE;
 	m_bObc1 = FALSE;
+	m_bMsu1 = FALSE;
 	m_DMAC.SetSdd1(NULL);
+	m_DMAC.SetMsu1(NULL);
+	m_Msu1.Close();
 	// set rom
 	m_pRom = pRom;
 
@@ -1358,9 +1378,17 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	SNSpcTimerSync(&m_SpcIO.m_Regs.spc_timer[1], SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_TOTAL));
 	SNSpcTimerSync(&m_SpcIO.m_Regs.spc_timer[2], SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_TOTAL));
 
-	// mix non-deterministic mixer
+	// mix non-deterministic mixer (adding MSU-1 CD audio when active)
 	PROF_ENTER("SNSpcDspUpdate");
-	m_SpcDspMixer.Mix(pSound);
+	if (m_bMsu1 && m_Msu1.IsPlaying() && pSound)
+	{
+		CMsuMixBuffer MsuMix(&m_Msu1, pSound);
+		m_SpcDspMixer.Mix(&MsuMix);
+		MsuMix.Finish();
+	} else
+	{
+		m_SpcDspMixer.Mix(pSound);
+	}
 	PROF_LEAVE("SNSpcDspUpdate");
 
 	// ensure that all queued registers have been committed 
@@ -1389,6 +1417,20 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	m_uFrame++;
 }
 
+
+Bool SnesSystem::OpenMsu1(const char *pRomPath, const char *pEntryName)
+{
+	m_bMsu1 = m_Msu1.Open(pRomPath, pEntryName);
+	m_DMAC.SetMsu1(m_bMsu1 ? &m_Msu1 : NULL);
+	return m_bMsu1;
+}
+
+void SnesSystem::CloseMsu1()
+{
+	m_Msu1.Close();
+	m_bMsu1 = FALSE;
+	m_DMAC.SetMsu1(NULL);
+}
 
 Int32 SnesSystem::GetSRAMBytes()
 {

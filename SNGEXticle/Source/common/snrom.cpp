@@ -570,7 +570,8 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 			// cart mapping found in hi-rom
 			m_eMapping = SNROM_MAPPING_HIROM;
 		} else
-		if (_SNRomIsPlausibleCartInfo(GetCartInfo(32704), 0x20))
+		if (_SNRomIsPlausibleCartInfo(GetCartInfo(32704), 0x20) ||
+			_SNRomIsPlausibleCartInfo(GetCartInfo(32704), 0x22))
 		{
 			pCartInfo = GetCartInfo(32704);
 			m_eMapping = SNROM_MAPPING_LOROM;

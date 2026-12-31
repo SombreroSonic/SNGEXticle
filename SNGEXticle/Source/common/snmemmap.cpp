@@ -371,6 +371,18 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 			}
 			if (uFlags & SNROM_FLAG_SDD1)
 			{
+				// 00-3f/80-bf:6000-7fff mirror SRAM on S-DD1 boards that have it (Star Ocean)
+				if (m_uSramSize >= 0x2000)
+				{
+					Uint32 uMapSize = (m_uSramSize <= 0x2000) ? m_uSramSize : 0x2000;
+					for (Uint32 uBank = 0; uBank < 0x100; uBank++)
+					{
+						if ((uBank & 0x7F) < 0x40)
+						{
+							SNCPUSetBank(&m_Cpu, (uBank << 16) | 0x6000, uMapSize, m_SRam, TRUE);
+						}
+					}
+				}
 				// banks c0-ff are four switchable 1MB windows of the rom
 				m_Sdd1.SetMemory(m_pRom->GetData(), m_pRom->GetBytes(), &m_Cpu);
 				m_DMAC.SetSdd1(&m_Sdd1);

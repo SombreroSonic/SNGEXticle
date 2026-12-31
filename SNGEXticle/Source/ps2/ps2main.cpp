@@ -110,20 +110,10 @@ struct SettingsT
 	int		iSlot;
 	char	Dir[SYSTEM_NUM][256];	// the rom browser's folders
 	int		iSystem;		// ... and page
-	int		iGbColors;		// Game Boy shades: 0..GBCOLORS_NUM-1
+	int		iGbColors;		// Game Boy shades: 0..GB_SHADES_NUM-1
 	int		bSgbBorder;		// show the Super Game Boy's border
 	int		iGbcPalette;	// Game Boy Color: the colours for games that have none
 	int		bGbcScreen;		// ... and colours as on its screen, for games that have their own
-};
-
-#define GBCOLORS_NUM	3
-
-static const char *_GbColorNames[GBCOLORS_NUM] = {"grey", "green", "warm"};
-static const Uint32 _GbColors[GBCOLORS_NUM][4] =
-{
-	{0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000},
-	{0xD2E08C, 0x93B457, 0x47783C, 0x14331E},
-	{0xF4E8CC, 0xC2A982, 0x75604A, 0x261C18},
 };
 
 static SettingsT _Settings =
@@ -178,7 +168,7 @@ static const SettingT _SettingList[] =
 	{"vsync",		&_Settings.bVsync,		0, 1},
 	{"analog",		&_Settings.bAnalog,		0, 1},
 	{"slot",		&_Settings.iSlot,		0, 9},
-	{"gbcolors",	&_Settings.iGbColors,	0, GBCOLORS_NUM - 1},
+	{"gbcolors",	&_Settings.iGbColors,	0, GB_SHADES_NUM - 1},
 	{"sgbborder",	&_Settings.bSgbBorder,	0, 1},
 	{"gbcpalette",	&_Settings.iGbcPalette,	0, GBCGB_PALETTES - 1},
 	{"gbcscreen",	&_Settings.bGbcScreen,	0, 1},
@@ -327,11 +317,23 @@ static std::vector<Uint8> _SavedSram;
 static Bool _bRomLoaded;
 static Bool _bBenchMode;		// battery ram is neither loaded nor saved, so runs are repeatable
 
+static void *_Ps2MsuOpen(const char *pPath, void *pUser) { (void)pUser; return Ps2FileOpenRead(pPath); }
+static void _Ps2MsuClose(void *pHandle, void *pUser) { (void)pUser; Ps2FileClose(pHandle); }
+static Uint64 _Ps2MsuSize(void *pHandle, void *pUser) { (void)pUser; return Ps2FileSize(pHandle); }
+static Bool _Ps2MsuSeek(void *pHandle, Uint64 uOffset, void *pUser) { (void)pUser; return Ps2FileSeek(pHandle, uOffset); }
+static Uint32 _Ps2MsuRead(void *pHandle, void *pBuf, Uint32 nBytes, void *pUser) { (void)pUser; return Ps2FileRead(pHandle, pBuf, nBytes); }
+
+static const SNMsu1FileOpsT _Ps2Msu1Ops =
+{
+	_Ps2MsuOpen, _Ps2MsuClose, _Ps2MsuSize, _Ps2MsuSeek, _Ps2MsuRead, NULL
+};
+
 static void _InitCore()
 {
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
 	SNSPCSetExecuteFunc(SNSPCExecute_C);
 	SNPPUColorCalibrate(&_ColorCalib);
+	_Snes.SetMsu1FileOps(&_Ps2Msu1Ops);
 
 	// render straight into the texture (RGBA8 is the GS's native 32-bit layout)
 	_Surface.Set((Uint8 *)Ps2VideoGetTexture(), PS2VIDEO_TEX_W, PS2VIDEO_TEX_H, PS2VIDEO_TEX_W * 4,
@@ -381,7 +383,7 @@ static void _UpdateView()
 static void _ApplyGbColors()
 {
 	// (the same colours in every benchmark)
-	_Gb.SetShades(_GbColors[_bBenchMode ? 0 : _Settings.iGbColors]);
+	_Gb.SetShades(GbSystem::GetShadeColors(_bBenchMode ? 0 : _Settings.iGbColors));
 	_Gb.SetPalette(_bBenchMode ? 0 : _Settings.iGbcPalette);
 	_Gb.SetLcdColors(!_bBenchMode && _Settings.bGbcScreen);
 }
@@ -451,6 +453,8 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	// the other console's rom is not needed any more
 	if (bGb) _Rom.Unload(); else _GbRom.Unload();
 	_pSystem->SetRom(_pRom);
+	if (!bGb) _Snes.OpenMsu1(Path.c_str(), ZipEntryName);
+	else _Snes.CloseMsu1();
 	// some games refuse to run on anything but a Color
 	if (bGb && !_bBenchMode && _GbRom.IsColorOnly()) eModel = GBMODEL_GBC;
 	if (!_Gb.SetModel(bGb ? eModel : GBMODEL_GB))
@@ -623,26 +627,48 @@ static void _DrawNotice(const char *pText)
 	_BeginUiFrame(FALSE);
 	_DrawBox(90, 198, 460, 84, COLOR_PANEL, COLOR_TITLE);
 	Ps2VideoFillRect(92, 200, 456, 4, COLOR_TITLE);
-	_TextCenterEx(PS2VIDEO_W / 2, 232, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_TITLE, pText, TRUE);
+	_TextCenterEx(PS2VIDEO_W / 2, 233, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, COLOR_TITLE, pText, TRUE);
 	_EndUiFrame();
 }
 
 static void _MessageBox(const char *pText, Uint32 uColor)
 {
+	// Word-wrap across up to two centered lines so full error strings remain readable
+	std::string Msg = pText ? pText : "";
+	std::string Line1, Line2;
+	const size_t uMaxLine = 38;
+	if (Msg.size() <= uMaxLine)
+	{
+		Line1 = Msg;
+	} else
+	{
+		size_t uSplit = Msg.rfind(' ', uMaxLine);
+		if (uSplit == std::string::npos || uSplit == 0) uSplit = uMaxLine;
+		Line1 = Msg.substr(0, uSplit);
+		while (uSplit < Msg.size() && Msg[uSplit] == ' ') uSplit++;
+		Line2 = Msg.substr(uSplit);
+		if (Line2.size() > uMaxLine) Line2 = Line2.substr(0, uMaxLine - 3) + "...";
+	}
+
 	// shown until a button is pressed
 	_ReadButtons(NULL);
 	for (;;)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
 		_BeginUiFrame(TRUE);
-		_DrawBox(70, 174, 500, 132, COLOR_PANEL, uColor, 0x78);
-		Ps2VideoFillRect(72, 176, 496, 36, COLOR_HEADER);
-		Ps2VideoFillRect(72, 212, 496, 2, uColor);
-		_TextCenterEx(PS2VIDEO_W / 2, 185, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, uColor, "Notice", TRUE);
-		std::string Msg = pText ? pText : "";
-		if (Msg.size() > 38) Msg = Msg.substr(0, 35) + "...";
-		_TextCenter(PS2VIDEO_W / 2, 232, COLOR_TEXT, Msg.c_str());
-		_TextCenter(PS2VIDEO_W / 2, 270, COLOR_DIM, "Press any button");
+		_DrawBox(70, 168, 500, 144, COLOR_PANEL, uColor, 0x78);
+		Ps2VideoFillRect(72, 170, 496, 36, COLOR_HEADER);
+		Ps2VideoFillRect(72, 206, 496, 2, uColor);
+		_TextCenterEx(PS2VIDEO_W / 2, 179, PS2VIDEO_TITLE_W, PS2VIDEO_TITLE_H, uColor, "Notice", TRUE);
+		if (Line2.empty())
+		{
+			_TextCenter(PS2VIDEO_W / 2, 230, COLOR_TEXT, Line1.c_str());
+		} else
+		{
+			_TextCenter(PS2VIDEO_W / 2, 220, COLOR_TEXT, Line1.c_str());
+			_TextCenter(PS2VIDEO_W / 2, 242, COLOR_TEXT, Line2.c_str());
+		}
+		_TextCenter(PS2VIDEO_W / 2, 276, COLOR_DIM, "Press any button");
 		_EndUiFrame();
 		if (uPressed) break;
 	}
@@ -1203,6 +1229,7 @@ static Bool _RunMenu()
 		{
 			_iTab = (_iTab + ((uPressed & PS2BTN_R1) ? 1 : MENUTAB_NUM - 1)) % MENUTAB_NUM;
 			_iRow = 0;
+			Status[0] = '\0';
 			continue;
 		}
 		if (uPressed & PS2BTN_UP)    _iRow = (_iRow + nTabItems - 1) % nTabItems;
@@ -1275,7 +1302,7 @@ static Bool _RunMenu()
 			case MENU_GBCOLORS:
 				if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
 				else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
-				else _Settings.iGbColors = (_Settings.iGbColors + GBCOLORS_NUM + iStep) % GBCOLORS_NUM;
+				else _Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
 				_ApplyGbColors();
 				_Gb.Present(&_Surface);
 				Ps2VideoUpload();
@@ -1370,7 +1397,7 @@ static Bool _RunMenu()
 				pLabel = _Gb.HasColors() ? "Colours" : "Game Boy colours";
 				if (_Gb.HasColors()) snprintf(Value, sizeof(Value), "< %s >", _Settings.bGbcScreen ? "LCD accurate" : "Bright");
 				else if (_Gb.IsCgb()) snprintf(Value, sizeof(Value), "< %s >", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else snprintf(Value, sizeof(Value), "< %s >", _GbColorNames[_Settings.iGbColors]);
+				else snprintf(Value, sizeof(Value), "< %s >", GbSystem::GetShadeName(_Settings.iGbColors));
 				break;
 			case MENU_RESET:     pLabel = "Reset game"; break;
 			case MENU_LOADROM:   pLabel = "Load another ROM"; break;

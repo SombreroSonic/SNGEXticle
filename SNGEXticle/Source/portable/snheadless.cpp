@@ -202,6 +202,7 @@ int main(int argc, char **argv)
 	std::vector<InputEventT> Inputs;
 	Bool bSerial = FALSE, bRegs = FALSE, bRawColors = FALSE;
 	GbModelE eModel = GBMODEL_GB;
+	int iGbPalette = 0;
 	unsigned uPeekAddr = 0, uPeekBytes = 0;
 	Uint32 uUnixTime = 0;
 	int i, iArg = 2;
@@ -229,6 +230,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--rawcolors")) bRawColors = TRUE;
 		else if (!strcmp(argv[i], "--sgb")) eModel = GBMODEL_SGB;
 		else if (!strcmp(argv[i], "--gbc")) eModel = GBMODEL_GBC;
+		else if (!strcmp(argv[i], "--gbpalette") && i + 1 < argc) iGbPalette = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--peek") && i + 1 < argc)
 		{
 			if (sscanf(argv[++i], "%x,%x", &uPeekAddr, &uPeekBytes) != 2)
@@ -292,6 +294,7 @@ int main(int argc, char **argv)
 
 	const char *pRomName = pRomFile;
 	Char ZipEntryName[256];
+	ZipEntryName[0] = '\0';
 	if (ZipIsFileName(pRomFile) || ZipIsArchive(pRomData, nRomBytes))
 	{
 		static const Char * const kRomExts[] = {"sfc", "smc", "swc", "fig", "bin", "gb", "gbc", "sgb", NULL};
@@ -347,9 +350,11 @@ int main(int argc, char **argv)
 	}
 
 	pSystem->SetRom(pRom);
+	if (!bGb && Snes.OpenMsu1(pRomFile, ZipEntryName)) printf("msu1: active\n");
 	Gb.SetUnixTime(uUnixTime);		// repeatable runs
 	if (bSerial) Gb.SetSerialFunc(_PrintSerial);
 	Gb.SetModel(eModel);
+	Gb.SetShades(GbSystem::GetShadeColors(iGbPalette));
 	pSystem->Reset();
 	printf("title: %.21s\n", pRom->GetRomTitle() ? pRom->GetRomTitle() : "?");
 
