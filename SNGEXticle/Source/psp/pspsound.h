@@ -22,6 +22,9 @@ void	PspSoundFlush();
 
 void	PspSoundSetEnabled(Bool bEnabled);
 
+// plays the embedded menu navigation click (works even when game audio is paused)
+void	PspSoundPlayMenuSfx();
+
 // mix buffer handed to the emulator; it writes straight into the ring buffer
 class CPspMixBuffer : public CMixBuffer
 {

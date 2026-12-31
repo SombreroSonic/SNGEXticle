@@ -10,6 +10,7 @@
 #include <pspkernel.h>
 #include <pspaudio.h>
 #include "pspsound.h"
+#include "pspmenusfx.h"
 
 #define RING_FRAMES		8192				// power of two, ~256ms
 #define RING_MASK		(RING_FRAMES - 1)
@@ -18,8 +19,16 @@
 static Uint32 _Ring[RING_FRAMES];			// packed stereo frames (left in the low half)
 static volatile Uint32 _uWrite, _uRead;
 static volatile Bool _bRunning, _bEnabled = TRUE;
+static volatile Int32 _iSfxPos = -1;
 static SceUID _ThreadId = -1;
 static Bool _bHaveChannel;
+
+static inline Int16 _Clamp16(Int32 iVal)
+{
+	if (iVal > 32767) return 32767;
+	if (iVal < -32768) return -32768;
+	return (Int16)iVal;
+}
 
 static int _SoundThread(SceSize args, void *argp)
 {
@@ -48,6 +57,22 @@ static int _SoundThread(SceSize args, void *argp)
 		if (uAvail > 0) uLast = pOut[uAvail - 1];
 		if (!_bEnabled) uLast = 0;
 		for (; i < CHUNK_FRAMES; i++) pOut[i] = uLast;
+
+		// overlay one-shot menu navigation click (plays even while game audio is paused)
+		Int32 iSfxStart = _iSfxPos;
+		if (iSfxStart >= 0)
+		{
+			Int32 iSfx = iSfxStart;
+			for (i = 0; i < CHUNK_FRAMES && iSfx < PSP_MENUSFX_FRAMES; i++, iSfx++)
+			{
+				Int32 iClick = (Int32)g_PspMenuSfx[iSfx];
+				Int16 iL = _Clamp16((Int16)(pOut[i] & 0xFFFF) + iClick);
+				Int16 iR = _Clamp16((Int16)(pOut[i] >> 16) + iClick);
+				pOut[i] = (Uint16)iL | ((Uint32)(Uint16)iR << 16);
+			}
+			// only commit if PspSoundPlayMenuSfx() didn't restart us mid-chunk
+			if (_iSfxPos == iSfxStart) _iSfxPos = (iSfx < PSP_MENUSFX_FRAMES) ? iSfx : -1;
+		}
 
 		sceKernelDcacheWritebackRange(pOut, sizeof(Chunk[0]));
 		sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, pOut);
@@ -98,6 +123,12 @@ void PspSoundFlush()
 void PspSoundSetEnabled(Bool bEnabled)
 {
 	_bEnabled = bEnabled;
+}
+
+void PspSoundPlayMenuSfx()
+{
+	if (!_bHaveChannel) return;
+	_iSfxPos = 0;
 }
 
 static inline void _Push(Uint32 uFrame)

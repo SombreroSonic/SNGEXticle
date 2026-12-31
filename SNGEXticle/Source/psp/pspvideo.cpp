@@ -318,9 +318,45 @@ const Uint32 *PspVideoReadFrame(Int32 iLines)
 	return (const Uint32 *)(0x44000000 + COMPOSE_OFFSET);
 }
 
-void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
+void PspVideoFitSourceRect(Int32 iBoxX, Int32 iBoxY, Int32 iBoxW, Int32 iBoxH, PspScaleE eScale,
+	Int32 *piX, Int32 *piY, Int32 *piW, Int32 *piH)
 {
-	Int32 iX, iY, iW, iH, iSlice, iLines = _iSrcY + _iSrcH;
+	Int32 iW = iBoxW, iH = iBoxH;
+	if (eScale == PSPSCALE_FULL)
+	{
+		iW = iBoxW;
+		iH = iBoxH;
+	} else if (eScale == PSPSCALE_ASPECT)
+	{
+		iW = (iBoxH * 4 + 1) / 3;
+		iH = iBoxH;
+		if (iW > iBoxW)
+		{
+			iW = iBoxW;
+			iH = (iBoxW * 3 + 2) / 4;
+		}
+	} else
+	{
+		// square pixels (1x or Fit scaled to fit the bounding box)
+		iW = (iBoxH * _iSrcW + _iSrcH / 2) / _iSrcH;
+		iH = iBoxH;
+		if (iW > iBoxW)
+		{
+			iW = iBoxW;
+			iH = (iBoxW * _iSrcH + _iSrcW / 2) / _iSrcW;
+		}
+	}
+	if (iW < 1) iW = 1;
+	if (iH < 1) iH = 1;
+	*piX = iBoxX + (iBoxW - iW) / 2;
+	*piY = iBoxY + (iBoxH - iH) / 2;
+	*piW = iW;
+	*piH = iH;
+}
+
+void PspVideoDrawFrameInRect(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Bool bFilter, Bool bDim)
+{
+	Int32 iSlice, iLines = _iSrcY + _iSrcH;
 
 	PspMeBlendFinish();
 	if (_iSrcX > 0)
@@ -329,7 +365,6 @@ void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
 		iLines++;
 	}
 	_WritebackFrame(iLines);
-	_GetRect(eScale, &iX, &iY, &iW, &iH);
 
 	sceGuStart(GU_DIRECT, _GuList);
 	if (_Lines.bAny8) _Compose(iLines);
@@ -380,6 +415,13 @@ void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
 
 	sceGuDisable(GU_TEXTURE_2D);
 	sceGuFinish();
+}
+
+void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
+{
+	Int32 iX, iY, iW, iH;
+	_GetRect(eScale, &iX, &iY, &iW, &iH);
+	PspVideoDrawFrameInRect(iX, iY, iW, iH, bFilter, bDim);
 }
 
 void PspVideoClear(Uint32 uColor)

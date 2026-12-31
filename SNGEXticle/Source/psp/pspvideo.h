@@ -52,6 +52,13 @@ const Uint32 *PspVideoReadFrame(Int32 iLines);
 // bDim darkens it (used as the menu background)
 void	PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim);
 
+// clears the back buffer and draws the emulator frame into a specific rectangle (used for the corner preview in the pause menu)
+void	PspVideoDrawFrameInRect(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Bool bFilter, Bool bDim);
+
+// returns the aspect-correct rectangle for the current source image inside a bounding box
+void	PspVideoFitSourceRect(Int32 iBoxX, Int32 iBoxY, Int32 iBoxW, Int32 iBoxH, PspScaleE eScale,
+			Int32 *piX, Int32 *piY, Int32 *piW, Int32 *piH);
+
 // clears the back buffer
 void	PspVideoClear(Uint32 uColor);
 

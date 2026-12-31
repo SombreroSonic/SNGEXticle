@@ -81,16 +81,76 @@ PSP_MAIN_THREAD_STACK_SIZE_KB(256);
 #define PAD_L		0x0020
 #define PAD_R		0x0010
 
-#define MENU_COMBO	(PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT)
+// menu colour themes (0 = SNES Classic default)
+enum MenuThemeE
+{
+	MTHEME_SNES,
+	MTHEME_AMBER,
+	MTHEME_GBLIGHT,
+	MTHEME_PHOSPHOR,
+	MTHEME_SYNTHWAVE,
+	MTHEME_CLASSIC,
+	MTHEME_FOLLOW_GB,
+	MTHEME_GBPOCKET,
+	MTHEME_DMG,
+	MTHEME_WARM,
+	MTHEME_CHERRY,
+	MTHEME_VBOY,
+	MTHEME_ICEBLUE,
 
-// menu colours
-#define COLOR_TEXT		PSPRGB(220, 220, 220)
-#define COLOR_DIM		PSPRGB(120, 120, 130)
-#define COLOR_HILITE	PSPRGB(255, 210,  80)
-#define COLOR_TITLE		PSPRGB(120, 180, 255)
-#define COLOR_PANEL		PSPRGB( 16,  20,  40)
-#define COLOR_GOOD		PSPRGB(120, 230, 120)
-#define COLOR_BAD		PSPRGB(255, 100, 100)
+	MENU_THEME_NUM
+};
+
+#define MENU_THEME_DEFAULT	MTHEME_SNES
+#define MENU_THEME_FOLLOW	MTHEME_FOLLOW_GB
+
+#define MENU_COMBO_NUM		5
+#define MENU_PREVIEW_LIVE	0
+#define MENU_PREVIEW_DIM	1
+#define MENU_PREVIEW_OFF	2
+#define MENU_PREVIEW_NUM	3
+
+struct MenuThemeT
+{
+	Uint32	uBg;
+	Uint32	uPanel;
+	Uint32	uSlotBg;
+	Uint32	uDivider;
+	Uint32	uBorder;
+	Uint32	uDim;
+	Uint32	uText;
+	Uint32	uHilite;
+	Uint32	uTitle;
+	Uint32	uGood;
+	Uint32	uBad;
+};
+
+static MenuThemeT _Theme =
+{
+	PSPRGB(0x18, 0x17, 0x1C),	// SNES Classic default
+	PSPRGB(0x22, 0x20, 0x2A),
+	PSPRGB(0x3A, 0x33, 0x52),
+	PSPRGB(0x4C, 0x45, 0x62),
+	PSPRGB(0x84, 0x71, 0xC6),
+	PSPRGB(0x9D, 0x97, 0xB0),
+	PSPRGB(0xEA, 0xE8, 0xF0),
+	PSPRGB(0xFF, 0xD8, 0x66),
+	PSPRGB(0xB5, 0xA3, 0xFF),
+	PSPRGB(120, 230, 128),
+	PSPRGB(255, 104, 104),
+};
+
+#define COLOR_BG		(_Theme.uBg)
+#define COLOR_TEXT		(_Theme.uText)
+#define COLOR_DIM		(_Theme.uDim)
+#define COLOR_HILITE	(_Theme.uHilite)
+#define COLOR_TITLE		(_Theme.uTitle)
+#define COLOR_PANEL		(_Theme.uPanel)
+#define COLOR_BORDER	(_Theme.uBorder)
+#define COLOR_DIVIDER	(_Theme.uDivider)
+#define COLOR_SLOT_BG	(_Theme.uSlotBg)
+#define COLOR_GOOD		(_Theme.uGood)
+#define COLOR_BAD		(_Theme.uBad)
 
 //
 // settings
@@ -135,12 +195,151 @@ struct SettingsT
 	int		bSgbBorder;		// show the Super Game Boy's border
 	int		iGbcPalette;	// Game Boy Color: the colours for games that have none
 	int		bGbcScreen;		// ... and colours as on its screen, for games that have their own
+	int		iMenuTheme;		// 0=Default, 1=Follow GB, 2..=GB shade palette
+	int		bSwapXO;		// 0=X OK / O Back, 1=O OK / X Back
+	int		iMenuCombo;		// 0..MENU_COMBO_NUM-1
+	int		bConfirmPopups;	// 1=show confirm popups on Load/Delete/Reset/Exit
+	int		iMenuPreview;	// 0=Live, 1=Dimmed, 2=Off
+	int		bShowBattery;	// 1=show Battery[...] in menu footer
+	int		bMenuSound;		// 1=play click sound when navigating menus
 };
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1, 0, 1
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1, 0, 1,
+	MENU_THEME_DEFAULT, 0, 0, 1, MENU_PREVIEW_LIVE, 1, 1
 };
+
+static Uint32 _BlendRgb(Uint32 uA, Uint32 uB, Uint32 uPctB)
+{
+	Uint32 uPctA = 100 - uPctB;
+	Uint32 r = (((uA >> 16) & 0xFF) * uPctA + ((uB >> 16) & 0xFF) * uPctB) / 100;
+	Uint32 g = (((uA >>  8) & 0xFF) * uPctA + ((uB >>  8) & 0xFF) * uPctB) / 100;
+	Uint32 b = (((uA >>  0) & 0xFF) * uPctA + ((uB >>  0) & 0xFF) * uPctB) / 100;
+	return PSPRGB(r, g, b);
+}
+
+static Uint32 _ScaleRgb(Uint32 uRgb, Uint32 uPct)
+{
+	Uint32 r = (((uRgb >> 16) & 0xFF) * uPct) / 100;
+	Uint32 g = (((uRgb >>  8) & 0xFF) * uPct) / 100;
+	Uint32 b = (((uRgb >>  0) & 0xFF) * uPct) / 100;
+	return PSPRGB(r, g, b);
+}
+
+static const char * const _MenuThemeNames[MENU_THEME_NUM] =
+{
+	"SNES Classic",
+	"Amber CRT",
+	"GB Light (Teal)",
+	"Phosphor",
+	"Synthwave",
+	"Classic Black",
+	"Follow GB",
+	"GB Pocket",
+	"DMG Pea Soup",
+	"Warm Paper",
+	"Cherry Blossom",
+	"Virtual Boy",
+	"Ice Blue",
+};
+
+// Maps the non-custom GB-palette menu themes to gb.cpp's shade palette indices (or -1).
+static Int32 _ThemeToGbPalette(Int32 iTheme)
+{
+	switch (iTheme)
+	{
+	case MTHEME_FOLLOW_GB: return _Settings.iGbColors;
+	case MTHEME_GBPOCKET:  return 0;
+	case MTHEME_DMG:       return 1;
+	case MTHEME_WARM:      return 2;
+	case MTHEME_CHERRY:    return 4;
+	case MTHEME_VBOY:      return 5;
+	case MTHEME_ICEBLUE:   return 7;
+	default:               return -1;
+	}
+}
+
+static const char *_MenuThemeName(Int32 iTheme)
+{
+	if (iTheme < 0 || iTheme >= MENU_THEME_NUM) iTheme = MENU_THEME_DEFAULT;
+	return _MenuThemeNames[iTheme];
+}
+
+static void _UpdateTheme()
+{
+	switch (_Settings.iMenuTheme)
+	{
+	case MTHEME_SNES:
+		_Theme = { PSPRGB(0x18,0x17,0x1C), PSPRGB(0x22,0x20,0x2A), PSPRGB(0x3A,0x33,0x52), PSPRGB(0x4C,0x45,0x62),
+			PSPRGB(0x84,0x71,0xC6), PSPRGB(0x9D,0x97,0xB0), PSPRGB(0xEA,0xE8,0xF0), PSPRGB(0xFF,0xD8,0x66),
+			PSPRGB(0xB5,0xA3,0xFF), PSPRGB(120,230,128), PSPRGB(255,104,104) };
+		return;
+	case MTHEME_AMBER:
+		_Theme = { PSPRGB(0x0E,0x09,0x04), PSPRGB(0x18,0x10,0x06), PSPRGB(0x36,0x20,0x08), PSPRGB(0x4A,0x2B,0x0A),
+			PSPRGB(0xD8,0x8A,0x24), PSPRGB(0xA8,0x72,0x2C), PSPRGB(0xFF,0xD4,0x66), PSPRGB(0xFF,0xF0,0xA8),
+			PSPRGB(0xFF,0xAA,0x33), PSPRGB(120,230,128), PSPRGB(255,104,104) };
+		return;
+	case MTHEME_GBLIGHT:
+		_Theme = { PSPRGB(0x06,0x18,0x1C), PSPRGB(0x0A,0x24,0x29), PSPRGB(0x12,0x3C,0x42), PSPRGB(0x1B,0x52,0x58),
+			PSPRGB(0x4E,0xCB,0xC4), PSPRGB(0x5F,0x9E,0x9C), PSPRGB(0xD6,0xFF,0xF6), PSPRGB(0xFF,0xFF,0xFF),
+			PSPRGB(0x72,0xE8,0xE0), PSPRGB(120,230,128), PSPRGB(255,104,104) };
+		return;
+	case MTHEME_PHOSPHOR:
+		_Theme = { PSPRGB(0x00,0x00,0x00), PSPRGB(0x04,0x10,0x06), PSPRGB(0x0A,0x29,0x10), PSPRGB(0x12,0x40,0x19),
+			PSPRGB(0x24,0x8A,0x34), PSPRGB(0x2E,0xA0,0x42), PSPRGB(0x5A,0xFF,0x6E), PSPRGB(0xC2,0xFF,0xC9),
+			PSPRGB(0x3C,0xE8,0x54), PSPRGB(0x7E,0xFF,0x8E), PSPRGB(0xFF,0x68,0x68) };
+		return;
+	case MTHEME_SYNTHWAVE:
+		_Theme = { PSPRGB(0x12,0x0A,0x26), PSPRGB(0x1B,0x0F,0x36), PSPRGB(0x3B,0x18,0x54), PSPRGB(0x52,0x20,0x6E),
+			PSPRGB(0xE6,0x40,0xB0), PSPRGB(0xB0,0x78,0xB8), PSPRGB(0xFF,0xD6,0x99), PSPRGB(0xFF,0xF0,0x78),
+			PSPRGB(0xFF,0x77,0xD4), PSPRGB(120,230,128), PSPRGB(255,104,120) };
+		return;
+	case MTHEME_CLASSIC:
+		_Theme = { PSPRGB(  0,   0,   0), PSPRGB( 10,  12,  18), PSPRGB( 26,  38,  64), PSPRGB( 48,  54,  68),
+			PSPRGB(132, 138, 150), PSPRGB(128, 134, 148), PSPRGB(232, 234, 240), PSPRGB(255, 224, 102),
+			PSPRGB(104, 148, 255), PSPRGB(120, 230, 128), PSPRGB(255, 104, 104) };
+		return;
+	default:
+		break;
+	}
+	Int32 iPal = _ThemeToGbPalette(_Settings.iMenuTheme);
+	if (iPal < 0) iPal = _Settings.iGbColors;
+	const Uint32 *p = GbSystem::GetShadeColors(iPal);
+	_Theme.uBg      = _ScaleRgb(p[3], 35);
+	_Theme.uPanel   = _ScaleRgb(p[3], 70);
+	_Theme.uSlotBg  = _BlendRgb(p[3], p[2], 45);
+	_Theme.uDivider = _BlendRgb(p[3], p[2], 72);
+	_Theme.uBorder  = _ScaleRgb(p[1], 100);
+	_Theme.uDim     = _BlendRgb(p[2], p[1], 55);
+	_Theme.uText    = _BlendRgb(p[1], p[0], 78);
+	_Theme.uHilite  = _ScaleRgb(p[0], 100);
+	_Theme.uTitle   = _BlendRgb(p[1], p[0], 40);
+	_Theme.uGood    = PSPRGB(120, 230, 128);
+	_Theme.uBad     = PSPRGB(255, 104, 104);
+}
+
+static void _PlayMenuSfx()
+{
+	if (_Settings.bMenuSound) PspSoundPlayMenuSfx();
+}
+
+static Uint32 _BtnOk()   { return _Settings.bSwapXO ? PSP_CTRL_CIRCLE : PSP_CTRL_CROSS; }
+static Uint32 _BtnBack() { return _Settings.bSwapXO ? PSP_CTRL_CROSS  : PSP_CTRL_CIRCLE; }
+static const char *_OkKey()   { return _Settings.bSwapXO ? "O" : "X"; }
+static const char *_BackKey() { return _Settings.bSwapXO ? "X" : "O"; }
+
+static const char *_MenuComboNames[MENU_COMBO_NUM] = {"L+R+Select", "L+R+Start", "L+R", "L+Select", "R+Select"};
+static const Uint32 _MenuComboMasks[MENU_COMBO_NUM] =
+{
+	PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT,
+	PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START,
+	PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER,
+	PSP_CTRL_LTRIGGER | PSP_CTRL_SELECT,
+	PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT,
+};
+
+static const char *_MenuPreviewNames[MENU_PREVIEW_NUM] = {"Live", "Dimmed", "Off"};
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
 static volatile Bool _bExitRequested;
@@ -242,6 +441,13 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "sgbborder")) _Settings.bSgbBorder = atoi(pValue);
 		else if (!strcmp(Line, "gbcpalette")) _Settings.iGbcPalette = atoi(pValue);
 		else if (!strcmp(Line, "gbcscreen")) _Settings.bGbcScreen = atoi(pValue);
+		else if (!strcmp(Line, "menutheme")) _Settings.iMenuTheme = atoi(pValue);
+		else if (!strcmp(Line, "swapxo"))    _Settings.bSwapXO = atoi(pValue);
+		else if (!strcmp(Line, "menucombo")) _Settings.iMenuCombo = atoi(pValue);
+		else if (!strcmp(Line, "confirmpop")) _Settings.bConfirmPopups = atoi(pValue);
+		else if (!strcmp(Line, "menupreview")) _Settings.iMenuPreview = atoi(pValue);
+		else if (!strcmp(Line, "showbattery")) _Settings.bShowBattery = atoi(pValue);
+		else if (!strcmp(Line, "menusound"))   _Settings.bMenuSound = atoi(pValue);
 		else if (!strcmp(Line, "system")) _Settings.iSystem = atoi(pValue);
 		else for (int i = 0; i < SYSTEM_NUM; i++)
 		{
@@ -255,6 +461,14 @@ static void _LoadSettings()
 	if (_Settings.iMediaEngine < 0 || _Settings.iMediaEngine >= PSPME_NUM) _Settings.iMediaEngine = PSPME_SOUND;
 	if (_Settings.iGbColors < 0 || _Settings.iGbColors >= GB_SHADES_NUM) _Settings.iGbColors = 0;
 	if (_Settings.iGbcPalette < 0 || _Settings.iGbcPalette >= GBCGB_PALETTES) _Settings.iGbcPalette = 0;
+	if (_Settings.iMenuTheme < 0 || _Settings.iMenuTheme >= MENU_THEME_NUM) _Settings.iMenuTheme = MENU_THEME_DEFAULT;
+	if (_Settings.iMenuCombo < 0 || _Settings.iMenuCombo >= MENU_COMBO_NUM) _Settings.iMenuCombo = 0;
+	if (_Settings.iMenuPreview < 0 || _Settings.iMenuPreview >= MENU_PREVIEW_NUM) _Settings.iMenuPreview = MENU_PREVIEW_LIVE;
+	_Settings.bSwapXO = _Settings.bSwapXO ? 1 : 0;
+	_Settings.bConfirmPopups = _Settings.bConfirmPopups ? 1 : 0;
+	_Settings.bShowBattery = _Settings.bShowBattery ? 1 : 0;
+	_Settings.bMenuSound = _Settings.bMenuSound ? 1 : 0;
+	_UpdateTheme();
 	if (_Settings.iSlot < 0 || _Settings.iSlot > 9) _Settings.iSlot = 0;
 	if (_Settings.iSystem < 0 || _Settings.iSystem >= SYSTEM_NUM) _Settings.iSystem = SYSTEM_SNES;
 }
@@ -263,10 +477,12 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nsgbborder=%d\ngbcpalette=%d\ngbcscreen=%d\nsystem=%d\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\ngbcolors=%d\nsgbborder=%d\ngbcpalette=%d\ngbcscreen=%d\nmenutheme=%d\nswapxo=%d\nmenucombo=%d\nconfirmpop=%d\nmenupreview=%d\nshowbattery=%d\nmenusound=%d\nsystem=%d\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
 		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.iMediaEngine, _Settings.bGpuPalette, _Settings.iGbColors,
-		_Settings.bSgbBorder, _Settings.iGbcPalette, _Settings.bGbcScreen, _Settings.iSystem);
+		_Settings.bSgbBorder, _Settings.iGbcPalette, _Settings.bGbcScreen,
+		_Settings.iMenuTheme, _Settings.bSwapXO, _Settings.iMenuCombo, _Settings.bConfirmPopups, _Settings.iMenuPreview, _Settings.bShowBattery, _Settings.bMenuSound,
+		_Settings.iSystem);
 	for (int i = 0; i < SYSTEM_NUM; i++) fprintf(pFile, "%s=%s\n", _DirKeys[i], _Settings.Dir[i]);
 	fclose(pFile);
 }
@@ -630,16 +846,62 @@ static void _ApplyMediaEngine()
 }
 
 //
-// ui drawing helpers
+// ui drawing helpers (NesterJ-inspired layout)
 //
 
-static void _DrawPanel(const char *pTitle, const char *pHelp)
+static void _DrawRectBorder(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Uint32 uColor)
 {
-	PspVideoFillRect(40, 16, 400, 240, COLOR_PANEL);
-	PspVideoFillRect(40, 16, 400, 1, COLOR_TITLE);
-	PspVideoFillRect(40, 255, 400, 1, COLOR_TITLE);
-	PspVideoText(52, 24, COLOR_TITLE, pTitle);
-	if (pHelp) PspVideoText(52, 240, COLOR_DIM, pHelp);
+	PspVideoFillRect(iX, iY, iW, 1, uColor);
+	PspVideoFillRect(iX, iY + iH - 1, iW, 1, uColor);
+	PspVideoFillRect(iX, iY, 1, iH, uColor);
+	PspVideoFillRect(iX + iW - 1, iY, 1, iH, uColor);
+}
+
+static void _FormatBattery(char *pOut, size_t uOutSize)
+{
+	if (!scePowerIsBatteryExist())
+	{
+		snprintf(pOut, uOutSize, "Battery[AC]");
+		return;
+	}
+	int iPct = scePowerGetBatteryLifePercent();
+	int iMins = scePowerGetBatteryLifeTime();
+	if (iPct < 0)
+	{
+		snprintf(pOut, uOutSize, "Battery[--%%]");
+		return;
+	}
+	if (scePowerIsPowerOnline())
+	{
+		snprintf(pOut, uOutSize, "Battery[AC %d%%]", iPct);
+		return;
+	}
+	if (iMins >= 0 && iMins < 6000)
+	{
+		snprintf(pOut, uOutSize, "Battery[%d%%(%d:%02d)]", iPct, iMins / 60, iMins % 60);
+	} else
+	{
+		snprintf(pOut, uOutSize, "Battery[%d%%]", iPct);
+	}
+}
+
+static void _DrawFrameChrome(const char *pStatus, Uint32 uStatusColor, const char *pHelp, const char *pBattery)
+{
+	// top bar: status left, square-flanked title right
+	if (pStatus && pStatus[0]) PspVideoText(12, 5, uStatusColor, pStatus);
+	const char *pApp = "SNGEXticle for PSP";
+	Int32 iAppW = PspVideoTextWidth(pApp);
+	Int32 iTitleX = 468 - 12 - iAppW;
+	PspVideoFillRect(iTitleX - 12, 6, 6, 6, COLOR_DIM);
+	PspVideoText(iTitleX, 5, COLOR_DIM, pApp);
+	PspVideoFillRect(468 - 6, 6, 6, 6, COLOR_DIM);
+
+	// crisp thin outer border
+	_DrawRectBorder(12, 18, 456, 234, COLOR_BORDER);
+
+	// bottom bar: help left, battery status right (optional)
+	if (pHelp && pHelp[0]) PspVideoText(12, 258, COLOR_DIM, pHelp);
+	if (_Settings.bShowBattery && pBattery && pBattery[0]) PspVideoText(468 - PspVideoTextWidth(pBattery), 258, COLOR_DIM, pBattery);
 }
 
 static void _BeginUiFrame(Bool bGameBehind)
@@ -648,13 +910,53 @@ static void _BeginUiFrame(Bool bGameBehind)
 	if (bGameBehind && _bRomLoaded)
 		PspVideoDrawFrame((PspScaleE)_Settings.iScale, _Settings.bFilter, TRUE);
 	else
-		PspVideoClear(0xFF000000);
+		PspVideoClear(COLOR_BG);
 	PspVideoSync();
+}
+
+static void _BeginMenuFrame(Bool bShowThumb, Int32 *piTx, Int32 *piTy, Int32 *piTw, Int32 *piTh)
+{
+	_UpdateView();
+	if (bShowThumb && _bRomLoaded && _Settings.iMenuPreview != MENU_PREVIEW_OFF)
+	{
+		PspVideoFitSourceRect(284, 136, 170, 106, (PspScaleE)_Settings.iScale, piTx, piTy, piTw, piTh);
+		PspVideoDrawFrameInRect(*piTx, *piTy, *piTw, *piTh, _Settings.bFilter, _Settings.iMenuPreview == MENU_PREVIEW_DIM);
+		PspVideoSync();
+		// tint the outer screen area to match the active menu theme when a non-black theme is chosen
+		if (COLOR_BG != PSPRGB(0, 0, 0))
+		{
+			PspVideoFillRect(0, 0, 480, *piTy, COLOR_BG);
+			PspVideoFillRect(0, *piTy + *piTh, 480, 272 - (*piTy + *piTh), COLOR_BG);
+			PspVideoFillRect(0, *piTy, *piTx, *piTh, COLOR_BG);
+			PspVideoFillRect(*piTx + *piTw, *piTy, 480 - (*piTx + *piTw), *piTh, COLOR_BG);
+		}
+	} else
+	{
+		*piTw = *piTh = 0;
+		PspVideoClear(COLOR_BG);
+		PspVideoSync();
+	}
 }
 
 static void _EndUiFrame()
 {
 	PspVideoFlip(TRUE);
+}
+
+static void _DrawPopupBox(const char *pText, Uint32 uColor, const char *pSub)
+{
+	Int32 iTextW = PspVideoTextWidth(pText);
+	Int32 iSubW = pSub ? PspVideoTextWidth(pSub) : 0;
+	Int32 iW = (iTextW > iSubW ? iTextW : iSubW) + 40;
+	if (iW < 248) iW = 248;
+	if (iW > 420) iW = 420;
+	Int32 iH = 62;
+	Int32 iX = (480 - iW) / 2;
+	Int32 iY = (272 - iH) / 2;
+	PspVideoFillRect(iX, iY, iW, iH, COLOR_BG);
+	_DrawRectBorder(iX, iY, iW, iH, COLOR_TEXT);
+	PspVideoText(240 - iTextW / 2, iY + 15, uColor, pText);
+	if (pSub) PspVideoText(240 - iSubW / 2, iY + 37, COLOR_TEXT, pSub);
 }
 
 static void _MessageBox(const char *pText, Uint32 uColor)
@@ -665,11 +967,7 @@ static void _MessageBox(const char *pText, Uint32 uColor)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
 		_BeginUiFrame(TRUE);
-		PspVideoFillRect(60, 110, 360, 52, COLOR_PANEL);
-		PspVideoFillRect(60, 110, 360, 1, uColor);
-		PspVideoFillRect(60, 161, 360, 1, uColor);
-		PspVideoText(240 - PspVideoTextWidth(pText) / 2, 122, uColor, pText);
-		PspVideoText(240 - PspVideoTextWidth("Press any button") / 2, 142, COLOR_DIM, "Press any button");
+		_DrawPopupBox(pText, uColor, "Press any button");
 		_EndUiFrame();
 		if (uPressed) break;
 	}
@@ -682,8 +980,43 @@ static void _MessageBox(const char *pText, Uint32 uColor)
 struct DirEntryT
 {
 	std::string	Name;
+	Uint32		uSize;
 	Bool		bDir;
 };
+
+static void _FormatSize(Uint32 uBytes, Bool bShort, char *pOut, size_t uOutSize)
+{
+	if (uBytes >= 1024u * 1024u)
+	{
+		Uint32 uTenths = (Uint32)(((Uint64)uBytes * 10u + 524288u) / (1024u * 1024u));
+		snprintf(pOut, uOutSize, bShort ? "%u.%uM" : "%u.%u MB", (unsigned)(uTenths / 10u), (unsigned)(uTenths % 10u));
+	} else
+	{
+		Uint32 uKb = (uBytes + 1023u) / 1024u;
+		snprintf(pOut, uOutSize, bShort ? "%uK" : "%u KB", (unsigned)uKb);
+	}
+}
+
+static void _DrawScrollbar(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Int32 iTop, Int32 nVisible, Int32 nTotal)
+{
+	if (nTotal <= nVisible || nTotal <= 0) return;
+	PspVideoFillRect(iX, iY, iW, iH, COLOR_PANEL);
+	_DrawRectBorder(iX, iY, iW, iH, COLOR_DIVIDER);
+	Int32 iThumbH = (iH * nVisible) / nTotal;
+	if (iThumbH < 10) iThumbH = 10;
+	if (iThumbH > iH) iThumbH = iH;
+	Int32 iThumbY = iY + ((iH - iThumbH) * iTop) / (nTotal - nVisible);
+	PspVideoFillRect(iX + 1, iThumbY, iW - 2, iThumbH, COLOR_BORDER);
+}
+
+static std::string _FileExtBadge(const std::string &Name)
+{
+	size_t uDot = Name.find_last_of('.');
+	if (uDot == std::string::npos || uDot + 1 >= Name.size()) return "";
+	std::string Ext = Name.substr(uDot + 1, 5);
+	for (size_t i = 0; i < Ext.size(); i++) Ext[i] = (char)toupper((unsigned char)Ext[i]);
+	return Ext;
+}
 
 static Bool _EntryLess(const DirEntryT &A, const DirEntryT &B)
 {
@@ -715,7 +1048,7 @@ static void _ReadDir(const std::string &Dir, int iSystem, std::vector<DirEntryT>
 	pEntries->clear();
 	if (!_IsDeviceRoot(Dir))
 	{
-		DirEntryT Up = {"..", TRUE};
+		DirEntryT Up = {"..", 0, TRUE};
 		pEntries->push_back(Up);
 	}
 
@@ -727,6 +1060,7 @@ static void _ReadDir(const std::string &Dir, int iSystem, std::vector<DirEntryT>
 		DirEntryT E;
 		if (Entry.d_name[0] == '.') continue;
 		E.Name = Entry.d_name;
+		E.uSize = (Entry.d_stat.st_size > 0 && Entry.d_stat.st_size < (SceOff)0xFFFFFFFFu) ? (Uint32)Entry.d_stat.st_size : 0;
 		E.bDir = FIO_S_ISDIR(Entry.d_stat.st_mode);
 		if (E.bDir || _IsRomFile(Entry.d_name, iSystem)) pEntries->push_back(E);
 		memset(&Entry, 0, sizeof(Entry));
@@ -812,33 +1146,40 @@ static Bool _ChooseZipEntry(const std::string &ZipPath, int iSystem, GbModelE *p
 	}
 
 	int iSel = 0, iTop = 0;
-	const int nVisible = 20;
+	const int nVisible = 16;
+	char Battery[32];
+	Uint32 uBatTick = 0;
+	_FormatBattery(Battery, sizeof(Battery));
+
 	std::string ArchiveLabel = _BaseName(ZipPath) + ".zip";
-	if (ArchiveLabel.size() > 54) ArchiveLabel = ArchiveLabel.substr(0, 51) + "...";
+	if (ArchiveLabel.size() > 36) ArchiveLabel = ArchiveLabel.substr(0, 33) + "...";
 
 	_ReadButtons(NULL, NULL);
 	while (!_bExitRequested)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
-		Uint32 uOpen = PSP_CTRL_CROSS | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
+		Uint32 uOpen = _BtnOk() | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
 
-		if (uPressed & PSP_CTRL_UP)    iSel--;
-		if (uPressed & PSP_CTRL_DOWN)  iSel++;
-		if (uPressed & PSP_CTRL_LEFT)  iSel -= nVisible;
-		if (uPressed & PSP_CTRL_RIGHT) iSel += nVisible;
+		if (uPressed & PSP_CTRL_UP)    { iSel--; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_DOWN)  { iSel++; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_LEFT)  { iSel -= nVisible; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_RIGHT) { iSel += nVisible; _PlayMenuSfx(); }
 		if (iSel >= (int)nShown) iSel = (int)nShown - 1;
 		if (iSel < 0) iSel = 0;
 
 		if (uPressed & uOpen)
 		{
+			_PlayMenuSfx();
 			Bool bGbEntry = GbRom::IsGbFileName(Entries[iSel].Name);
 			*piZipIndex = (Int32)Entries[iSel].uIndex;
 			if (uPressed & PSP_CTRL_SQUARE) *peModel = GBMODEL_SGB;
 			else if (iSystem == SYSTEM_GBC || (bGbEntry && *peModel == GBMODEL_GBC)) *peModel = GBMODEL_GBC;
 			return TRUE;
 		}
-		if (uPressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE))
+		if (uPressed & (_BtnBack() | PSP_CTRL_TRIANGLE))
 		{
+			_PlayMenuSfx();
 			pError->clear();
 			return FALSE;
 		}
@@ -847,38 +1188,85 @@ static Bool _ChooseZipEntry(const std::string &ZipPath, int iSystem, GbModelE *p
 		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
 
 		_BeginUiFrame(FALSE);
-		PspVideoFillRect(0, 0, 480, 16, COLOR_PANEL);
-		PspVideoFillRect(0, 15, 480, 1, COLOR_HILITE);
-		PspVideoText(8, 4, COLOR_HILITE, "ZIP Archive");
-		PspVideoText(472 - PspVideoTextWidth(ArchiveLabel.c_str()), 4, COLOR_TITLE, ArchiveLabel.c_str());
+		char Help[64];
+		if (iSystem == SYSTEM_GB) snprintf(Help, sizeof(Help), "%s:GB  SQ:SGB  %s/TRI:BACK", _OkKey(), _BackKey());
+		else snprintf(Help, sizeof(Help), "%s:OPEN  %s/TRI:BACK", _OkKey(), _BackKey());
+		_DrawFrameChrome("ZIP Archive", COLOR_TITLE, Help, Battery);
 
-		char Info[64];
-		if (nTotal > nShown) snprintf(Info, sizeof(Info), "%u of %u ROMs shown", (unsigned)nShown, (unsigned)nTotal);
-		else snprintf(Info, sizeof(Info), "%u ROMs in archive", (unsigned)nShown);
-		PspVideoText(8, 21, COLOR_DIM, Info);
+		// header strip with archive name & ROM count
+		PspVideoFillRect(13, 19, 454, 21, COLOR_PANEL);
+		PspVideoFillRect(13, 40, 454, 1, COLOR_DIVIDER);
+		PspVideoText(20, 26, COLOR_HILITE, ArchiveLabel.c_str());
+		char CountInfo[32];
+		if (nTotal > nShown) snprintf(CountInfo, sizeof(CountInfo), "%u / %u ROMs", (unsigned)nShown, (unsigned)nTotal);
+		else snprintf(CountInfo, sizeof(CountInfo), "%u ROMs", (unsigned)nShown);
+		PspVideoText(459 - PspVideoTextWidth(CountInfo), 26, COLOR_DIM, CountInfo);
+
+		Bool bScroll = ((int)nShown > nVisible);
+		Int32 iRowW = bScroll ? 436 : 446;
+		Int32 iRightX = bScroll ? 448 : 458;
 
 		for (int i = 0; i < nVisible && iTop + i < (int)nShown; i++)
 		{
 			const ZipRomEntryT &E = Entries[iTop + i];
+			Int32 iY = 45 + i * 11;
+			Bool bSel = (iTop + i == iSel);
+			if (bSel)
+			{
+				PspVideoFillRect(16, iY - 1, iRowW, 10, COLOR_SLOT_BG);
+				PspVideoFillRect(16, iY - 1, 2, 10, COLOR_HILITE);
+				PspVideoText(21, iY, COLOR_HILITE, ">");
+			}
+
 			char SizeStr[16];
-			snprintf(SizeStr, sizeof(SizeStr), "%u KB", (unsigned)((E.uUncompBytes + 1023u) / 1024u));
+			_FormatSize(E.uUncompBytes, FALSE, SizeStr, sizeof(SizeStr));
 			std::string Label = E.Name;
 			size_t uSlash = Label.find_last_of("/\\");
 			if (uSlash != std::string::npos) Label = Label.substr(uSlash + 1);
-			if (Label.size() > 46) Label = Label.substr(0, 43) + "...";
-			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : COLOR_TEXT;
-			if (iTop + i == iSel) PspVideoText(8, 36 + i * 10, COLOR_HILITE, ">");
-			PspVideoText(20, 36 + i * 10, uColor, Label.c_str());
-			PspVideoText(472 - PspVideoTextWidth(SizeStr), 36 + i * 10, COLOR_DIM, SizeStr);
+			if (Label.size() > 42) Label = Label.substr(0, 39) + "...";
+
+			PspVideoText(32, iY, bSel ? COLOR_HILITE : COLOR_TEXT, Label.c_str());
+			PspVideoText(iRightX - PspVideoTextWidth(SizeStr), iY, bSel ? COLOR_TEXT : COLOR_DIM, SizeStr);
+		}
+		_DrawScrollbar(456, 45, 5, 176, iTop, nVisible, (int)nShown);
+
+		// bottom status strip inside frame
+		PspVideoFillRect(13, 224, 454, 1, COLOR_DIVIDER);
+		PspVideoFillRect(13, 225, 454, 26, COLOR_PANEL);
+		{
+			char FootLeft[64];
+			const ZipRomEntryT &Cur = Entries[iSel];
+			std::string Full = Cur.Name;
+			size_t uSlash = Full.find_last_of("/\\");
+			if (uSlash != std::string::npos)
+			{
+				std::string Sub = Full.substr(0, uSlash);
+				if (Sub.size() > 26) Sub = "..." + Sub.substr(Sub.size() - 23);
+				snprintf(FootLeft, sizeof(FootLeft), "Entry %d / %u  |  %s", iSel + 1, (unsigned)nShown, Sub.c_str());
+			} else
+			{
+				snprintf(FootLeft, sizeof(FootLeft), "Entry %d / %u", iSel + 1, (unsigned)nShown);
+			}
+			PspVideoText(20, 234, COLOR_DIM, FootLeft);
+
+			std::string Ext = _FileExtBadge(Cur.Name);
+			if (!Ext.empty()) PspVideoText(459 - PspVideoTextWidth(Ext.c_str()), 234, COLOR_TITLE, Ext.c_str());
 		}
 
-		std::string Help = (iSystem == SYSTEM_GB) ? "X:open  SQUARE:Super Game Boy  O/TRIANGLE:back" : "X:open  O/TRIANGLE:back";
-		PspVideoText(8, 262, COLOR_DIM, Help.c_str());
 		_EndUiFrame();
 	}
 	pError->clear();
 	return FALSE;
 }
+
+enum MenuResultE
+{
+	MENURET_RESUME,
+	MENURET_BROWSER,
+	MENURET_EXIT
+};
+
+static MenuResultE _RunMenu(Bool bFromBrowser);
 
 // Returns the chosen rom path, or an empty string if cancelled (only possible when a game is loaded).
 // *peModel: the console for a Game Boy game; *piZipIndex: >= 0 if picked from a ZIP archive
@@ -887,8 +1275,11 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 	std::vector<DirEntryT> Entries;
 	std::string Dir;
 	int iSel = 0, iTop = 0, i;
-	const int nVisible = 21;
+	const int nVisible = 16;
+	char Battery[32];
+	Uint32 uBatTick = 0;
 
+	_FormatBattery(Battery, sizeof(Battery));
 	*peModel = GBMODEL_GB;
 	*piZipIndex = -1;
 	for (i = 0; i < SYSTEM_NUM; i++) _SystemDir(i);
@@ -901,26 +1292,44 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 		Uint32 uPressed = _ReadMenuButtons();
 		int nEntries = (int)Entries.size();
 		int iSystem = _Settings.iSystem;
-		Uint32 uOpen = PSP_CTRL_CROSS | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
+		Uint32 uOpen = _BtnOk() | PSP_CTRL_START | ((iSystem == SYSTEM_GB) ? PSP_CTRL_SQUARE : 0);
 
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
+
+		if (uPressed & PSP_CTRL_SELECT)
+		{
+			_PlayMenuSfx();
+			MenuResultE eRes = _RunMenu(TRUE);
+			_FormatBattery(Battery, sizeof(Battery));
+			if (eRes == MENURET_EXIT)
+			{
+				_bExitRequested = TRUE;
+				return "";
+			}
+			if (eRes == MENURET_RESUME && _bRomLoaded) return "";
+			_ReadButtons(NULL, NULL);
+			continue;
+		}
 		if (uPressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))
 		{
+			_PlayMenuSfx();
 			_Settings.iSystem = (iSystem + ((uPressed & PSP_CTRL_RTRIGGER) ? 1 : SYSTEM_NUM - 1)) % SYSTEM_NUM;
 			Dir = _OpenPage(_Settings.iSystem, &Entries);
 			iSel = _FirstEntry(Entries);
 			iTop = 0;
 			continue;
 		}
-		if (uPressed & PSP_CTRL_UP)       iSel--;
-		if (uPressed & PSP_CTRL_DOWN)     iSel++;
-		if (uPressed & PSP_CTRL_LEFT)     iSel -= nVisible;
-		if (uPressed & PSP_CTRL_RIGHT)    iSel += nVisible;
+		if (uPressed & PSP_CTRL_UP)       { iSel--; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_DOWN)     { iSel++; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_LEFT)     { iSel -= nVisible; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_RIGHT)    { iSel += nVisible; _PlayMenuSfx(); }
 		if (iSel >= nEntries) iSel = nEntries - 1;
 		if (iSel < 0) iSel = 0;
 
 		if ((uPressed & uOpen) && nEntries > 0)
 		{
 			const DirEntryT &E = Entries[iSel];
+			_PlayMenuSfx();
 			if (!E.bDir)
 			{
 				std::string Chosen = Dir + E.Name;
@@ -942,10 +1351,11 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 		} else
 		if ((uPressed & PSP_CTRL_TRIANGLE) && !_IsDeviceRoot(Dir))
 		{
+			_PlayMenuSfx();
 			Dir = _ParentDir(Dir);
 		} else
 		{
-			if ((uPressed & PSP_CTRL_CIRCLE) && _bRomLoaded) return "";
+			if ((uPressed & _BtnBack()) && _bRomLoaded) return "";
 			uOpen = 0;
 		}
 		if (uOpen)
@@ -962,42 +1372,119 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 		if (iSel >= iTop + nVisible) iTop = iSel - nVisible + 1;
 
 		_BeginUiFrame(FALSE);
-		PspVideoText(8, 4, COLOR_DIM, "L");
-		PspVideoText(464, 4, COLOR_DIM, "R");
+		char Help[64];
+		if (iSystem == SYSTEM_GB)
+			snprintf(Help, sizeof(Help), "%s:GB  SQ:SGB  TRI:UP  SEL:MENU%s%s", _OkKey(), _bRomLoaded ? "  " : "", _bRomLoaded ? (std::string(_BackKey()) + ":GAME").c_str() : "");
+		else
+			snprintf(Help, sizeof(Help), "%s:OPEN  TRI:UP  SEL:MENU%s%s", _OkKey(), _bRomLoaded ? "  " : "", _bRomLoaded ? (std::string(_BackKey()) + ":GAME").c_str() : "");
+
+		std::string PathLabel = Dir;
+		if (PathLabel.size() > 34) PathLabel = "..." + PathLabel.substr(PathLabel.size() - 31);
+		_DrawFrameChrome(PathLabel.c_str(), COLOR_DIM, Help, Battery);
+
+		// integrated system tab strip inside frame
+		PspVideoFillRect(13, 19, 454, 19, COLOR_PANEL);
+		PspVideoFillRect(13, 37, 454, 1, COLOR_DIVIDER);
+		PspVideoText(18, 25, COLOR_DIM, "L");
+		PspVideoText(453, 25, COLOR_DIM, "R");
 		for (i = 0; i < SYSTEM_NUM; i++)
 		{
-			// three pages, side by side
-			Int32 iX = 24 + i * 146;
-			if (i == iSystem) PspVideoFillRect(iX, 0, 140, 15, COLOR_PANEL);
-			PspVideoFillRect(iX, 15, 140, 1, (i == iSystem) ? COLOR_HILITE : COLOR_DIM);
-			PspVideoText(iX + 70 - PspVideoTextWidth(_SystemNames[i]) / 2, 4, (i == iSystem) ? COLOR_HILITE : COLOR_DIM, _SystemNames[i]);
+			Int32 iX = 34 + i * 139;
+			Int32 iW = 134;
+			Bool bAct = (i == iSystem);
+			if (bAct)
+			{
+				PspVideoFillRect(iX, 21, iW, 17, COLOR_BG);
+				PspVideoFillRect(iX, 21, iW, 1, COLOR_BORDER);
+				PspVideoFillRect(iX, 21, 1, 17, COLOR_BORDER);
+				PspVideoFillRect(iX + iW - 1, 21, 1, 17, COLOR_BORDER);
+				// keep bottom open to flow seamlessly into the list pane
+				PspVideoFillRect(iX + 1, 37, iW - 2, 1, COLOR_BG);
+				PspVideoText(iX + (iW - PspVideoTextWidth(_SystemNames[i])) / 2, 26, COLOR_HILITE, _SystemNames[i]);
+			} else
+			{
+				PspVideoFillRect(iX, 22, iW, 15, COLOR_PANEL);
+				PspVideoFillRect(iX, 22, iW, 1, COLOR_DIVIDER);
+				PspVideoFillRect(iX, 22, 1, 15, COLOR_DIVIDER);
+				PspVideoFillRect(iX + iW - 1, 22, 1, 15, COLOR_DIVIDER);
+				PspVideoText(iX + (iW - PspVideoTextWidth(_SystemNames[i])) / 2, 26, COLOR_DIM, _SystemNames[i]);
+			}
 		}
-		{
-			std::string Label = Dir;
-			if (Label.size() > 58) Label = "..." + Label.substr(Label.size() - 55);
-			PspVideoText(8, 21, COLOR_DIM, Label.c_str());
-		}
+
+		Bool bEmpty = (nEntries == 0 || (nEntries == 1 && Entries[0].Name == ".."));
+		Bool bScroll = (nEntries > nVisible);
+		Int32 iRowW = bScroll ? 436 : 446;
+		Int32 iRightX = bScroll ? 448 : 458;
+
 		for (i = 0; i < nVisible && iTop + i < nEntries; i++)
 		{
 			const DirEntryT &E = Entries[iTop + i];
+			Int32 iY = 43 + i * 11;
+			Bool bSel = (iTop + i == iSel);
 			Bool bZip = !E.bDir && ZipIsFileName(E.Name.c_str());
-			std::string Label = E.bDir ? "[" + E.Name + "]" : bZip ? "[ZIP] " + E.Name : E.Name;
-			if (Label.size() > 57) Label = Label.substr(0, 54) + "...";
-			Uint32 uColor = (iTop + i == iSel) ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : (bZip ? COLOR_GOOD : COLOR_TEXT));
-			if (iTop + i == iSel) PspVideoText(8, 35 + i * 10, COLOR_HILITE, ">");
-			PspVideoText(20, 35 + i * 10, uColor, Label.c_str());
+
+			if (bSel)
+			{
+				PspVideoFillRect(16, iY - 1, iRowW, 10, COLOR_SLOT_BG);
+				PspVideoFillRect(16, iY - 1, 2, 10, COLOR_HILITE);
+				PspVideoText(21, iY, COLOR_HILITE, ">");
+			}
+
+			std::string Label = E.bDir ? (E.Name == ".." ? ".." : E.Name + "/") : E.Name;
+			if (Label.size() > 41) Label = Label.substr(0, 38) + "...";
+			Uint32 uNameCol = bSel ? COLOR_HILITE : (E.bDir ? COLOR_TITLE : (bZip ? COLOR_TEXT : COLOR_TEXT));
+			PspVideoText(32, iY, uNameCol, Label.c_str());
+
+			char Badge[20];
+			Uint32 uBadgeCol = COLOR_DIM;
+			if (E.bDir)
+			{
+				snprintf(Badge, sizeof(Badge), "%s", E.Name == ".." ? "<UP>" : "<DIR>");
+				uBadgeCol = bSel ? COLOR_TEXT : COLOR_TITLE;
+			} else if (bZip)
+			{
+				char Sz[12];
+				_FormatSize(E.uSize, TRUE, Sz, sizeof(Sz));
+				snprintf(Badge, sizeof(Badge), "ZIP %s", Sz);
+				uBadgeCol = bSel ? COLOR_HILITE : COLOR_GOOD;
+			} else
+			{
+				_FormatSize(E.uSize, FALSE, Badge, sizeof(Badge));
+				uBadgeCol = bSel ? COLOR_TEXT : COLOR_DIM;
+			}
+			PspVideoText(iRightX - PspVideoTextWidth(Badge), iY, uBadgeCol, Badge);
 		}
-		if (nEntries == 0 || (nEntries == 1 && Entries[0].Name == ".."))
+		_DrawScrollbar(456, 43, 5, 176, iTop, nVisible, nEntries);
+
+		if (bEmpty)
 		{
-			char Text[64];
-			snprintf(Text, sizeof(Text), "Put your %s ROMs (.zip ok) into this folder", _SystemNames[iSystem]);
-			PspVideoText(20, 55, COLOR_DIM, Text);
+			PspVideoFillRect(96, 98, 288, 66, COLOR_PANEL);
+			_DrawRectBorder(96, 98, 288, 66, COLOR_DIVIDER);
+			char Line1[48], Line2[48];
+			snprintf(Line1, sizeof(Line1), "No %s ROMs found", _SystemNames[iSystem]);
+			snprintf(Line2, sizeof(Line2), (iSystem == SYSTEM_SNES) ? "Copy .sfc/.smc/.zip here" : "Copy .gb/.gbc/.zip here");
+			PspVideoText(240 - PspVideoTextWidth(Line1) / 2, 114, COLOR_TITLE, Line1);
+			PspVideoText(240 - PspVideoTextWidth(Line2) / 2, 134, COLOR_DIM, Line2);
 		}
+
+		// bottom status strip inside frame
+		PspVideoFillRect(13, 224, 454, 1, COLOR_DIVIDER);
+		PspVideoFillRect(13, 225, 454, 26, COLOR_PANEL);
 		{
-			std::string Help = (iSystem == SYSTEM_GB) ? "X:Game Boy  SQUARE:Super Game Boy" : "X:open";
-			Help += "  TRIANGLE:up";
-			if (_bRomLoaded) Help += "  O:back";
-			PspVideoText(8, 262, COLOR_DIM, Help.c_str());
+			char FootLeft[64];
+			if (nEntries == 0) snprintf(FootLeft, sizeof(FootLeft), "0 items");
+			else if (_bRomLoaded)
+			{
+				const char *pT = _pRom->GetRomTitle();
+				snprintf(FootLeft, sizeof(FootLeft), "%d/%d | %.16s", iSel + 1, nEntries, (pT && pT[0]) ? pT : "Paused");
+			} else
+			{
+				snprintf(FootLeft, sizeof(FootLeft), "%d / %d items", iSel + 1, nEntries);
+			}
+			PspVideoText(20, 234, COLOR_DIM, FootLeft);
+
+			const char *pTag = (iSystem == SYSTEM_GB) ? "ZIP OK | SQ=SGB" : "ZIP OK";
+			PspVideoText(459 - PspVideoTextWidth(pTag), 234, COLOR_DIM, pTag);
 		}
 		_EndUiFrame();
 	}
@@ -1005,240 +1492,775 @@ static std::string _BrowseForRom(GbModelE *peModel, Int32 *piZipIndex)
 }
 
 //
-// in-game menu
+// in-game / pause menu (NesterJ-style layout with corner game preview & state list)
 //
 
 enum MenuItemE
 {
-	MENU_RESUME,
+	MENU_SLOT,
 	MENU_SAVESTATE,
 	MENU_LOADSTATE,
-	MENU_SLOT,
+	MENU_DELETESTATE,
 	MENU_SCALE,
 	MENU_FILTER,
 	MENU_FRAMESKIP,
+	MENU_GBCOLOR,
+	MENU_GPUPALETTE,		// (SGB: border; GBC: LCD/palette; SNES: GPU palette)
 	MENU_CPU,
 	MENU_SOUND,
 	MENU_SHOWFPS,
 	MENU_VSYNC,
 	MENU_ANALOG,
-	MENU_MEAUDIO,			// (Super Game Boy: the border)
-	MENU_GPUPALETTE,		// (Game Boy: the colours)
-	MENU_RESET,
+	MENU_MEAUDIO,
+	MENU_OPTIONS,
+	MENU_ABOUT,
 	MENU_LOADROM,
+	MENU_RESET,
+	MENU_RESUME,
 	MENU_EXIT,
 
 	MENU_NUM
 };
 
-static const char *_ScaleNames[PSPSCALE_NUM] = {"1x", "Fit (square pixels)", "4:3", "Full screen"};
+enum ConfirmActionE
+{
+	CONFIRM_NONE,
+	CONFIRM_LOAD,
+	CONFIRM_DELETE,
+	CONFIRM_RESET,
+	CONFIRM_EXIT
+};
 
-// returns FALSE if the user chose to exit
-static Bool _RunMenu()
+static const char *_ScaleNames[PSPSCALE_NUM] = {"1x", "Fit", "4:3", "Full"};
+
+static void _RefreshSlotList(Bool bExists[10], char Labels[10][28])
+{
+	for (int s = 0; s < 10; s++)
+	{
+		bExists[s] = FALSE;
+		if (!_bRomLoaded)
+		{
+			snprintf(Labels[s], 28, "%d - Not exist", s);
+			continue;
+		}
+		SceIoStat Stat;
+		if (sceIoGetstat(_StatePath(s).c_str(), &Stat) >= 0)
+		{
+			bExists[s] = TRUE;
+			snprintf(Labels[s], 28, "%d - %04u/%02u/%02u %02u:%02u",
+				s,
+				(unsigned)Stat.sce_st_mtime.year % 10000u,
+				(unsigned)Stat.sce_st_mtime.month % 100u,
+				(unsigned)Stat.sce_st_mtime.day % 100u,
+				(unsigned)Stat.sce_st_mtime.hour % 100u,
+				(unsigned)Stat.sce_st_mtime.minute % 100u);
+		} else
+		{
+			snprintf(Labels[s], 28, "%d - Not exist", s);
+		}
+	}
+}
+
+static Int32 _MenuRowY(int iItem)
+{
+	if (iItem <= MENU_DELETESTATE) return 28 + iItem * 9;
+	if (iItem <= MENU_MEAUDIO)     return 69 + (iItem - MENU_SCALE) * 9;
+	if (iItem <= MENU_ABOUT)       return 174 + (iItem - MENU_OPTIONS) * 10;
+	return 198 + (iItem - MENU_LOADROM) * 10;
+}
+
+static void _DrawSwatches4(Int32 iX, Int32 iY, Uint32 uC0, Uint32 uC1, Uint32 uC2, Uint32 uC3)
+{
+	Uint32 Cols[4] = {uC0, uC1, uC2, uC3};
+	_DrawRectBorder(iX - 1, iY, 37, 8, COLOR_BORDER);
+	for (int i = 0; i < 4; i++)
+	{
+		PspVideoFillRect(iX + i * 9, iY + 1, 8, 6, Cols[i]);
+		if (i < 3) PspVideoFillRect(iX + i * 9 + 8, iY + 1, 1, 6, COLOR_BG);
+	}
+}
+
+static void _DrawGbSwatches(Int32 iX, Int32 iY, Int32 iPalette)
+{
+	const Uint32 *pRgb = GbSystem::GetShadeColors(iPalette);
+	_DrawSwatches4(iX, iY,
+		PSPRGB((pRgb[0] >> 16) & 0xFF, (pRgb[0] >> 8) & 0xFF, pRgb[0] & 0xFF),
+		PSPRGB((pRgb[1] >> 16) & 0xFF, (pRgb[1] >> 8) & 0xFF, pRgb[1] & 0xFF),
+		PSPRGB((pRgb[2] >> 16) & 0xFF, (pRgb[2] >> 8) & 0xFF, pRgb[2] & 0xFF),
+		PSPRGB((pRgb[3] >> 16) & 0xFF, (pRgb[3] >> 8) & 0xFF, pRgb[3] & 0xFF));
+}
+
+static void _DrawCornerBox(Int32 iTx, Int32 iTy, Int32 iTw, Int32 iTh)
+{
+	if (iTw > 0 && iTh > 0)
+	{
+		_DrawRectBorder(iTx - 1, iTy - 1, iTw + 2, iTh + 2, COLOR_BORDER);
+	} else
+	{
+		_DrawRectBorder(288, 146, 160, 88, COLOR_DIVIDER);
+		PspVideoText(368 - PspVideoTextWidth("SNGEXticle") / 2, 174, COLOR_DIM, "SNGEXticle");
+		PspVideoText(368 - PspVideoTextWidth("SNES / GB / GBC") / 2, 194, COLOR_DIVIDER, "SNES / GB / GBC");
+	}
+}
+
+enum MenuOptItemE
+{
+	MOPT_THEME,
+	MOPT_MENUSOUND,
+	MOPT_SWAPXO,
+	MOPT_COMBO,
+	MOPT_PREVIEW,
+	MOPT_CONFIRM,
+	MOPT_BATTERY,
+	MOPT_BACK,
+
+	MOPT_NUM
+};
+
+static void _RunMenuOptions()
 {
 	static int _iSel;
-	char Line[96];
-	const char *pStatus = NULL;
-	Uint32 uStatusColor = COLOR_GOOD;
+	char Battery[32];
+	char Status[48];
+	char Help[64];
+	char Line[64];
+	Uint32 uBatTick = 0;
 
-	// the menu does not need full speed
-	scePowerSetClockFrequency(222, 222, 111);
-	PspSoundSetEnabled(FALSE);
-	_WriteSram(FALSE);
+	_FormatBattery(Battery, sizeof(Battery));
+	snprintf(Status, sizeof(Status), "Menu Options");
+	_ReadButtons(NULL, NULL);
+
+	while (!_bExitRequested)
+	{
+		Uint32 uPressed = _ReadMenuButtons();
+		int iDelta = 0;
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
+
+		if (uPressed & PSP_CTRL_UP)    { _iSel = (_iSel + MOPT_NUM - 1) % MOPT_NUM; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_DOWN)  { _iSel = (_iSel + 1) % MOPT_NUM; _PlayMenuSfx(); }
+		if (uPressed & PSP_CTRL_LEFT)  iDelta = -1;
+		if (uPressed & PSP_CTRL_RIGHT) iDelta = 1;
+		if (uPressed & _BtnOk())       iDelta = 2;
+		if (uPressed & (_BtnBack() | PSP_CTRL_SELECT)) break;
+
+		if (iDelta)
+		{
+			int iStep = (iDelta < 0) ? -1 : 1;
+			switch (_iSel)
+			{
+			case MOPT_THEME:
+				_Settings.iMenuTheme = (_Settings.iMenuTheme + MENU_THEME_NUM + iStep) % MENU_THEME_NUM;
+				_UpdateTheme();
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Theme: %s", _MenuThemeName(_Settings.iMenuTheme));
+				break;
+			case MOPT_MENUSOUND:
+				_Settings.bMenuSound = !_Settings.bMenuSound;
+				if (_Settings.bMenuSound) PspSoundPlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Menu Sound: %s", _Settings.bMenuSound ? "On" : "Off");
+				break;
+			case MOPT_SWAPXO:
+				_Settings.bSwapXO = !_Settings.bSwapXO;
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Confirm: %s  Back: %s", _OkKey(), _BackKey());
+				break;
+			case MOPT_COMBO:
+				_Settings.iMenuCombo = (_Settings.iMenuCombo + MENU_COMBO_NUM + iStep) % MENU_COMBO_NUM;
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Menu Combo: %s", _MenuComboNames[_Settings.iMenuCombo]);
+				break;
+			case MOPT_PREVIEW:
+				_Settings.iMenuPreview = (_Settings.iMenuPreview + MENU_PREVIEW_NUM + iStep) % MENU_PREVIEW_NUM;
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Corner View: %s", _MenuPreviewNames[_Settings.iMenuPreview]);
+				break;
+			case MOPT_CONFIRM:
+				_Settings.bConfirmPopups = !_Settings.bConfirmPopups;
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Confirm Popups: %s", _Settings.bConfirmPopups ? "On" : "Off");
+				break;
+			case MOPT_BATTERY:
+				_Settings.bShowBattery = !_Settings.bShowBattery;
+				_PlayMenuSfx();
+				snprintf(Status, sizeof(Status), "Show Battery: %s", _Settings.bShowBattery ? "On" : "Off");
+				break;
+			case MOPT_BACK:
+				if (iDelta == 2) return;
+				break;
+			}
+		}
+
+		Int32 iTx = 0, iTy = 0, iTw = 0, iTh = 0;
+		_BeginMenuFrame(TRUE, &iTx, &iTy, &iTw, &iTh);
+		snprintf(Help, sizeof(Help), "%s:OK  LEFT/RIGHT:CHG  %s:BACK", _OkKey(), _BackKey());
+		_DrawFrameChrome(Status, COLOR_TITLE, Help, Battery);
+		PspVideoFillRect(272, 22, 1, 226, COLOR_DIVIDER);
+
+		PspVideoText(28, 28, COLOR_TITLE, "Menu Options");
+		PspVideoFillRect(24, 39, 240, 1, COLOR_DIVIDER);
+
+		for (int i = 0; i < MOPT_NUM; i++)
+		{
+			Int32 iY = 48 + i * 16 + (i == MOPT_BACK ? 8 : 0);
+			Bool bSel = (i == _iSel);
+			Uint32 uColor = bSel ? COLOR_HILITE : COLOR_TEXT;
+			if (bSel) PspVideoText(18, iY, COLOR_TEXT, ">");
+			switch (i)
+			{
+			case MOPT_THEME:
+				PspVideoText(28, iY, uColor, "THEME:");
+				PspVideoText(84, iY, uColor, _MenuThemeName(_Settings.iMenuTheme));
+				_DrawSwatches4(222, iY, _Theme.uHilite, _Theme.uBorder, _Theme.uSlotBg, _Theme.uBg);
+				break;
+			case MOPT_MENUSOUND:
+				snprintf(Line, sizeof(Line), "MENU SOUND  : %s", _Settings.bMenuSound ? "On" : "Off");
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_SWAPXO:
+				snprintf(Line, sizeof(Line), "CONFIRM BTN : %s", _Settings.bSwapXO ? "Circle (O)" : "Cross (X)");
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_COMBO:
+				snprintf(Line, sizeof(Line), "MENU COMBO  : %s", _MenuComboNames[_Settings.iMenuCombo]);
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_PREVIEW:
+				snprintf(Line, sizeof(Line), "CORNER VIEW : %s", _MenuPreviewNames[_Settings.iMenuPreview]);
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_CONFIRM:
+				snprintf(Line, sizeof(Line), "CONFIRM POP : %s", _Settings.bConfirmPopups ? "On" : "Off");
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_BATTERY:
+				snprintf(Line, sizeof(Line), "SHOW BATT   : %s", _Settings.bShowBattery ? "On" : "Off");
+				PspVideoText(28, iY, uColor, Line);
+				break;
+			case MOPT_BACK:
+				PspVideoText(28, iY, uColor, "BACK");
+				break;
+			}
+		}
+
+		// short description for the highlighted option in the top-right panel
+		PspVideoText(284, 28, COLOR_DIM, "Option Info");
+		PspVideoFillRect(278, 39, 182, 1, COLOR_DIVIDER);
+		const char *pDesc1 = "", *pDesc2 = "", *pDesc3 = "";
+		switch (_iSel)
+		{
+		case MOPT_THEME:     pDesc1 = "Recolor the menu:"; pDesc2 = "SNES, Amber, Teal,"; pDesc3 = "CRT, Synthwave, GB"; break;
+		case MOPT_MENUSOUND: pDesc1 = "Play click sound"; pDesc2 = "when moving through"; pDesc3 = "menus & browsers."; break;
+		case MOPT_SWAPXO:    pDesc1 = "Swap Cross (X) and"; pDesc2 = "Circle (O) in all"; pDesc3 = "menus & browsers."; break;
+		case MOPT_COMBO:     pDesc1 = "Button combo to"; pDesc2 = "open this menu"; pDesc3 = "while in a game."; break;
+		case MOPT_PREVIEW:   pDesc1 = "Paused game screen"; pDesc2 = "in the corner box:"; pDesc3 = "Live, Dim, or Off."; break;
+		case MOPT_CONFIRM:   pDesc1 = "Ask before loading,"; pDesc2 = "deleting, resetting"; pDesc3 = "or exiting to XMB."; break;
+		case MOPT_BATTERY:   pDesc1 = "Show PSP battery"; pDesc2 = "percent & time in"; pDesc3 = "the bottom bar."; break;
+		case MOPT_BACK:      pDesc1 = "Return to the"; pDesc2 = "main pause menu."; pDesc3 = ""; break;
+		}
+		PspVideoText(284, 52, COLOR_TEXT, pDesc1);
+		PspVideoText(284, 64, COLOR_TEXT, pDesc2);
+		PspVideoText(284, 76, COLOR_TEXT, pDesc3);
+
+		PspVideoFillRect(278, 130, 182, 1, COLOR_DIVIDER);
+		_DrawCornerBox(iTx, iTy, iTw, iTh);
+		_EndUiFrame();
+	}
+}
+
+static void _RunAbout()
+{
+	char Battery[32];
+	char Help[64];
+	char MeLine[48];
+	Uint32 uBatTick = 0;
+
+	_FormatBattery(Battery, sizeof(Battery));
+	if (_pNoMe) snprintf(MeLine, sizeof(MeLine), "Media Engine: off (%s)", _pNoMe);
+	else if (PspMeSupported()) snprintf(MeLine, sizeof(MeLine), "Media Engine: supported (CFW)");
+	else snprintf(MeLine, sizeof(MeLine), "Media Engine: user-mode build");
 
 	_ReadButtons(NULL, NULL);
 	while (!_bExitRequested)
 	{
 		Uint32 uPressed = _ReadMenuButtons();
-		int iDelta = 0;
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
+		if (uPressed & (_BtnBack() | _BtnOk() | PSP_CTRL_SELECT)) break;
 
-		if (uPressed & PSP_CTRL_UP)    _iSel = (_iSel + MENU_NUM - 1) % MENU_NUM;
-		if (uPressed & PSP_CTRL_DOWN)  _iSel = (_iSel + 1) % MENU_NUM;
-		if (uPressed & PSP_CTRL_LEFT)  iDelta = -1;
-		if (uPressed & PSP_CTRL_RIGHT) iDelta = 1;
-		if (uPressed & PSP_CTRL_CROSS) iDelta = 2;		// "activate" (or step forward for options)
-		if (uPressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SELECT)) break;
+		Int32 iTx = 0, iTy = 0, iTw = 0, iTh = 0;
+		_BeginMenuFrame(FALSE, &iTx, &iTy, &iTw, &iTh);
+		snprintf(Help, sizeof(Help), "%s/%s:BACK", _BackKey(), _OkKey());
+		_DrawFrameChrome("About SNGEXticle", COLOR_TITLE, Help, Battery);
 
-		if (iDelta)
+		const char *pTitle = "SNGEXticle for PSP";
+		PspVideoText(240 - PspVideoTextWidth(pTitle) / 2, 34, COLOR_HILITE, pTitle);
+		const char *pSub = "SNES / Game Boy / GBC / SGB Emulator";
+		PspVideoText(240 - PspVideoTextWidth(pSub) / 2, 50, COLOR_TEXT, pSub);
+
+		PspVideoFillRect(48, 68, 384, 1, COLOR_DIVIDER);
+
+		const char *pHdr = "Chips & Features";
+		PspVideoText(240 - PspVideoTextWidth(pHdr) / 2, 80, COLOR_TITLE, pHdr);
+		const char *pC1 = "DSP-1, Super FX, SA-1, S-DD1, OBC1";
+		const char *pC2 = "MSU-1 (Rev 2), ZIP ROMs, 8 GB Palettes";
+		PspVideoText(240 - PspVideoTextWidth(pC1) / 2, 96, COLOR_TEXT, pC1);
+		PspVideoText(240 - PspVideoTextWidth(pC2) / 2, 110, COLOR_TEXT, pC2);
+		PspVideoText(240 - PspVideoTextWidth(MeLine) / 2, 128, COLOR_DIM, MeLine);
+
+		PspVideoFillRect(48, 148, 384, 1, COLOR_DIVIDER);
+
+		const char *pRepoHdr = "GitHub Repository";
+		PspVideoText(240 - PspVideoTextWidth(pRepoHdr) / 2, 162, COLOR_TITLE, pRepoHdr);
+		const char *pRepo = "github.com/SombreroSonic/SNGEXticle";
+		PspVideoText(240 - PspVideoTextWidth(pRepo) / 2, 178, COLOR_HILITE, pRepo);
+
+		const char *pUp = "Upstream: github.com/tmaul/SNESticle";
+		PspVideoText(240 - PspVideoTextWidth(pUp) / 2, 200, COLOR_DIM, pUp);
+
+		char Hint[48];
+		snprintf(Hint, sizeof(Hint), "Press %s or %s to return", _OkKey(), _BackKey());
+		PspVideoText(240 - PspVideoTextWidth(Hint) / 2, 226, COLOR_DIM, Hint);
+
+		_EndUiFrame();
+	}
+}
+
+static MenuResultE _RunMenu(Bool bFromBrowser)
+{
+	static int _iSel = MENU_SAVESTATE;
+	MenuResultE eResult = MENURET_RESUME;
+	ConfirmActionE eConfirm = CONFIRM_NONE;
+	Bool bSlotExists[10];
+	char SlotLabels[10][28];
+	char Status[48];
+	char Battery[32];
+	char Line[96];
+	Uint32 uStatusColor = COLOR_DIM;
+	Uint32 uBatTick = 0;
+
+	if (!_bRomLoaded && _iSel <= MENU_DELETESTATE) _iSel = MENU_GBCOLOR;
+
+	// the menu does not need full speed
+	scePowerSetClockFrequency(222, 222, 111);
+	PspSoundSetEnabled(FALSE);
+	_WriteSram(FALSE);
+	_RefreshSlotList(bSlotExists, SlotLabels);
+	_FormatBattery(Battery, sizeof(Battery));
+
+	if (_bRomLoaded)
+	{
+		const char *pTitle = _pRom->GetRomTitle();
+		if (pTitle && pTitle[0]) snprintf(Status, sizeof(Status), "%.21s", pTitle);
+		else if (!_RomEntryName.empty()) snprintf(Status, sizeof(Status), "%.21s", _RomEntryName.c_str());
+		else Status[0] = '\0';
+	} else
+	{
+		snprintf(Status, sizeof(Status), "ROM Browser Menu");
+	}
+
+	_ReadButtons(NULL, NULL);
+	while (!_bExitRequested)
+	{
+		Uint32 uPressed = _ReadMenuButtons();
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
+
+		if (eConfirm != CONFIRM_NONE)
 		{
-			int iStep = (iDelta < 0) ? -1 : 1;
-			pStatus = NULL;
-			switch (_iSel)
+			if (uPressed & _BtnOk())
 			{
-			case MENU_RESUME:
-				if (iDelta == 2) goto done;
-				break;
-			case MENU_SAVESTATE:
-				if (iDelta == 2)
+				ConfirmActionE eAct = eConfirm;
+				eConfirm = CONFIRM_NONE;
+				if (eAct == CONFIRM_LOAD)
 				{
-					Bool bOk = _SaveState(_Settings.iSlot);
-					pStatus = bOk ? "State saved" : "Could not save the state";
-					uStatusColor = bOk ? COLOR_GOOD : COLOR_BAD;
-				}
-				break;
-			case MENU_LOADSTATE:
-				if (iDelta == 2)
-				{
-					if (_LoadState(_Settings.iSlot)) goto done;
-					pStatus = "No state in this slot";
+					if (_LoadState(_Settings.iSlot))
+					{
+						eResult = MENURET_RESUME;
+						goto done;
+					}
+					snprintf(Status, sizeof(Status), "Could not load slot %d", _Settings.iSlot);
 					uStatusColor = COLOR_BAD;
-				}
-				break;
-			case MENU_SLOT:
-				_Settings.iSlot = (_Settings.iSlot + 10 + iStep) % 10;
-				break;
-			case MENU_SCALE:
-				_Settings.iScale = (_Settings.iScale + PSPSCALE_NUM + iStep) % PSPSCALE_NUM;
-				break;
-			case MENU_FILTER:
-				_Settings.bFilter = !_Settings.bFilter;
-				break;
-			case MENU_FRAMESKIP:
-				_Settings.iFrameSkip += iStep;
-				if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
-				if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
-				break;
-			case MENU_CPU:
+					_RefreshSlotList(bSlotExists, SlotLabels);
+				} else if (eAct == CONFIRM_DELETE)
 				{
-					static const int _Clocks[] = {222, 266, 300, 333};
-					int i;
-					for (i = 0; i < 4 && _Clocks[i] != _Settings.iCpuMhz; i++) {}
-					i = (i >= 4) ? 3 : (i + 4 + iStep) % 4;
-					_Settings.iCpuMhz = _Clocks[i];
-				}
-				break;
-			case MENU_SOUND:
-				_Settings.bSound = !_Settings.bSound;
-				break;
-			case MENU_SHOWFPS:
-				_Settings.bShowFps = !_Settings.bShowFps;
-				break;
-			case MENU_VSYNC:
-				_Settings.bVsync = !_Settings.bVsync;
-				break;
-			case MENU_ANALOG:
-				_Settings.bAnalog = !_Settings.bAnalog;
-				break;
-			case MENU_MEAUDIO:
-				if (_bGb)
+					if (sceIoRemove(_StatePath(_Settings.iSlot).c_str()) >= 0)
+					{
+						snprintf(Status, sizeof(Status), "State Deleted Successfully");
+						uStatusColor = COLOR_GOOD;
+					} else
+					{
+						snprintf(Status, sizeof(Status), "Could not delete slot %d", _Settings.iSlot);
+						uStatusColor = COLOR_BAD;
+					}
+					_RefreshSlotList(bSlotExists, SlotLabels);
+				} else if (eAct == CONFIRM_RESET)
 				{
-					if (!_Gb.IsSgb()) break;
-					_Settings.bSgbBorder = !_Settings.bSgbBorder;
-					_Gb.Present(&_Surface);
-					break;
-				}
-				if (_pNoMe) break;
-				_Settings.iMediaEngine = (_Settings.iMediaEngine + (iDelta < 0 ? PSPME_NUM - 1 : 1)) % PSPME_NUM;
-				_ApplyMediaEngine();
-				break;
-			case MENU_GPUPALETTE:
-				if (_bGb)
-				{
-					if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
-					else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
-					else _Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
-					_ApplyGbColors();
-					_Gb.Present(&_Surface);
-					break;
-				}
-				_Settings.bGpuPalette = !_Settings.bGpuPalette;
-				PspVideoSetGpuPalette(_Settings.bGpuPalette);
-				break;
-			case MENU_RESET:
-				if (iDelta == 2)
-				{
-					// the sound chip is reset too: the mixer starts again with it
 					_pSystem->SoftReset();
 					PspMeAudioReset();
+					eResult = MENURET_RESUME;
+					goto done;
+				} else if (eAct == CONFIRM_EXIT)
+				{
+					eResult = MENURET_EXIT;
 					goto done;
 				}
-				break;
-			case MENU_LOADROM:
-				if (iDelta == 2)
+			} else if (uPressed & (_BtnBack() | PSP_CTRL_SELECT))
+			{
+				eConfirm = CONFIRM_NONE;
+			}
+		} else
+		{
+			int iDelta = 0;
+
+			if (uPressed & PSP_CTRL_UP)    { _iSel = (_iSel + MENU_NUM - 1) % MENU_NUM; _PlayMenuSfx(); }
+			if (uPressed & PSP_CTRL_DOWN)  { _iSel = (_iSel + 1) % MENU_NUM; _PlayMenuSfx(); }
+			if (uPressed & PSP_CTRL_LEFT)  { iDelta = -1; _PlayMenuSfx(); }
+			if (uPressed & PSP_CTRL_RIGHT) { iDelta = 1; _PlayMenuSfx(); }
+			if (uPressed & _BtnOk())       iDelta = 2;		// "activate" (or step forward for options)
+			if (uPressed & PSP_CTRL_LTRIGGER) { _Settings.iSlot = (_Settings.iSlot + 9) % 10; _PlayMenuSfx(); }
+			if (uPressed & PSP_CTRL_RTRIGGER) { _Settings.iSlot = (_Settings.iSlot + 1) % 10; _PlayMenuSfx(); }
+			if (uPressed & (_BtnBack() | PSP_CTRL_SELECT))
+			{
+				eResult = bFromBrowser ? MENURET_BROWSER : MENURET_RESUME;
+				goto done;
+			}
+
+			if (iDelta)
+			{
+				int iStep = (iDelta < 0) ? -1 : 1;
+				switch (_iSel)
 				{
-					GbModelE eModel;
-					Int32 iZipIndex = -1;
-					std::string Path = _BrowseForRom(&eModel, &iZipIndex);
-					if (!Path.empty())
+				case MENU_SLOT:
+					_Settings.iSlot = (_Settings.iSlot + 10 + iStep) % 10;
+					break;
+				case MENU_SAVESTATE:
+					if (iDelta == 2 && _bRomLoaded)
 					{
-						std::string Error;
-						if (_LoadRom(Path, eModel, &Error, iZipIndex)) goto done;
-						_MessageBox(Error.c_str(), COLOR_BAD);
-						if (!_bRomLoaded)
+						Bool bOk = _SaveState(_Settings.iSlot);
+						snprintf(Status, sizeof(Status), bOk ? "State Saved Successfully" : "Could not save state");
+						uStatusColor = bOk ? COLOR_GOOD : COLOR_BAD;
+						_RefreshSlotList(bSlotExists, SlotLabels);
+					}
+					break;
+				case MENU_LOADSTATE:
+					if (iDelta == 2 && _bRomLoaded && bSlotExists[_Settings.iSlot])
+					{
+						if (_Settings.bConfirmPopups) eConfirm = CONFIRM_LOAD;
+						else if (_LoadState(_Settings.iSlot)) { eResult = MENURET_RESUME; goto done; }
+						else { snprintf(Status, sizeof(Status), "Could not load slot %d", _Settings.iSlot); uStatusColor = COLOR_BAD; _RefreshSlotList(bSlotExists, SlotLabels); }
+					}
+					break;
+				case MENU_DELETESTATE:
+					if (iDelta == 2 && _bRomLoaded && bSlotExists[_Settings.iSlot])
+					{
+						if (_Settings.bConfirmPopups) eConfirm = CONFIRM_DELETE;
+						else
 						{
-							// nothing to go back to: keep browsing until a rom loads
-							while (!_bRomLoaded && !_bExitRequested)
-							{
-								Path = _BrowseForRom(&eModel, &iZipIndex);
-								if (!Path.empty() && !_LoadRom(Path, eModel, &Error, iZipIndex)) _MessageBox(Error.c_str(), COLOR_BAD);
-							}
-							goto done;
+							if (sceIoRemove(_StatePath(_Settings.iSlot).c_str()) >= 0) { snprintf(Status, sizeof(Status), "State Deleted Successfully"); uStatusColor = COLOR_GOOD; }
+							else { snprintf(Status, sizeof(Status), "Could not delete slot %d", _Settings.iSlot); uStatusColor = COLOR_BAD; }
+							_RefreshSlotList(bSlotExists, SlotLabels);
 						}
 					}
-					_ReadButtons(NULL, NULL);
+					break;
+				case MENU_SCALE:
+					_Settings.iScale = (_Settings.iScale + PSPSCALE_NUM + iStep) % PSPSCALE_NUM;
+					break;
+				case MENU_FILTER:
+					_Settings.bFilter = !_Settings.bFilter;
+					break;
+				case MENU_FRAMESKIP:
+					_Settings.iFrameSkip += iStep;
+					if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
+					if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
+					break;
+				case MENU_GBCOLOR:
+					_Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
+					_ApplyGbColors();
+					if (_Settings.iMenuTheme == MENU_THEME_FOLLOW) _UpdateTheme();
+					if (_bGb && _bRomLoaded) _Gb.Present(&_Surface);
+					snprintf(Status, sizeof(Status), "GB Color: %s", GbSystem::GetShadeName(_Settings.iGbColors));
+					uStatusColor = COLOR_DIM;
+					break;
+				case MENU_GPUPALETTE:
+					if (_bGb && _bRomLoaded)
+					{
+						if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
+						else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
+						else if (_Gb.IsSgb()) _Settings.bSgbBorder = !_Settings.bSgbBorder;
+						else break;
+						_ApplyGbColors();
+						_Gb.Present(&_Surface);
+					} else
+					{
+						_Settings.bGpuPalette = !_Settings.bGpuPalette;
+						PspVideoSetGpuPalette(_Settings.bGpuPalette);
+					}
+					break;
+				case MENU_CPU:
+					{
+						static const int _Clocks[] = {222, 266, 300, 333};
+						int i;
+						for (i = 0; i < 4 && _Clocks[i] != _Settings.iCpuMhz; i++) {}
+						i = (i >= 4) ? 3 : (i + 4 + iStep) % 4;
+						_Settings.iCpuMhz = _Clocks[i];
+					}
+					break;
+				case MENU_SOUND:
+					_Settings.bSound = !_Settings.bSound;
+					break;
+				case MENU_SHOWFPS:
+					_Settings.bShowFps = !_Settings.bShowFps;
+					break;
+				case MENU_VSYNC:
+					_Settings.bVsync = !_Settings.bVsync;
+					break;
+				case MENU_ANALOG:
+					_Settings.bAnalog = !_Settings.bAnalog;
+					break;
+				case MENU_MEAUDIO:
+					if (_bGb || _pNoMe) break;
+					_Settings.iMediaEngine = (_Settings.iMediaEngine + (iDelta < 0 ? PSPME_NUM - 1 : 1)) % PSPME_NUM;
+					_ApplyMediaEngine();
+					break;
+				case MENU_OPTIONS:
+					if (iDelta == 2)
+					{
+						_RunMenuOptions();
+						_ReadButtons(NULL, NULL);
+					}
+					break;
+				case MENU_ABOUT:
+					if (iDelta == 2)
+					{
+						_RunAbout();
+						_ReadButtons(NULL, NULL);
+					}
+					break;
+				case MENU_LOADROM:
+					if (iDelta == 2)
+					{
+						if (bFromBrowser)
+						{
+							eResult = MENURET_BROWSER;
+							goto done;
+						}
+						GbModelE eModel;
+						Int32 iZipIndex = -1;
+						std::string Path = _BrowseForRom(&eModel, &iZipIndex);
+						if (!Path.empty())
+						{
+							std::string Error;
+							if (_LoadRom(Path, eModel, &Error, iZipIndex))
+							{
+								eResult = MENURET_RESUME;
+								goto done;
+							}
+							_MessageBox(Error.c_str(), COLOR_BAD);
+							if (!_bRomLoaded)
+							{
+								while (!_bRomLoaded && !_bExitRequested)
+								{
+									Path = _BrowseForRom(&eModel, &iZipIndex);
+									if (!Path.empty() && !_LoadRom(Path, eModel, &Error, iZipIndex)) _MessageBox(Error.c_str(), COLOR_BAD);
+								}
+								eResult = MENURET_RESUME;
+								goto done;
+							}
+						}
+						_RefreshSlotList(bSlotExists, SlotLabels);
+						_ReadButtons(NULL, NULL);
+					}
+					break;
+				case MENU_RESET:
+					if (iDelta == 2 && _bRomLoaded)
+					{
+						if (_Settings.bConfirmPopups) eConfirm = CONFIRM_RESET;
+						else { _pSystem->SoftReset(); PspMeAudioReset(); eResult = MENURET_RESUME; goto done; }
+					}
+					break;
+				case MENU_RESUME:
+					if (iDelta == 2)
+					{
+						eResult = MENURET_RESUME;
+						goto done;
+					}
+					break;
+				case MENU_EXIT:
+					if (iDelta == 2)
+					{
+						if (_Settings.bConfirmPopups) eConfirm = CONFIRM_EXIT;
+						else { eResult = MENURET_EXIT; goto done; }
+					}
+					break;
 				}
-				break;
-			case MENU_EXIT:
-				if (iDelta == 2)
-				{
-					_bExitRequested = TRUE;
-				}
-				break;
 			}
 		}
 
-		_BeginUiFrame(TRUE);
-		_DrawPanel("SNGEXticle", "X:select  LEFT/RIGHT:change  O:back");
-		{
-			const char *pTitle = _pRom->GetRomTitle();
-			if (pTitle && pTitle[0]) snprintf(Line, sizeof(Line), "%.21s", pTitle);
-			else if (!_RomEntryName.empty()) snprintf(Line, sizeof(Line), "%.21s", _RomEntryName.c_str());
-			else Line[0] = '\0';
-			PspVideoText(428 - PspVideoTextWidth(Line), 24, COLOR_DIM, Line);
-		}
+		Int32 iTx = 0, iTy = 0, iTw = 0, iTh = 0;
+		_BeginMenuFrame(TRUE, &iTx, &iTy, &iTw, &iTh);
 
+		char Help[64];
+		if (eConfirm != CONFIRM_NONE) snprintf(Help, sizeof(Help), "%s:OK  %s:CANCEL", _OkKey(), _BackKey());
+		else if (bFromBrowser) snprintf(Help, sizeof(Help), "%s:OK  L/R:SLOT  %s/SEL:BROWSER", _OkKey(), _BackKey());
+		else snprintf(Help, sizeof(Help), "%s:OK  L/R:SLOT  %s/SEL:BACK", _OkKey(), _BackKey());
+		_DrawFrameChrome(Status, uStatusColor, Help, Battery);
+
+		// vertical separator between left options and right state list + corner preview
+		PspVideoFillRect(272, 22, 1, 226, COLOR_DIVIDER);
+
+		// left column items
 		for (int i = 0; i < MENU_NUM; i++)
 		{
-			Int32 iY = 42 + i * 10 + (i >= MENU_SCALE ? 4 : 0) + (i >= MENU_RESET ? 4 : 0);
-			Uint32 uColor = (i == _iSel) ? COLOR_HILITE : COLOR_TEXT;
+			Int32 iY = _MenuRowY(i);
+			Bool bDisabled = FALSE;
+			Line[0] = '\0';
+
 			switch (i)
 			{
-			case MENU_RESUME:    snprintf(Line, sizeof(Line), "Resume game"); break;
-			case MENU_SAVESTATE: snprintf(Line, sizeof(Line), "Save state"); break;
-			case MENU_LOADSTATE: snprintf(Line, sizeof(Line), "Load state%s", _FileExists(_StatePath(_Settings.iSlot)) ? "" : "  (empty)"); break;
-			case MENU_SLOT:      snprintf(Line, sizeof(Line), "State slot        %d", _Settings.iSlot); break;
-			case MENU_SCALE:     snprintf(Line, sizeof(Line), "Screen size       %s", _ScaleNames[_Settings.iScale]); break;
-			case MENU_FILTER:    snprintf(Line, sizeof(Line), "Smoothing         %s", _Settings.bFilter ? "on" : "off"); break;
-			case MENU_FRAMESKIP:
-				if (_Settings.iFrameSkip < 0) snprintf(Line, sizeof(Line), "Frame skip        auto");
-				else snprintf(Line, sizeof(Line), "Frame skip        %d", _Settings.iFrameSkip);
+			case MENU_SLOT:
+				snprintf(Line, sizeof(Line), "SAVE SLOT   : %d", _Settings.iSlot);
+				bDisabled = !_bRomLoaded;
 				break;
-			case MENU_CPU:       snprintf(Line, sizeof(Line), "CPU clock         %d MHz", _Settings.iCpuMhz); break;
-			case MENU_SOUND:     snprintf(Line, sizeof(Line), "Sound             %s", _Settings.bSound ? "on" : "off"); break;
-			case MENU_SHOWFPS:   snprintf(Line, sizeof(Line), "Show FPS          %s", _Settings.bShowFps ? "on" : "off"); break;
-			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
-			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
-			case MENU_MEAUDIO:
-				if (_bGb && _Gb.IsSgb()) snprintf(Line, sizeof(Line), "SGB border        %s", !_Settings.bSgbBorder ? "off" : (_Gb.HasSgbBorder() ? "on" : "on (this game has none)"));
-				else if (_bGb) snprintf(Line, sizeof(Line), "Media Engine      not needed");
-				else if (_pNoMe) snprintf(Line, sizeof(Line), "Media Engine      off (%s)", _pNoMe);
-				else snprintf(Line, sizeof(Line), "Media Engine      %s", PspMePpuUsingMe() ? "picture (test)" :
-					(PspMeAudioUsingMe() ? "sound" : (_Settings.iMediaEngine != PSPME_OFF ? "off (unavailable)" : "off")));
+			case MENU_SAVESTATE:
+				snprintf(Line, sizeof(Line), "STATE SAVE");
+				bDisabled = !_bRomLoaded;
+				break;
+			case MENU_LOADSTATE:
+				snprintf(Line, sizeof(Line), "STATE LOAD");
+				bDisabled = !_bRomLoaded || !bSlotExists[_Settings.iSlot];
+				break;
+			case MENU_DELETESTATE:
+				snprintf(Line, sizeof(Line), "STATE DELETE");
+				bDisabled = !_bRomLoaded || !bSlotExists[_Settings.iSlot];
+				break;
+			case MENU_SCALE:
+				snprintf(Line, sizeof(Line), "SCREEN SIZE : %s", _ScaleNames[_Settings.iScale]);
+				break;
+			case MENU_FILTER:
+				snprintf(Line, sizeof(Line), "SMOOTHING   : %s", _Settings.bFilter ? "On" : "Off");
+				break;
+			case MENU_FRAMESKIP:
+				if (_Settings.iFrameSkip < 0) snprintf(Line, sizeof(Line), "FRAME SKIP  : Auto");
+				else snprintf(Line, sizeof(Line), "FRAME SKIP  : %d", _Settings.iFrameSkip);
+				break;
+			case MENU_GBCOLOR:
+				snprintf(Line, sizeof(Line), "GB COL:");
 				break;
 			case MENU_GPUPALETTE:
-				if (_bGb && _Gb.HasColors()) snprintf(Line, sizeof(Line), "Colours           %s", _Settings.bGbcScreen ? "as on a Game Boy Color" : "bright");
-				else if (_bGb && _Gb.IsCgb()) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else if (_bGb) snprintf(Line, sizeof(Line), "Game Boy colours  %s", GbSystem::GetShadeName(_Settings.iGbColors));
-				else snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU");
+				if (_bGb && _bRomLoaded && _Gb.HasColors())
+					snprintf(Line, sizeof(Line), "GBC SCREEN  : %s", _Settings.bGbcScreen ? "LCD" : "Bright");
+				else if (_bGb && _bRomLoaded && _Gb.IsCgb())
+					snprintf(Line, sizeof(Line), "GBC PALETTE : %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
+				else if (_bGb && _bRomLoaded && _Gb.IsSgb())
+					snprintf(Line, sizeof(Line), "SGB BORDER  : %s", _Settings.bSgbBorder ? "On" : "Off");
+				else if (_bGb && _bRomLoaded)
+				{
+					snprintf(Line, sizeof(Line), "GPU PALETTE : N/A");
+					bDisabled = TRUE;
+				} else
+					snprintf(Line, sizeof(Line), "GPU PALETTE : %s", _Settings.bGpuPalette ? "On" : "Off");
 				break;
-			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
-			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
-			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PSP menu"); break;
+			case MENU_CPU:
+				snprintf(Line, sizeof(Line), "CPU CLOCK   : %d MHz", _Settings.iCpuMhz);
+				break;
+			case MENU_SOUND:
+				snprintf(Line, sizeof(Line), "SOUND       : %s", _Settings.bSound ? "On" : "Off");
+				break;
+			case MENU_SHOWFPS:
+				snprintf(Line, sizeof(Line), "SHOW FPS    : %s", _Settings.bShowFps ? "On" : "Off");
+				break;
+			case MENU_VSYNC:
+				snprintf(Line, sizeof(Line), "WAIT VSYNC  : %s", _Settings.bVsync ? "On" : "Off");
+				break;
+			case MENU_ANALOG:
+				snprintf(Line, sizeof(Line), "ANALOG PAD  : %s", _Settings.bAnalog ? "On" : "Off");
+				break;
+			case MENU_MEAUDIO:
+				if (_bGb && _bRomLoaded)
+				{
+					snprintf(Line, sizeof(Line), "MEDIA ENG.  : N/A");
+					bDisabled = TRUE;
+				} else if (_pNoMe)
+				{
+					snprintf(Line, sizeof(Line), "MEDIA ENG.  : Off");
+					bDisabled = TRUE;
+				} else
+				{
+					const char *pMe = PspMePpuUsingMe() ? "Picture" :
+						(PspMeAudioUsingMe() ? "Sound" : (_Settings.iMediaEngine != PSPME_OFF ? "Unavail" : "Off"));
+					snprintf(Line, sizeof(Line), "MEDIA ENG.  : %s", pMe);
+				}
+				break;
+			case MENU_OPTIONS:
+				snprintf(Line, sizeof(Line), "MENU OPTIONS >");
+				break;
+			case MENU_ABOUT:
+				snprintf(Line, sizeof(Line), "ABOUT >");
+				break;
+			case MENU_LOADROM:
+				snprintf(Line, sizeof(Line), bFromBrowser ? "CLOSE MENU" : "BACK TO ROM LIST");
+				break;
+			case MENU_RESET:
+				snprintf(Line, sizeof(Line), "RESET GAME");
+				bDisabled = !_bRomLoaded;
+				break;
+			case MENU_RESUME:
+				snprintf(Line, sizeof(Line), "RESUME GAME");
+				bDisabled = !_bRomLoaded;
+				break;
+			case MENU_EXIT:
+				snprintf(Line, sizeof(Line), "EXIT TO PSP MENU");
+				break;
 			}
-			if (i == _iSel) PspVideoText(52, iY, COLOR_HILITE, ">");
-			PspVideoText(64, iY, uColor, Line);
+
+			Bool bSel = (i == _iSel && eConfirm == CONFIRM_NONE);
+			Uint32 uColor = bDisabled ? COLOR_DIM : (bSel ? COLOR_HILITE : COLOR_TEXT);
+			if (bSel) PspVideoText(18, iY, COLOR_TEXT, ">");
+			PspVideoText(28, iY, uColor, Line);
+			if (i == MENU_GBCOLOR)
+			{
+				PspVideoText(88, iY, bSel ? COLOR_HILITE : COLOR_TEXT, GbSystem::GetShadeName(_Settings.iGbColors));
+				_DrawGbSwatches(222, iY, _Settings.iGbColors);
+			}
 		}
-		if (pStatus) PspVideoText(240 - PspVideoTextWidth(pStatus) / 2, 226, uStatusColor, pStatus);
+
+		// right column top: State Save List (0..9)
+		PspVideoText(308, 26, COLOR_DIM, "State Save List");
+		if (_bRomLoaded)
+		{
+			for (int s = 0; s < 10; s++)
+			{
+				Int32 iSY = 38 + s * 9;
+				Bool bCur = (s == _Settings.iSlot);
+				if (bCur) PspVideoFillRect(278, iSY, 182, 8, COLOR_SLOT_BG);
+				Uint32 uSC = bCur ? COLOR_TEXT : (bSlotExists[s] ? COLOR_TEXT : COLOR_DIM);
+				PspVideoText(284, iSY, uSC, SlotLabels[s]);
+			}
+		} else
+		{
+			const char *pNoRom = "No ROM loaded";
+			PspVideoText(368 - PspVideoTextWidth(pNoRom) / 2, 74, COLOR_DIM, pNoRom);
+		}
+
+		// right column bottom: divider + corner live game preview (or emblem if no ROM)
+		PspVideoFillRect(278, 130, 182, 1, COLOR_DIVIDER);
+		_DrawCornerBox(iTx, iTy, iTw, iTh);
+
+		// centered confirm popup dialog (NesterJ style)
+		if (eConfirm != CONFIRM_NONE)
+		{
+			char Prompt[48];
+			char ConfirmSub[32];
+			switch (eConfirm)
+			{
+			case CONFIRM_LOAD:   snprintf(Prompt, sizeof(Prompt), "Load state slot %d ?", _Settings.iSlot); break;
+			case CONFIRM_DELETE: snprintf(Prompt, sizeof(Prompt), "Delete state slot %d ?", _Settings.iSlot); break;
+			case CONFIRM_RESET:  snprintf(Prompt, sizeof(Prompt), "Reset current game ?"); break;
+			case CONFIRM_EXIT:   snprintf(Prompt, sizeof(Prompt), "Exit to PSP menu ?"); break;
+			default:             Prompt[0] = '\0'; break;
+			}
+			snprintf(ConfirmSub, sizeof(ConfirmSub), "%s: OK   %s: Cancel", _OkKey(), _BackKey());
+			_DrawPopupBox(Prompt, COLOR_TITLE, ConfirmSub);
+		}
+
 		_EndUiFrame();
 	}
 
@@ -1248,7 +2270,8 @@ done:
 	PspSoundFlush();
 	PspSoundSetEnabled(_Settings.bSound);
 	_ReadButtons(NULL, NULL);
-	return !_bExitRequested;
+	if (_bExitRequested) return MENURET_EXIT;
+	return eResult;
 }
 
 //
@@ -1295,12 +2318,13 @@ static void _RunGame()
 		Bool bDraw;
 		int i;
 
-		// (leaving the menu with SELECT while still holding L and R must not open it again)
-		Bool bCombo = (uButtons & MENU_COMBO) == MENU_COMBO;
+		// (leaving the menu with SELECT while still holding the combo must not open it again)
+		Uint32 uComboMask = _MenuComboMasks[(_Settings.iMenuCombo >= 0 && _Settings.iMenuCombo < MENU_COMBO_NUM) ? _Settings.iMenuCombo : 0];
+		Bool bCombo = (uButtons & uComboMask) == uComboMask;
 		if (bCombo && !bComboHeld)
 		{
 			bComboHeld = TRUE;
-			if (!_RunMenu()) break;
+			if (_RunMenu(FALSE) == MENURET_EXIT) break;
 			uNextFrame = uFpsStart = _TimeUs();
 			nFpsFrames = nFpsDrawn = 0;
 			continue;
