@@ -16,6 +16,7 @@
 static PspSoundQueue _Queue;
 static volatile Bool _bRunning, _bEnabled = TRUE;
 static volatile Int32 _iSfxPos = -1;
+static Int16 _MenuSfx[PSP_MENUSFX_FRAMES];
 static SceUID _ThreadId = -1;
 static Bool _bHaveChannel;
 
@@ -44,7 +45,7 @@ static int _SoundThread(SceSize args, void *argp)
 			Int32 iSfx = iSfxStart;
 			for (i = 0; i < CHUNK_FRAMES && iSfx < PSP_MENUSFX_FRAMES; i++, iSfx++)
 			{
-				Int32 iClick = (Int32)g_PspMenuSfx[iSfx];
+				Int32 iClick = _MenuSfx[iSfx];
 				Int16 iL = _Clamp16((Int16)(pOut[i] & 0xFFFF) + iClick);
 				Int16 iR = _Clamp16((Int16)(pOut[i] >> 16) + iClick);
 				pOut[i] = (Uint16)iL | ((Uint32)(Uint16)iR << 16);
@@ -69,6 +70,7 @@ Bool PspSoundInit()
 {
 	_Queue.Reset();
 	_iSfxPos = -1;
+	PspMenuSfxBuild(_MenuSfx);
 	_bEnabled = FALSE;
 	_bHaveChannel = sceAudioSRCChReserve(CHUNK_FRAMES, PSPSOUND_RATE, 2) >= 0;
 	if (!_bHaveChannel) return FALSE;
