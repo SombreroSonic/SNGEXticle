@@ -679,19 +679,22 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 	SNSpcT *pSpc = _pSnes->GetSpc();
 	SNSpcDsp *pDsp = _pSnes->GetSpcDsp();
 
-	// SPC RAM pages written since the last job; pages 0, 1 and 0xFF are always sent (the I/O
-	// ports, the stack and the IPL ROM area change without going through the dirty flags). The
-	// mixer only reads its copy: its echo buffer is its own (SNSpcDspMixFull::FilterEcho).
-	pSpc->DirtyPages[0x00] = pSpc->DirtyPages[0x01] = pSpc->DirtyPages[0xFF] = 1;
-	memset(_Job.uDirtyMask, 0, sizeof(_Job.uDirtyMask));
-	for (Int32 iPage = 0; iPage < (SNSPC_MEM_SIZE >> 8); iPage++)
+	if (_bUseMe)
 	{
-		if (pSpc->DirtyPages[iPage])
+		// SPC RAM pages written since the last job; pages 0, 1 and 0xFF are always sent (the I/O
+		// ports, the stack and the IPL ROM area change without going through the dirty flags). The
+		// mixer only reads its copy: its echo buffer is its own (SNSpcDspMixFull::FilterEcho).
+		pSpc->DirtyPages[0x00] = pSpc->DirtyPages[0x01] = pSpc->DirtyPages[0xFF] = 1;
+		memset(_Job.uDirtyMask, 0, sizeof(_Job.uDirtyMask));
+		for (Int32 iPage = 0; iPage < (SNSPC_MEM_SIZE >> 8); iPage++)
 		{
-			pSpc->DirtyPages[iPage] = 0;
-			memcpy(&_Aram[iPage << 8], &pSpc->Mem[iPage << 8], 256);
-			_Job.uDirtyMask[iPage >> 5] |= 1u << (iPage & 31);
-			if (_bUseMe) sceKernelDcacheWritebackRange(&_Aram[iPage << 8], 256);
+			if (pSpc->DirtyPages[iPage])
+			{
+				pSpc->DirtyPages[iPage] = 0;
+				memcpy(&_Aram[iPage << 8], &pSpc->Mem[iPage << 8], 256);
+				_Job.uDirtyMask[iPage >> 5] |= 1u << (iPage & 31);
+				sceKernelDcacheWritebackRange(&_Aram[iPage << 8], 256);
+			}
 		}
 	}
 
@@ -726,7 +729,11 @@ static void _StartJob(Int32 nSamples, Uint32 uCmd, Bool bWithFrame)
 		_uSubmitted = _uSubmitted + 1;
 	} else
 	{
+		// Synchronous mixing cannot overlap SPC writes. Leave dirty flags intact
+		// so switching back to the ME refreshes every page changed on the CPU.
+		_Me.Dsp.SetMem(pSpc->Mem);
 		_RunJob();
+		_Me.Dsp.SetMem(_Aram);
 	}
 }
 

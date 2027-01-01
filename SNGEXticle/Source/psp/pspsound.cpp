@@ -2,9 +2,6 @@
 // PSP sound: a ring buffer filled by the emulator and played by a thread on a
 // 32 kHz hardware channel (the SNES output rate, so no resampling is needed).
 //
-// The ring buffer has one writer (the emulation thread) and one reader (the
-// sound thread); the PSP has a single CPU core, so volatile indices are enough.
-//
 
 #include <string.h>
 #include <pspkernel.h>
@@ -12,12 +9,11 @@
 #include "pspsound.h"
 #include "pspmenusfx.h"
 
-#define RING_FRAMES		8192				// power of two, ~256ms
-#define RING_MASK		(RING_FRAMES - 1)
-#define CHUNK_FRAMES	512					// ~16ms per hardware output
+#include "pspsoundqueue.h"
 
-static Uint32 _Ring[RING_FRAMES];			// packed stereo frames (left in the low half)
-static volatile Uint32 _uWrite, _uRead;
+#define CHUNK_FRAMES PspSoundQueue::Chunk
+
+static PspSoundQueue _Queue;
 static volatile Bool _bRunning, _bEnabled = TRUE;
 static volatile Int32 _iSfxPos = -1;
 static SceUID _ThreadId = -1;
@@ -33,30 +29,13 @@ static inline Int16 _Clamp16(Int32 iVal)
 static int _SoundThread(SceSize args, void *argp)
 {
 	static Uint32 _ALIGN(64) Chunk[2][CHUNK_FRAMES];
-	Uint32 uLast = 0;
 	int iBuffer = 0;
 
 	while (_bRunning)
 	{
 		Uint32 *pOut = Chunk[iBuffer];
-		Uint32 uAvail, i;
-
-		// the reader must never pass the writer (a flush that raced with this thread): start
-		// again from the writer's position
-		if ((Int32)(_uWrite - _uRead) < 0) _uRead = _uWrite;
-		uAvail = _uWrite - _uRead;
-
-		if (!_bEnabled) uAvail = 0;
-		if (uAvail > CHUNK_FRAMES) uAvail = CHUNK_FRAMES;
-
-		for (i = 0; i < uAvail; i++) pOut[i] = _Ring[(_uRead + i) & RING_MASK];
-		__asm__ __volatile__("" ::: "memory");
-		_uRead += uAvail;
-
-		// underrun: hold the last sample (avoids a click) for the rest of the chunk
-		if (uAvail > 0) uLast = pOut[uAvail - 1];
-		if (!_bEnabled) uLast = 0;
-		for (; i < CHUNK_FRAMES; i++) pOut[i] = uLast;
+		Uint32 i;
+		_Queue.Render(pOut, _bEnabled);
 
 		// overlay one-shot menu navigation click (plays even while game audio is paused)
 		Int32 iSfxStart = _iSfxPos;
@@ -75,22 +54,35 @@ static int _SoundThread(SceSize args, void *argp)
 		}
 
 		sceKernelDcacheWritebackRange(pOut, sizeof(Chunk[0]));
-		sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, pOut);
+		if (sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, pOut) < 0)
+		{
+			// A failed blocking call may return immediately. Never starve the emulator.
+			sceKernelDelayThread(16000);
+			continue;
+		}
 		iBuffer ^= 1;
 	}
 	return 0;
 }
 
-void PspSoundInit()
+Bool PspSoundInit()
 {
-	_uWrite = _uRead = 0;
+	_Queue.Reset();
+	_iSfxPos = -1;
+	_bEnabled = FALSE;
 	_bHaveChannel = sceAudioSRCChReserve(CHUNK_FRAMES, PSPSOUND_RATE, 2) >= 0;
-	if (!_bHaveChannel) return;
+	if (!_bHaveChannel) return FALSE;
 
 	_bRunning = TRUE;
 	// higher priority than the emulation thread (lower number) so output never starves
 	_ThreadId = sceKernelCreateThread("sound", _SoundThread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
-	if (_ThreadId >= 0) sceKernelStartThread(_ThreadId, 0, NULL);
+	if (_ThreadId >= 0 && sceKernelStartThread(_ThreadId, 0, NULL) >= 0) return TRUE;
+	_bRunning = FALSE;
+	if (_ThreadId >= 0) sceKernelDeleteThread(_ThreadId);
+	_ThreadId = -1;
+	sceAudioSRCChRelease();
+	_bHaveChannel = FALSE;
+	return FALSE;
 }
 
 void PspSoundShutdown()
@@ -112,34 +104,24 @@ void PspSoundShutdown()
 
 Int32 PspSoundQueued()
 {
-	return (Int32)(_uWrite - _uRead);
+	return (Int32)_Queue.Queued();
 }
 
 void PspSoundFlush()
 {
-	_uWrite = _uRead;
+	_Queue.Flush();
 }
 
 void PspSoundSetEnabled(Bool bEnabled)
 {
-	_bEnabled = bEnabled;
+	_bEnabled = bEnabled && _bHaveChannel;
+	if (!_bEnabled) _Queue.Flush();
 }
 
 void PspSoundPlayMenuSfx()
 {
 	if (!_bHaveChannel) return;
 	_iSfxPos = 0;
-}
-
-static inline void _Push(Uint32 uFrame)
-{
-	// drop samples if the ring is full (emulation running ahead of playback)
-	if (_uWrite - _uRead < RING_FRAMES)
-	{
-		_Ring[_uWrite & RING_MASK] = uFrame;
-		__asm__ __volatile__("" ::: "memory");
-		_uWrite = _uWrite + 1;
-	}
 }
 
 void CPspMixBuffer::GetFormat(Uint32 *puSampleRate, Uint32 *pnSampleBits, Uint32 *pnChannels)
@@ -151,19 +133,10 @@ void CPspMixBuffer::GetFormat(Uint32 *puSampleRate, Uint32 *pnSampleBits, Uint32
 
 void CPspMixBuffer::OutputSamplesMono(Int16 *pSamples, Int32 nSamples)
 {
-	if (!_bEnabled) return;
-	for (Int32 i = 0; i < nSamples; i++)
-	{
-		Uint32 uSample = (Uint16)pSamples[i];
-		_Push(uSample | (uSample << 16));
-	}
+	if (_bEnabled) _Queue.Push(pSamples, pSamples, nSamples);
 }
 
 void CPspMixBuffer::OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
 {
-	if (!_bEnabled) return;
-	for (Int32 i = 0; i < nSamples; i++)
-	{
-		_Push((Uint16)pLeft[i] | ((Uint32)(Uint16)pRight[i] << 16));
-	}
+	if (_bEnabled) _Queue.Push(pLeft, pRight, nSamples);
 }

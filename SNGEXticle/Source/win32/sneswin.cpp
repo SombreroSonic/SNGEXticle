@@ -304,7 +304,7 @@ void CSnesWin::OnMenuCommand(Uint32 uCmd)
 
 void CSnesWin::StepFrame()
 {
-	m_eState = SNESWIN_STATE_STEPFRAME;
+	if (IsRomLoaded()) m_eState = SNESWIN_STATE_STEPFRAME;
 }
 
 void CSnesWin::Pause()
@@ -312,6 +312,7 @@ void CSnesWin::Pause()
 	if (m_eState == SNESWIN_STATE_RUN)
 	{
 		ConPrint("SNES Paused\n");
+		DSoundStop();
 		m_eState = SNESWIN_STATE_PAUSED;
 	}
 	else
@@ -333,6 +334,7 @@ void CSnesWin::SetModel(SnesWinModelE eModel)
 	{
 		SaveBRAM();
 		ApplyModel();
+		DSoundStop();
 		m_pSystem->Reset();
 		LoadBRAM();
 	}
@@ -630,6 +632,7 @@ void CSnesWin::Process()
 					ConPrint("Frame: %d\n", m_Snes.GetFrame());
 #endif
 
+					DSoundStop();
 					m_eState = SNESWIN_STATE_PAUSED;
 				}
 
@@ -845,8 +848,7 @@ void CSnesWin::FreeRom()
 	m_Rom.Unload();
 	m_DDSurface.Clear();
 
-	//m_Mixer.Reset();
-	//DSoundSetMixer(NULL);
+	DSoundStop();
 
 	// set window title
 	SetTitle(_SnesWin_AppName);
@@ -1142,6 +1144,7 @@ void CSnesWin::RestoreState()
 		{
 			if (FileReadMem(Path, pState, nBytes))
 			{
+				DSoundStop();
 				m_pSystem->RestoreState(pState, nBytes);
 
 				ConPrint("State loaded from %s\n", Path);
@@ -1157,6 +1160,7 @@ void CSnesWin::Reset()
 	if (IsRomLoaded())
 	{
 		SaveBRAM();
+		DSoundStop();
 		m_pSystem->Reset();
 		ConPrint("Reset\n");
 		LoadBRAM();
@@ -1167,6 +1171,7 @@ void CSnesWin::SoftReset()
 {
 	if (IsRomLoaded())
 	{
+		DSoundStop();
 		m_pSystem->SoftReset();
 		ConPrint("Reset (soft)\n");
 	}

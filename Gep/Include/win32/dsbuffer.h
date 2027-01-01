@@ -7,6 +7,7 @@
 
 class DSBuffer : public CMixBuffer
 {
+	Bool m_bPlaying;
 	WAVEFORMATEX		m_wfx;
 	LPDIRECTSOUNDBUFFER  m_pMixBuf;
 
@@ -22,6 +23,9 @@ class DSBuffer : public CMixBuffer
 public:
 	DSBuffer(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, Uint32 nSamples);
 	~DSBuffer();
+	Bool Start();
+	void Stop();
+	Bool IsReady() const {return m_pMixBuf != NULL;}
 
 	void OutputSampleData(Uint8 *pSampleData, Uint32 nBytes);
 

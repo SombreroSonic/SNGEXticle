@@ -169,6 +169,7 @@ void SNSpcDspMix::BuildLookupTables(Uint32 nSampleRate)
 
 void SNSpcDspMix::Reset()
 {
+	m_nSampleRate = 0;
 	memset(m_Channels, 0, sizeof(m_Channels));
 }
 
@@ -177,6 +178,9 @@ void SNSpcDspMix::KeyOn(Int32 iChannel)
 	SNSpcChannelT *pChannel = &m_Channels[iChannel];
 	const SNSpcVoiceRegsT *pRegs = m_pDsp->GetVoiceRegs(iChannel);
 
+	// A retrigger starts with fresh BRR history even at the same address.
+	memset(pChannel, 0, sizeof(*pChannel));
+	pChannel->iPhase = 14 << 16;
 	pChannel->eEnvState  = SNSPCDSP_ENVSTATE_ATTACK;
 	pChannel->nEnvCount  = 0;
 	pChannel->uBlockAddr = m_pDsp->GetSampleDir(pRegs->srcn, 0);
@@ -223,14 +227,6 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	pChannel->envx = 0;					
 	pChannel->outx = 0;
 
-	#if !SNSPCDSP_MIXSILENCE
-	// sample has ended
-	if (pChannel->uBlockAddr== 0)
-	{
-		return 0;
-	}
-	#endif
-
 	//
 	// initialze envelope state based on register settings
 	//
@@ -238,13 +234,6 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	{
 		SNSpcEnvStateE eNewState = pChannel->eEnvState;
 		
-		#if !SNSPCDSP_MIXSILENCE
-		if (!pRegs->gain)
-		{
-			return 0;
-		}
-		#endif
-
 		if (pChannel->eEnvState!=SNSPCDSP_ENVSTATE_RELEASE && pChannel->eEnvState!=SNSPCDSP_ENVSTATE_SILENCE)
 		{
 			// enforce gain modes
@@ -267,7 +256,7 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 			}
 
 			// the equivilent of a gain "key-on"
-			if (eNewState!= pChannel->eEnvState)
+			if (eNewState != pChannel->eEnvState || eNewState == SNSPCDSP_ENVSTATE_DIRECT)
 			{
 				pChannel->eEnvState = eNewState;
 				pChannel->nEnvCount = 0;
@@ -526,7 +515,7 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 	pChannel->BlockData[0][15] = pChannel->BlockData[1][15];
 
 	// decode next block (wrap safely at 64 KB ARAM end)
-	if (pChannel->uBlockAddr!=0) 
+	if (!pChannel->uEndStage)
 	{
 		Uint8 *pBlock = m_pDsp->GetMem() + (pChannel->uBlockAddr & 0xFFFF);
 		Uint8 Wrapped[9];
@@ -542,8 +531,7 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 		pChannel->uBlockAddr = (Uint16)(pChannel->uBlockAddr + 9);
 	}  else
 	{
-		// fade out slowly
-//		SNSpcBRRClear(pChannel->BlockData[1], pChannel->BlockData[0][15] - (pChannel->BlockData[0][15]>>1));
+		pChannel->uEndStage = 2;
 		SNSpcBRRClear(pChannel->BlockData[1], 0);
 	}
 
@@ -562,7 +550,7 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 			pChannel->uBlockAddr = m_pDsp->GetSampleDir(pRegs->srcn, 2);
 		} else
 		{
-			pChannel->uBlockAddr = 0;
+			pChannel->uEndStage = 1;
 		}
 	}
 }
@@ -577,33 +565,9 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, 
 	Uint32 uPitch;
 	Int16 *pBlockData;
 
-#if !SNSPCDSP_MIXSILENCE
-	if (pChannel->uBlockAddr == 0)
-	{
-		pChannel->uOldBlockAddr = pChannel->uBlockAddr;
-		// silent sample data
-		return 0;
-	}
-#endif
-
 	PROF_ENTER("SNSpcDspOutputSample");
 
 	pBlockData = pChannel->BlockData[1];
-
-	// did something external change the block address?
-	// fix to keep interpolation correct
-	if (pChannel->uBlockAddr!= pChannel->uOldBlockAddr)
-	{
-		// this is done to ensure interpolation is correct from old sample to new sample
-		pBlockData[14] = pBlockData[(pChannel->iPhase >> 16) + 0];
-		pBlockData[15] = pBlockData[(pChannel->iPhase >> 16) + 1];
-
-		// trigger decode, retain fractional component 
-		pChannel->iPhase &= 0xFFFF;
-		pChannel->iPhase |= 14 << 16;		
-	}
-
-
 
 	// get pitch
 	uPitch = pRegs->pitch_lo | (pRegs->pitch_hi<<8);
@@ -622,7 +586,7 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, 
 //		Int32 iFrac;
 		Int32 iSample0, iSample1;
 
-		if (iPhase >= (14 << 16))
+		while (iPhase >= (14 << 16))
 		{
 			// fetch next block
 			FetchBlock(iChannel);
@@ -630,9 +594,11 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, 
 			iPhase -= (16<<16);
 		}
 
-		pSample = &pBlockData[iPhase>>16];
+		// Negative phase selects the previous block's final two samples.
+		Int32 index = iPhase >> 16;
+		pSample = index < 0 ? &pChannel->BlockData[0][16 + index] : &pBlockData[index];
 		iSample0 = pSample[0];
-		iSample1 = pSample[1];
+		iSample1 = index == -1 ? pBlockData[0] : pSample[1];
 		// write samples to be filtered later
 		pFrac[0]= (Uint16)iPhase;  // phase = 0.15,  % of interpolation,   0000 = Sample0  FFFF = Sample1
 		pFrac++;
@@ -656,8 +622,8 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, 
 	}
 
 
-	// voice ended?
-	if (pChannel->uBlockAddr == 0)
+	// Keep the decoded tail across mixer calls, including the two interpolation samples.
+	if (pChannel->uEndStage == 2 && iPhase >= 0)
 	{
 		pChannel->eEnvState = SNSPCDSP_ENVSTATE_SILENCE;
 		pChannel->endx = TRUE;
@@ -1121,7 +1087,7 @@ void _MixEcho(Int16 *pOut, Int32 *pMain, SNSpcEchoSampleT *pEcho, Int32 nSamples
 
  */
 
-static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pEchoRight, Int32 nSamples, Int32 iEchoFeedback, Int16 *pEchoBuf, Uint32 uEchoAddr, Uint32 uEchoSize, const Int16 *pCoeff, SNSpcFIRFilterT *pFilter)
+static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pEchoRight, Int32 nSamples, Int32 iEchoFeedback, Bool writeEcho, Int16 *pEchoBuf, Uint32 uEchoAddr, Uint32 uEchoSize, const Int16 *pCoeff, SNSpcFIRFilterT *pFilter)
 {
 	Int32 iFilterPos;
 	iFilterPos = pFilter[0].iPos;
@@ -1142,7 +1108,7 @@ static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pE
 		// get pointer to start of filter line
 		pFilterLineL = &pFilter[0].Line[iFilterPos&7];
 		pFilterLineR = &pFilter[1].Line[iFilterPos&7];
-		iFilterPos--;
+		iFilterPos = (iFilterPos + 7) & 7;
 
 		// write sample twice for doubled line
 		pFilterLineL[0] = iEchoSampleL;
@@ -1193,8 +1159,11 @@ static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pE
 		else if (iEchoSampleR < -0x8000) iEchoSampleR = -0x8000;
 
 		// write sample to echo buffer (1.15.0)
-		pEchoBuf[uEchoAddr+0] = (Int16)iEchoSampleL;
-		pEchoBuf[uEchoAddr+1] = (Int16)iEchoSampleR;
+		if (writeEcho)
+		{
+			pEchoBuf[uEchoAddr+0] = (Int16)iEchoSampleL;
+			pEchoBuf[uEchoAddr+1] = (Int16)iEchoSampleR;
+		}
 
 		// wrap echo address
 		uEchoAddr+=2;
@@ -1292,7 +1261,8 @@ void SNSpcDspMixFull::FilterEcho(Int16 *pLeftEcho, Int16 *pRightEcho, Int32 nSam
 	PROF_ENTER("SNSpcDspFilterEchoStereo");
 	// filter echo (left)
 	m_Echo.uEchoAddr = _FilterEchoStereo(pLeftEcho, pRightEcho, nSamples, 
-		(Int8)m_pDsp->GetReg(SNSPCDSP_REG_EFB), pEchoBuf, uEchoAddr, uEchoSize, FilterCoeff, m_Echo.Filter);
+		(Int8)m_pDsp->GetReg(SNSPCDSP_REG_EFB), !(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x20),
+		pEchoBuf, uEchoAddr, uEchoSize, FilterCoeff, m_Echo.Filter);
 
 	PROF_LEAVE("SNSpcDspFilterEchoStereo");
 }
@@ -1310,8 +1280,7 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 	SNSpcDspDataT *pData;
 	Int32 nTotalSamples, nSamples;
 	Uint32 nSampleRate, nSampleChannels, nSampleBits;
-	Uint32 uCycle=0;
-	Uint32 uCyclesPerSample;
+	Uint32 uRendered = 0;
 	Int32 nSamplesPerUpdate;
 
 #if SNSPCDSP_INFOSCRATCHPAD
@@ -1347,7 +1316,9 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 	}
 
 	// calculate number of cycles per sample
-	uCyclesPerSample  = 32 * SNSPC_CYCLE;
+	const Uint32 uCyclesPerSample = 32 * SNSPC_CYCLE;
+	const Uint32 uCyclesPerSecond = uCyclesPerSample * SNSPCDSP_SAMPLERATE;
+	const bool nativeRate = nSampleRate == SNSPCDSP_SAMPLERATE;
 	nSamplesPerUpdate = SNSPCDSP_MAXSAMPLES;
 
 	// mix in chunks of <SNSPCDSP_MAXSAMPLES size for cache coherency
@@ -1357,7 +1328,9 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		Uint8 uEchoEnable;
 
 		// dequeue write queue up to current cycle time
-		m_pDsp->Sync(uCycle);
+		// Dequeue uses a strict comparison. Include writes exactly on this sample.
+		Uint32 uCycle = nativeRate ? uRendered * uCyclesPerSample : (Uint32)((Uint64)uRendered * uCyclesPerSecond / nSampleRate);
+		m_pDsp->Sync(uCycle + 1);
 
 		// get echo enable bits
 		uEchoEnable = m_pDsp->GetReg(SNSPCDSP_REG_EON);
@@ -1366,6 +1339,15 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		// dont update more than samples-per-update at a time
 		nSamples = nTotalSamples;
 		if (nSamples > nSamplesPerUpdate) nSamples = nSamplesPerUpdate;
+		const SNQueueElementT *next = m_pDsp->NextWrite();
+		if (next)
+		{
+			// At 32 kHz avoid software 64-bit division on the PSP.
+			Uint64 boundary = nativeRate ? 1 + (next->uCycle - 1) / uCyclesPerSample
+				: ((Uint64)next->uCycle * nSampleRate + uCyclesPerSecond - 1) / uCyclesPerSecond;
+			if (boundary > uRendered && boundary < uRendered + nSamples)
+				nSamples = (Int32)(boundary - uRendered);
+		}
 
 		// clear main and echo buffers
 		_SNSpcDspMemset64((Uint64 *)pData->Main[0], (sizeof(Int32) * nSamples+7) / 8);
@@ -1381,8 +1363,7 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 			PROF_LEAVE("SNSpcDspOutputNoise");
 		}
 
-		// check mute
-		if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x40)) 
+		// Mute affects the output only. Voices and echo keep advancing.
 		{
 			Bool bPitchModReady = FALSE;
 
@@ -1481,11 +1462,8 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 				bPitchModReady = bNeedModSource;
 			}
 
-			if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x20))
-			{
-				// filter echo output to echo buffer
-				FilterEcho(pData->Echo[0], pData->Echo[1], nSamples, nSampleRate, FALSE);
-			}
+			// FLG bit 5 inhibits writes, but the delay line still plays and advances.
+			FilterEcho(pData->Echo[0], pData->Echo[1], nSamples, nSampleRate, FALSE);
 		}
 
 		// mix main + echo to output buffer
@@ -1495,6 +1473,12 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		_MixEcho(OutRightData, pData->Main[1], pData->Echo[1], nSamples, 
 			(Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLR), (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLR));
 		PROF_LEAVE("SNSpcDspMixEcho");
+
+		if (m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x40)
+		{
+			memset(OutLeftData, 0, sizeof(Int16) * nSamples);
+			memset(OutRightData, 0, sizeof(Int16) * nSamples);
+		}
 
 		// output buffer to sound hardware
 		if (nSampleChannels == 2)
@@ -1506,7 +1490,7 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		nTotalSamples -= nSamples;
 
 		// increment cycle count
-		uCycle += nSamples * uCyclesPerSample;
+		uRendered += nSamples;
 	}
 
 	// flush sample data to output
@@ -1526,7 +1510,7 @@ void SNSpcDspMixSilent::FetchBlock(Int32 iChannel)
 	SNSpcChannelT *pChannel = GetChannel(iChannel);
 
 	// decode next block
-	if (pChannel->uBlockAddr!=0) 
+	if (!pChannel->uEndStage)
 	{
 		Uint8 uFlags = 0;
 
@@ -1546,16 +1530,15 @@ void SNSpcDspMixSilent::FetchBlock(Int32 iChannel)
 				pChannel->uBlockAddr = m_pDsp->GetSampleDir(pRegs->srcn, 2);
 			} else
 			{
-				pChannel->uBlockAddr = 0;
+				pChannel->uEndStage = 1;
 			}
 		}
 
-	}  
+	} else
+	{
+		pChannel->uEndStage = 2;
+	}
 }
-
-
-
-
 
 Int32 SNSpcDspMixSilent::OutputSample(Int32 iChannel, Int32 nSamples, Int32 nSampleRate)
 {
@@ -1564,13 +1547,6 @@ Int32 SNSpcDspMixSilent::OutputSample(Int32 iChannel, Int32 nSamples, Int32 nSam
 	Int32 iPhase;
 	Int32 iPhaseInc;
 	Uint32 uPitch;
-
-	if (pChannel->uBlockAddr == 0)
-	{
-		pChannel->uOldBlockAddr = pChannel->uBlockAddr;
-		// silent sample data
-		return 0;
-	}
 
 	PROF_ENTER("SNSpcDspOutputSampleSilent");
 
@@ -1586,7 +1562,7 @@ Int32 SNSpcDspMixSilent::OutputSample(Int32 iChannel, Int32 nSamples, Int32 nSam
 
 	while (nSamples > 0)
 	{
-		if (iPhase >= (14 << 16))
+		while (iPhase >= (14 << 16))
 		{
 			// fetch next block
 			FetchBlock(iChannel);
@@ -1599,8 +1575,8 @@ Int32 SNSpcDspMixSilent::OutputSample(Int32 iChannel, Int32 nSamples, Int32 nSam
 		nSamples--;
 	}
 
-	// voice ended?
-	if (pChannel->uBlockAddr == 0)
+	// Keep the decoded tail across mixer calls, including the two interpolation samples.
+	if (pChannel->uEndStage == 2 && iPhase >= 0)
 	{
 		pChannel->eEnvState = SNSPCDSP_ENVSTATE_SILENCE;
 		pChannel->endx = TRUE;      // this is what we came here for
@@ -1635,7 +1611,7 @@ void SNSpcDspMixSilent::Mix(CMixBuffer *pMixBuf)
 		m_nSampleRate = nSampleRate;
 	}
 
-	if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x40)) // check mute
+	// Advance voices even while muted.
 	{
 		for (iChannel=0; iChannel < SNSPCDSP_CHANNEL_NUM; iChannel++)
 		{

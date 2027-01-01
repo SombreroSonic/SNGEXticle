@@ -157,13 +157,18 @@ CPU writing 32-bit pixels. Lines dimmed by the master brightness use a dimmed co
 Lines with colour math are blended by the Media Engine (see below) or the CPU. The result is
 identical either way.
 
+**Audio playback.** The PSP queues two 512-sample stereo blocks (32 ms at 32 kHz) before
+starting playback. If the queue runs dry, the output fades to silence and waits for two blocks
+again. The desktop build includes a queue regression test, run with
+`ctest --test-dir build -R psp_audio_queue --output-on-failure`.
+
 **Sound mixing on the Media Engine.** The PSP's second CPU, the Media Engine, runs the SNES sound
 mixer. The main CPU emulates in the core's deterministic mode, where the game only sees the
 envelope-only mixer, and each frame hands the Media Engine the frame's DSP register writes (with
 their cycle times), the sample address each key-on read, and the SPC RAM pages that changed. The
 Media Engine replays them on its own copy of the DSP and mixes the frame while the main CPU
-emulates the next one, so sound is one frame (17 ms) later; the samples are identical to mixing on
-the main CPU. The Media Engine is
+emulates the next one. This adds one frame of latency. During MSU-1 streaming, the main CPU
+waits for the current frame's mix so the two audio sources stay aligned. The Media Engine is
 started with libmecore by mcidclan (MIT licence, see `licenses/libmecore-MIT.txt`), whose kernel
 helper needs custom firmware; on first start it writes `kcall.prx` next to `EBOOT.PBP`. If the
 Media Engine cannot be started, or stops answering, its work moves to the main CPU. In PPSSPP, turn

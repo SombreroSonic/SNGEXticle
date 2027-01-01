@@ -592,6 +592,7 @@ static Emu::System *_pSystem = &_Snes;	// what runs the loaded game
 static Emu::Rom *_pRom = &_Rom;
 static CRenderSurface _Surface;
 static CPspMixBuffer _MixBuffer;
+static Bool _bAudioReady;
 static SNPPUColorCalibT _ColorCalib = {0.9f, 15.0f, 0.2f};
 
 static Uint8 *_pRomData;
@@ -668,8 +669,8 @@ static void _WriteSram(Bool bForce)
 	if (nBytes <= 0 || _bBenchMode) return;
 	if (bForce || _SavedSram.size() != (size_t)nBytes || memcmp(&_SavedSram[0], _pSystem->GetSRAMData(), nBytes) != 0)
 	{
-		_SavedSram.assign(_pSystem->GetSRAMData(), _pSystem->GetSRAMData() + nBytes);
-		_SaveFile(_SramPath, &_SavedSram[0], nBytes);
+		if (_SaveFile(_SramPath, _pSystem->GetSRAMData(), nBytes))
+			_SavedSram.assign(_pSystem->GetSRAMData(), _pSystem->GetSRAMData() + nBytes);
 	}
 }
 
@@ -840,7 +841,7 @@ static Bool _LoadState(int iSlot)
 static void _ApplyMediaEngine()
 {
 	int iUse = _pNoMe ? (int)PSPME_OFF : _Settings.iMediaEngine;
-	PspMeAudioSetUseMe(iUse == PSPME_SOUND);
+	PspMeAudioSetUseMe(iUse == PSPME_SOUND && !_bGb);
 	// (the Game Boy core does not use the Media Engine)
 	PspMePpuSetUseMe(iUse == PSPME_PICTURE && !_bGb, PspVideoGetTexture());
 }
@@ -1842,6 +1843,7 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 	// the menu does not need full speed
 	scePowerSetClockFrequency(222, 222, 111);
 	PspSoundSetEnabled(FALSE);
+	if (_bRomLoaded && !_bGb) PspMeAudioFinish(NULL);
 	_WriteSram(FALSE);
 	_RefreshSlotList(bSlotExists, SlotLabels);
 	_FormatBattery(Battery, sizeof(Battery));
@@ -2294,10 +2296,25 @@ static FrameRateT _GetFrameRate()
 	return (_Rom.m_eVideoType == SNROM_VIDEO_PAL) ? _Pal : _Ntsc;
 }
 
+// The ME normally delivers audio one frame late. MSU-1 must mix against
+// the current frame, otherwise Finish() pads the pipeline with extra samples.
+static void _OutputSnesAudio(CMixBuffer *out, Int32 count)
+{
+	if (_Snes.IsMsu1Active() && _Snes.GetMsu1()->IsPlaying())
+	{
+		PspMeAudioFinish(out);
+		CMsuMixBuffer msu(_Snes.GetMsu1(), out, count);
+		PspMeAudioFrame(&msu, count);
+		PspMeAudioFinish(&msu);
+		msu.Finish();
+	}
+	else PspMeAudioFrame(out, count);
+}
+
 static void _RunGame()
 {
 	FrameRateT Rate = {0, 0, 0};
-	const Int32 iTargetQueue = PSPSOUND_RATE / 10;		// ~100ms of audio queued
+	const Int32 iTargetQueue = PSPSOUND_RATE / 20;		// 50 ms, excluding hardware buffers
 	Uint64 uNextFrame = _TimeUs();
 	Uint64 uFpsStart = uNextFrame;
 	Uint32 uSampleFrac = 0;
@@ -2336,6 +2353,13 @@ static void _RunGame()
 		if (Rate.uUs != NewRate.uUs)
 		{
 			Rate = NewRate;
+			// Follow the actual frame deadline in gameplay. Benchmark mode keeps
+			// the same integer 50/60 Hz sample counts as snheadless.
+			if (!_bGb)
+			{
+				Rate.uAdd = PSPSOUND_RATE * Rate.uUs;
+				Rate.uDiv = 1000000;
+			}
 			uSampleFrac = 0;
 		}
 
@@ -2357,11 +2381,11 @@ static void _RunGame()
 		uSampleFrac += Rate.uAdd;
 		_MixBuffer.m_nFrameSamples = uSampleFrac / Rate.uDiv;
 		uSampleFrac %= Rate.uDiv;
-		if (_Settings.bSound)
+		if (_Settings.bSound && _bAudioReady)
 		{
 			Int32 iQueued = PspSoundQueued();
-			if (iQueued < iTargetQueue / 2) _MixBuffer.m_nFrameSamples += 8;
-			else if (iQueued > iTargetQueue * 2) _MixBuffer.m_nFrameSamples -= 8;
+			if (iQueued < iTargetQueue / 2) _MixBuffer.m_nFrameSamples += 4;
+			else if (iQueued > iTargetQueue + iTargetQueue / 2) _MixBuffer.m_nFrameSamples -= 4;
 		}
 
 		// the game sees the deterministic envelope-only mixer; the full mixer is an output stage
@@ -2372,15 +2396,7 @@ static void _RunGame()
 		} else
 		{
 			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-			if (_Snes.IsMsu1Active() && _Snes.GetMsu1()->IsPlaying())
-			{
-				CMsuMixBuffer MsuMix(_Snes.GetMsu1(), &_MixBuffer, _MixBuffer.m_nFrameSamples);
-				PspMeAudioFrame(&MsuMix, _MixBuffer.m_nFrameSamples);
-				MsuMix.Finish();
-			} else
-			{
-				PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
-			}
+			_OutputSnesAudio(&_MixBuffer, _MixBuffer.m_nFrameSamples);
 		}
 		uFrame++;
 		nFpsFrames++;
@@ -2576,7 +2592,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		FrameRateT Rate = _GetFrameRate();
 		Uint32 uSampleFrac = 0;
 		CBenchMixBuffer BenchAudio;
-		Bool bOnMe = PspMeAudioSetUseMe(!_pNoMe && _Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
+		Bool bOnMe = PspMeAudioSetUseMe(!_bGb && !_pNoMe && _Settings.iMediaEngine != PSPME_OFF && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
 		PspMeBlendSetEnabled(!bCpuMath);
 		PspMePpuSetUseMe(!_pNoMe && bMePpu && !_bGb, PspVideoGetTexture());
@@ -2607,15 +2623,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			} else
 			{
 				_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
-				if (_Snes.IsMsu1Active() && _Snes.GetMsu1()->IsPlaying())
-				{
-					CMsuMixBuffer MsuMix(_Snes.GetMsu1(), &BenchAudio, BenchAudio.m_nFrameSamples);
-					PspMeAudioFrame(&MsuMix, BenchAudio.m_nFrameSamples);
-					MsuMix.Finish();
-				} else
-				{
-					PspMeAudioFrame(&BenchAudio, BenchAudio.m_nFrameSamples);
-				}
+				_OutputSnesAudio(&BenchAudio, BenchAudio.m_nFrameSamples);
 			}
 
 			// the finished frame as the GPU builds it (with GPU palette lookup, the emulator's own
@@ -2769,14 +2777,15 @@ int main(int argc, char **argv)
 	_InitCore();
 	PspMeAudioInit(&_Snes, FALSE);
 	PspVideoSetGpuPalette(_Settings.bGpuPalette);
-	_ApplyMediaEngine();
+	// _LoadRom selects the engine once the console is known.
 
 	if (_FileExists(_AppDir + "BENCH.TXT"))
 	{
 		_RunBenchmark(_AppDir + "BENCH.TXT");
 	} else
 	{
-		PspSoundInit();
+		_bAudioReady = PspSoundInit();
+		if (!_bAudioReady) _MessageBox("Audio unavailable. Continuing without sound.", COLOR_BAD);
 		if (pNotice) _MessageBox(pNotice, COLOR_HILITE);
 		while (!_bRomLoaded && !_bExitRequested)
 		{

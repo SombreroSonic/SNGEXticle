@@ -70,6 +70,7 @@ public:
 
 static CPaletteLineSink _PaletteLineSink;
 static Bool _bGpuPalette;
+static Bool _bDrawPending;
 
 Bool CPaletteLineSink::PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity)
 {
@@ -415,6 +416,7 @@ void PspVideoDrawFrameInRect(Int32 iX, Int32 iY, Int32 iW, Int32 iH, Bool bFilte
 
 	sceGuDisable(GU_TEXTURE_2D);
 	sceGuFinish();
+	_bDrawPending = TRUE;
 }
 
 void PspVideoDrawFrame(PspScaleE eScale, Bool bFilter, Bool bDim)
@@ -431,16 +433,20 @@ void PspVideoClear(Uint32 uColor)
 	sceGuClearColor(uColor);
 	sceGuClear(GU_COLOR_BUFFER_BIT);
 	sceGuFinish();
+	_bDrawPending = TRUE;
 }
 
 void PspVideoSync()
 {
+	// Menu and FPS overlays already wait before drawing text on the CPU.
+	if (!_bDrawPending) return;
 	sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+	_bDrawPending = FALSE;
 }
 
 void PspVideoFlip(Bool bVsync)
 {
-	sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+	PspVideoSync();
 	if (bVsync) sceDisplayWaitVblankStart();
 	_uDrawOffset = (Uint32)sceGuSwapBuffers();
 }

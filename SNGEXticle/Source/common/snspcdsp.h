@@ -111,7 +111,7 @@ struct SNSpcChannelT
 	Uint8			envx;
 	Uint8			outx;
 	Uint8			endx;
-	Uint8			pad;
+	Uint8			uEndStage;	// 0 playing, 1 final BRR block, 2 interpolation tail
 
 	Int16			BlockData[2][16];	// decoded data of current block plus previous 2 samples
 };
@@ -189,6 +189,7 @@ public:
 	void	ClearWriteLog() {m_nLog = 0; m_bLogOverflow = FALSE;}
 
 	Bool	EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData);
+	const SNQueueElementT *NextWrite() const {return m_Queue.Peek();}
 	void	Sync(Uint32 uCycle);
 	void	Sync(void);
 

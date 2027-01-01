@@ -11,7 +11,7 @@
 
 #define PSPSOUND_RATE	32000
 
-void	PspSoundInit();
+Bool	PspSoundInit();
 void	PspSoundShutdown();
 
 // stereo sample frames waiting to be played

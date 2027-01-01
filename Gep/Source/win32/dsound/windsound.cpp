@@ -90,12 +90,23 @@ void DSoundSetFormat(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, U
 			wfx.nSamplesPerSec, wfx.wBitsPerSample, wfx.nChannels == 2 ? "stereo" : "mono");
 
 		// create secondary buffer
-		_DSound_pBuffer = new DSBuffer(wfx.nSamplesPerSec, wfx.wBitsPerSample, wfx.nChannels, nSamples);
+		_DSound_pBuffer = new DSBuffer(uSampleRate, nSampleBits, nChannels, nSamples);
+		if (!_DSound_pBuffer->IsReady())
+		{
+			delete _DSound_pBuffer;
+			_DSound_pBuffer = NULL;
+		}
 	}
+}
+
+void DSoundStop()
+{
+	if (_DSound_pBuffer) _DSound_pBuffer->Stop();
 }
 
 CMixBuffer *DSoundGetBuffer()
 {
+	if (!_DSound_pBuffer || !_DSound_pBuffer->Start()) return NULL;
 	return _DSound_pBuffer;
 }
 

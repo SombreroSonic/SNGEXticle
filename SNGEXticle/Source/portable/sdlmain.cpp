@@ -121,7 +121,7 @@ static Bool _SaveFile(const std::string &FileName, const void *pData, Uint32 nBy
 	Bool bOk;
 	if (!pFile) return FALSE;
 	bOk = fwrite(pData, 1, nBytes, pFile) == nBytes;
-	fclose(pFile);
+	if (fclose(pFile) != 0) bOk = FALSE;
 	return bOk;
 }
 
@@ -311,7 +311,7 @@ int main(int argc, char **argv)
 	// SDL setup
 	//
 
-	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0)
+	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0)
 	{
 		fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
 		free(pRomData);
@@ -366,16 +366,16 @@ int main(int argc, char **argv)
 		Want.format   = AUDIO_S16SYS;
 		Want.channels = 2;
 		Want.samples  = 512;
-		uAudio = SDL_OpenAudioDevice(NULL, 0, &Want, &Have, 0);
-		if (uAudio) SDL_PauseAudioDevice(uAudio, 0);
-		else fprintf(stderr, "no audio: %s\n", SDL_GetError());
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+			uAudio = SDL_OpenAudioDevice(NULL, 0, &Want, &Have, 0);
+		if (!uAudio) fprintf(stderr, "no audio: %s\n", SDL_GetError());
 	}
 
 	SDL_GameController *pController = NULL;
 
 	//
 	// main loop: frames are paced by the clock; audio is kept near a small
-	// queue depth by producing one sample more or less per frame as needed
+	// queue depth by producing two samples more or less per frame as needed
 	//
 
 	const double fFrameRate = bGb ? GB_FRAMERATE : (Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50.007 : 60.099;
@@ -384,6 +384,7 @@ int main(int argc, char **argv)
 	double fNextFrame = (double)SDL_GetPerformanceCounter();
 	double fSampleFrac = 0.0;
 	Bool bQuit = FALSE, bPaused = FALSE, bFast = FALSE;
+	Bool bPrimeAudio = TRUE;
 	Uint32 uFrames = 0;
 
 	while (!bQuit)
@@ -411,8 +412,8 @@ int main(int argc, char **argv)
 				switch (Event.key.keysym.scancode)
 				{
 				case SDL_SCANCODE_ESCAPE: bQuit = TRUE; break;
-				case SDL_SCANCODE_P:      bPaused = !bPaused; break;
-				case SDL_SCANCODE_F1:     pSystem->SoftReset(); break;
+				case SDL_SCANCODE_P:      bPaused = !bPaused; bPrimeAudio = TRUE; break;
+				case SDL_SCANCODE_F1:     pSystem->SoftReset(); bPrimeAudio = TRUE; break;
 				case SDL_SCANCODE_F2:
 					{
 						Int32 nStateSize = pSystem->GetStateSize();
@@ -431,6 +432,7 @@ int main(int argc, char **argv)
 						if (pState && (bGb ? Gb.IsStateSizeValid((Int32)nBytes) : Snes.IsStateSizeValid((Int32)nBytes)))
 						{
 							pSystem->RestoreState(pState, (Int32)nBytes);
+							bPrimeAudio = TRUE;
 							printf("state loaded\n");
 						}
 						free(pState);
@@ -443,7 +445,14 @@ int main(int argc, char **argv)
 			}
 		}
 
+		Bool wasFast = bFast;
 		bFast = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB] != 0;
+		if (uAudio && (bFast != wasFast || bPrimeAudio))
+		{
+			SDL_PauseAudioDevice(uAudio, 1);
+			SDL_ClearQueuedAudio(uAudio);
+			bPrimeAudio = FALSE;
+		}
 
 		if (bPaused)
 		{
@@ -464,6 +473,7 @@ int main(int argc, char **argv)
 		if (uAudio && !bFast)
 		{
 			Uint32 uQueued = SDL_GetQueuedAudioSize(uAudio);
+			if (!uQueued) SDL_PauseAudioDevice(uAudio, 1);
 			if (uQueued < uTargetQueue / 2) nSamples += 2;
 			else if (uQueued > uTargetQueue * 2) nSamples -= 2;
 		}
@@ -475,7 +485,14 @@ int main(int argc, char **argv)
 
 		if (uAudio && !bFast && !MixBuffer.m_Samples.empty())
 		{
-			SDL_QueueAudio(uAudio, &MixBuffer.m_Samples[0], (Uint32)(MixBuffer.m_Samples.size() * sizeof(Int16)));
+			if (SDL_QueueAudio(uAudio, &MixBuffer.m_Samples[0], (Uint32)(MixBuffer.m_Samples.size() * sizeof(Int16))) != 0)
+			{
+				fprintf(stderr, "audio queue failed: %s\n", SDL_GetError());
+				SDL_CloseAudioDevice(uAudio);
+				uAudio = 0;
+			}
+			else if (SDL_GetAudioDeviceStatus(uAudio) == SDL_AUDIO_PAUSED && SDL_GetQueuedAudioSize(uAudio) >= uTargetQueue / 2)
+				SDL_PauseAudioDevice(uAudio, 0);
 		}
 
 		// present (every frame, or every 8th when fast forwarding)
@@ -527,14 +544,18 @@ int main(int argc, char **argv)
 		// write battery ram when the game changes it (checked about once a second)
 		if (nSramBytes > 0 && (uFrames % 60) == 0 && memcmp(&SavedSram[0], pSystem->GetSRAMData(), nSramBytes) != 0)
 		{
-			SavedSram.assign(pSystem->GetSRAMData(), pSystem->GetSRAMData() + nSramBytes);
-			_SaveFile(SramFile, &SavedSram[0], nSramBytes);
+			// Keep the last successful snapshot so a failed save is retried.
+			if (_SaveFile(SramFile, pSystem->GetSRAMData(), nSramBytes))
+				SavedSram.assign(pSystem->GetSRAMData(), pSystem->GetSRAMData() + nSramBytes);
+			else
+				fprintf(stderr, "cannot save %s, will retry\n", SramFile.c_str());
 		}
 	}
 
 	if (nSramBytes > 0 && memcmp(&SavedSram[0], pSystem->GetSRAMData(), nSramBytes) != 0)
 	{
-		_SaveFile(SramFile, pSystem->GetSRAMData(), nSramBytes);
+		if (!_SaveFile(SramFile, pSystem->GetSRAMData(), nSramBytes))
+			fprintf(stderr, "cannot save %s on exit\n", SramFile.c_str());
 	}
 
 	if (pController) SDL_GameControllerClose(pController);

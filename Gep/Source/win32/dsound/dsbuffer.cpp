@@ -1,4 +1,5 @@
 
+#include <windows.h>
 #include <dsound.h>
 #include "types.h"
 #include "console.h"
@@ -77,6 +78,8 @@ Bool DSBuffer::Alloc(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, U
 	DSBUFFERDESC dsbdesc;
 	LPDIRECTSOUND pDSound = DSoundGetObject();
 
+	if (!pDSound || nSampleBits != 16 || nChannels != 2 || !nSamples) return FALSE;
+
 	// set wave format
 	memset(&m_wfx, 0, sizeof(m_wfx)); 
 	m_wfx.wFormatTag		= WAVE_FORMAT_PCM; 
@@ -106,6 +109,28 @@ Bool DSBuffer::Alloc(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, U
 
 
 
+	ConPrint("DirectSound Mixer: %dhz %d-bit %s (%d samples)\n",	m_wfx.nSamplesPerSec, m_wfx.wBitsPerSample, m_wfx.nChannels == 2 ? "stereo" : "mono", m_nSamples);
+	return TRUE;
+}
+
+void DSBuffer::Stop()
+{
+	if (m_bPlaying)
+	{
+		m_pMixBuf->Stop();
+		m_bPlaying = FALSE;
+	}
+}
+
+Bool DSBuffer::Start()
+{
+	if (m_bPlaying) return TRUE;
+	if (!m_pMixBuf) return FALSE;
+	DWORD status;
+	if (m_pMixBuf->GetStatus(&status) != DS_OK) return FALSE;
+	if ((status & DSBSTATUS_BUFFERLOST) && m_pMixBuf->Restore() != DS_OK) return FALSE;
+	if (m_pMixBuf->SetCurrentPosition(0) != DS_OK) return FALSE;
+
 	void *pData0, *pData1;
 	DWORD nData0, nData1;
 
@@ -114,18 +139,18 @@ Bool DSBuffer::Alloc(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, U
 	{
 		// silence buffer
 		memset(pData0, 0, nData0);
-		memset(pData1, 0, nData1);
+		if (nData1) memset(pData1, 0, nData1);
 
 		// unlock buffer
-		m_pMixBuf->Unlock(pData0, nData0, pData1, nData1);
-	}
+		if (m_pMixBuf->Unlock(pData0, nData0, pData1, nData1) != DS_OK) return FALSE;
+	} else return FALSE;
 
 
 	// play mixing buffer
-	m_pMixBuf->Play(0, 0, DSBPLAY_LOOPING);
+	if (m_pMixBuf->Play(0, 0, DSBPLAY_LOOPING) != DS_OK) return FALSE;
 	m_uOutputPos = 0;
 
-	ConPrint("DirectSound Mixer: %dhz %d-bit %s (%d samples)\n",	m_wfx.nSamplesPerSec, m_wfx.wBitsPerSample, m_wfx.nChannels == 2 ? "stereo" : "mono", m_nSamples);
+	m_bPlaying = TRUE;
 	return TRUE;
 }
 
@@ -149,7 +174,11 @@ Int32 DSBuffer::GetOutputSamples()
 
 	// get play position
 	// write behind play position
-	m_pMixBuf->GetCurrentPosition(&uPlayPos,NULL);
+	if (!m_pMixBuf || m_pMixBuf->GetCurrentPosition(&uPlayPos,NULL) != DS_OK)
+	{
+		Stop();
+		return 0;
+	}
 
 	// see if wrap occurred
 	if (m_uOutputPos <= uPlayPos)
@@ -175,6 +204,8 @@ void DSBuffer::OutputSampleData(Uint8 *pSampleData, Uint32 nBytes)
 	void *pData0, *pData1;
 	DWORD nData0, nData1;
 
+	if (!m_bPlaying || !nBytes) return;
+
 	// cant write more data than in buffer
 	if (nBytes > m_nBytes) 
 	{
@@ -193,7 +224,16 @@ void DSBuffer::OutputSampleData(Uint8 *pSampleData, Uint32 nBytes)
 		}
 
 		// unlock buffer
-		m_pMixBuf->Unlock(pData0, nData0, pData1, nData1);
+		if (m_pMixBuf->Unlock(pData0, nData0, pData1, nData1) != DS_OK)
+		{
+			Stop();
+			return;
+		}
+	} else
+	{
+		// Re-prime on the next frame instead of looping stale samples.
+		Stop();
+		return;
 	}
 
 	//  advance output pointer
@@ -207,7 +247,7 @@ void DSBuffer::OutputSampleData(Uint8 *pSampleData, Uint32 nBytes)
 
 void DSBuffer::OutputSamplesMono(Int16 *pSamples, Int32 nSamples)
 {
-	OutputSampleData((Uint8 *)pSamples, nSamples  * m_wfx.nBlockAlign);
+	OutputSamplesStereo(pSamples, pSamples, nSamples);
 }
 
 void DSBuffer::InterleaveStereo(Int16 *pOut, Int16 *pLeft, Int16 *pRight, Int32 nSamples)
@@ -232,6 +272,8 @@ void DSBuffer::OutputSamplesStereo(Int16 *pLeftSamples, Int16 *pRightSamples, In
 		if (nBlockSamples > 2048) nBlockSamples = 2048;
 		InterleaveStereo(Buffer, pLeftSamples, pRightSamples, nBlockSamples);
 		OutputSampleData((Uint8 *)Buffer, nBlockSamples  * m_wfx.nBlockAlign);
+		pLeftSamples += nBlockSamples;
+		pRightSamples += nBlockSamples;
 		nSamples-=nBlockSamples;
 	}
 }
@@ -239,7 +281,9 @@ void DSBuffer::OutputSamplesStereo(Int16 *pLeftSamples, Int16 *pRightSamples, In
 
 DSBuffer::DSBuffer(Uint32 uSampleRate, Uint32 nSampleBits, Uint32 nChannels, Uint32 nSamples)
 {
-	Alloc(uSampleRate, nSampleBits, nChannels, nSamples);
+	m_pMixBuf = NULL;
+	m_bPlaying = FALSE;
+	if (!Alloc(uSampleRate, nSampleBits, nChannels, nSamples)) Free();
 }
 
 DSBuffer::~DSBuffer()

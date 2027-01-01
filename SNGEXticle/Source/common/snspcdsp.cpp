@@ -16,6 +16,8 @@
 
 SNSpcDsp::SNSpcDsp()
 {
+	m_pMixer[0] = m_pMixer[1] = NULL;
+	m_pMem = NULL;
 	m_pLog = NULL;
 	m_nLog = m_nLogMax = 0;
 	m_bLogOverflow = FALSE;
