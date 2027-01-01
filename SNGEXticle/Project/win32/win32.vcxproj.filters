@@ -53,6 +53,9 @@
     <ClCompile Include="..\..\Source\common\snio.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Source\common\snmsu1.cpp">
+      <Filter>Source Files\Snes</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Source\common\snmemmap.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
@@ -194,6 +197,9 @@
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\snio.h">
+      <Filter>Source Files\Snes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\snmsu1.h">
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\snmemmap.h">

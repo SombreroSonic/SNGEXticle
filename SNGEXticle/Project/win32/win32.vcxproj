@@ -226,6 +226,7 @@
     <ClCompile Include="..\..\Source\common\snspcdsp.cpp" />
     <ClCompile Include="..\..\Source\common\snspcio.cpp" />
     <ClCompile Include="..\..\Source\common\snspcmix.cpp" />
+    <ClCompile Include="..\..\Source\common\snmsu1.cpp" />
     <ClCompile Include="..\..\Source\common\snspcrom.c" />
     <ClCompile Include="..\..\Source\common\snspctimer.cpp" />
     <ClCompile Include="..\..\Source\common\snspc_c.c" />
@@ -257,6 +258,7 @@
     <ClInclude Include="..\..\Source\common\snio.h" />
     <ClInclude Include="..\..\Source\common\snmask.h" />
     <ClInclude Include="..\..\Source\common\snmemmap.h" />
+    <ClInclude Include="..\..\Source\common\snmsu1.h" />
     <ClInclude Include="..\..\Source\common\snppu.h" />
     <ClInclude Include="..\..\Source\common\snppublend.h" />
     <ClInclude Include="..\..\Source\common\snppublend_c.h" />

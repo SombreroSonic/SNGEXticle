@@ -683,6 +683,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	CMemFileIO MemIO;
 	CDataIO *pDataIO = &FileIO;
 	Uint8 *pZipExtracted = NULL;
+	Char EntryName[256] = "";
 	Bool bGb = FALSE;
 
 	FreeRom();
@@ -720,7 +721,6 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 		FileIO.Close();
 
 		Uint32 nExtracted = 0;
-		Char EntryName[256];
 		const Char *pZipError = "Invalid ZIP archive";
 		if (!ZipExtractRom(pZipBuf, (Uint32)nZipBytes, kRomExts, 32u * 1024u * 1024u,
 			&pZipExtracted, &nExtracted, EntryName, sizeof(EntryName), &pZipError))
@@ -766,6 +766,7 @@ Bool CSnesWin::LoadRom(char* pFilePath)
 	m_bGb     = bGb;
 	m_pSystem = bGb ? (Emu::System *)&m_Gb : (Emu::System *)&m_Snes;
 	m_pSystem->SetRom(bGb ? (Emu::Rom *)&m_GbRom : (Emu::Rom *)&m_Rom);
+	if (!bGb) m_Snes.OpenMsu1(Path, EntryName);
 
 	// get rom name
 	PathGetFileName(m_Name, Path);

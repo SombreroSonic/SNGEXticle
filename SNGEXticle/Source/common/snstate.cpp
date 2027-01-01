@@ -11,6 +11,7 @@
 // their own (DSP-1, Super FX, SA-1, S-DD1), in that order, for the cartridges that have them.
 // States saved before the chips' state was added are only a SnesStateT; they still load, and the
 // chips keep their current state, as they did then.
+// The state of an MSU-1 comes last. A state with it loads without the MSU-1's files, and the reverse.
 //
 
 Int32 SnesSystem::GetChipStateSize()
@@ -21,8 +22,15 @@ Int32 SnesSystem::GetChipStateSize()
 #endif
 	if (m_pCoproc) nBytes += m_pCoproc->GetStateSize();
 	if (m_bSdd1) nBytes += m_Sdd1.GetStateSize();
-	if (m_bMsu1) nBytes += m_Msu1.GetStateSize();
+	if (m_bMsu1) nBytes += (Int32)m_Msu1.GetStateSize();
 	return nBytes;
+}
+
+// the chips of the cartridge itself. The MSU-1 comes with files next to the rom, and can be there or
+// not for the same game
+Int32 SnesSystem::GetCartStateSize()
+{
+	return GetChipStateSize() - (m_bMsu1 ? (Int32)m_Msu1.GetStateSize() : 0);
 }
 
 void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
@@ -59,7 +67,8 @@ void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
 
 void SnesSystem::RestoreState(void *pState, Int32 nStateBytes)
 {
-	if (IsStateSizeValid(nStateBytes) && RestoreState((SnesStateT *)pState) && nStateBytes == GetStateSize())
+	if (IsStateSizeValid(nStateBytes) && RestoreState((SnesStateT *)pState) &&
+		nStateBytes >= (Int32)sizeof(SnesStateT) + GetCartStateSize())
 	{
 		const Uint8 *pChip = (const Uint8 *)pState + sizeof(SnesStateT);
 #if SNES_DSP1
@@ -80,7 +89,7 @@ void SnesSystem::RestoreState(void *pState, Int32 nStateBytes)
 			m_Sdd1.RestoreState(pChip);
 			pChip += m_Sdd1.GetStateSize();
 		}
-		if (m_bMsu1)
+		if (m_bMsu1 && nStateBytes == GetStateSize())
 		{
 			m_Msu1.RestoreState(pChip);
 			pChip += m_Msu1.GetStateSize();
@@ -95,7 +104,8 @@ Int32 SnesSystem::GetStateSize()
 
 Bool SnesSystem::IsStateSizeValid(Int32 nStateBytes)
 {
-	return nStateBytes == GetStateSize() || nStateBytes == (Int32)sizeof(SnesStateT);
+	Int32 nCart = (Int32)sizeof(SnesStateT) + GetCartStateSize();
+	return nStateBytes == (Int32)sizeof(SnesStateT) || nStateBytes == nCart || nStateBytes == nCart + (Int32)m_Msu1.GetStateSize();
 }
 
 

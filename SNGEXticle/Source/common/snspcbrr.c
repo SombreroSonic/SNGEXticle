@@ -294,8 +294,8 @@ Uint8 SNSpcBRRDecode(Uint8 *pBRRBlock, Int16 *pOut, Int32 iPrev0, Int32 iPrev1)
 		Int32 iN1 = ((Int32)(Int8)(iData << 4)) >> 4;
 		if (uRange > 12)
 		{
-			pDecode[0] = (Int16)((iN0 >> 3) << 12);
-			pDecode[1] = (Int16)((iN1 >> 3) << 12);
+			pDecode[0] = (Int16)((iN0 >> 3) * (1 << 12));
+			pDecode[1] = (Int16)((iN1 >> 3) * (1 << 12));
 		} else
 		{
 			pDecode[0] = (Int16)(iN0 * (1 << uRange));

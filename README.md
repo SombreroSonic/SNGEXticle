@@ -9,6 +9,7 @@ Compared with SNESticle, SNGEXticle adds:
 
 - the DSP-1, Super FX (GSU-1 and GSU-2), SA-1, S-DD1 and OBC1 cartridge chips, so Super Mario Kart,
   Star Fox, Yoshi's Island and Super Mario RPG run (see [Cartridge coprocessors](#cartridge-coprocessors));
+- [MSU-1](#msu-1) data and CD quality music, for games that were changed to use it;
 - the master brightness (screen fades) and sound pitch modulation;
 - faster 65816 memory access, colour math (with SSE2 or NEON where available) and DMA to VRAM, and
   a cache of decoded tiles, so tiles are decoded once instead of on every scanline;
@@ -80,7 +81,7 @@ calibration, for comparison with reference pictures.
 | [gilyon/snes-tests](https://github.com/gilyon/snes-tests) `cputest-basic` (65816) | 1106 of 1107 | An instruction that crosses the end of a bank does not go on at the start of the same bank |
 | `cputest-full` (with emulation mode) | 1609 of 1610 | The same |
 | `spctest` (SPC700) | 1368 of 1368 | |
-| [PeterLemon/SNES](https://github.com/PeterLemon/SNES) (demos with a reference picture) | 112 of 148 match | Three Super FX demos start two lines lower than in the picture, as their display table says; the others are pictures taken at another moment of an animation or with other input, high resolution and interlace (drawn at 256 pixels, one field), MSU-1 (not supported) |
+| [PeterLemon/SNES](https://github.com/PeterLemon/SNES) (demos with a reference picture) | 112 of 148 match | Three Super FX demos start two lines lower than in the picture, as their display table says; the others are pictures taken at another moment of an animation or with other input, high resolution and interlace (drawn at 256 pixels, one field), MSU-1 (run without its data files) |
 
 The test ROMs are not part of this repository.
 
@@ -95,6 +96,9 @@ slow reference written straight from the documented behaviour of the PPU, one pi
 compares every pixel. It covers all background modes, both screens, sprites and their limits,
 windows, colour math, mosaic, offset-per-tile, direct colour, the high resolution modes and register
 changes between lines. `ctest` runs it as well.
+
+`ctest --test-dir build` also runs `snaudiotest` (timing of the sound chip's registers, the end of samples, echo),
+`pspaudiotest` (the PSP's sound queue) and `snmsutest` (the MSU-1). None of them needs a ROM.
 
 What the renderer does not do: the 512-pixel wide modes (5, 6 and pseudo high resolution) are shown
 256 pixels wide, each pixel being the average of two, and interlaced pictures show one field at a
@@ -139,10 +143,13 @@ ROMs may be in ZIP files on every platform; if one holds several, the PSP and th
 | Cross / Circle | B / A | Start / Select | Start / Select |
 | Square / Triangle | Y / X | L + R + Select | Menu |
 
-The menu has save states (10 slots), screen size (1x, fit, 4:3, full screen), smoothing, frame skip
-(auto or 0-5), CPU clock (222-333 MHz), sound, an FPS counter, VSync, analog stick as D-pad, the
+The menu also opens with Select in the ROM browser. It has save states (10 slots with their dates; L and R change
+the slot), screen size (1x, fit, 4:3, full screen), smoothing, frame skip
+(auto or 0-5), the Game Boy's shades, CPU clock (222-333 MHz), sound, an FPS counter, VSync, analog stick as D-pad, the
 Media Engine (sound: sound mixing and colour math; picture (test), see below; or off), palette lookup (GPU or CPU) and
-reset / load ROM / exit.
+reset / ROM list / exit. "Menu options" has 13 colour themes, the menu's sound, Cross and Circle swapped, the
+buttons that open the menu (five combinations), the small picture of the game, the questions before
+loading, deleting, resetting and leaving, and the battery display.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
 Save states include the state of the cartridge's coprocessor (DSP-1, Super FX, SA-1 or S-DD1), on
 every platform; states saved by earlier versions still load.
@@ -311,8 +318,8 @@ and Square for the Super Game Boy. Triangle goes up a folder, and from the top f
 | Cross / Circle | B / A | Start / Select | Start / Select |
 | Square / Triangle | Y / X | L2 + R2 | Menu |
 
-The controller in port 2 is the second player. The menu is the PSP's, without the parts about the PSP's
-hardware and with the video output: 480i, 240p, 480p, 576i or 288p. A mode that is not confirmed within ten
+The controller in port 2 is the second player. The menu has three pages (game, video and options; L1 and R1
+change the page) and, in place of the PSP's hardware settings, the video output: 480i, 240p, 480p, 576i or 288p. A mode that is not confirmed within ten
 seconds is undone. Holding Start while SNGEXticle starts goes back to the console's normal mode.
 
 Saves, save states and `SETTINGS.TXT` go next to the ELF. An ELF started from a memory card saves there;
@@ -340,9 +347,10 @@ the Windows version).
 - Battery saves go to `<rom name>.sav`. The cartridge's clock is saved behind the RAM and goes on
   while the emulator is closed.
 - Save states: `.gst` files (`.gs0` to `.gs9` on the PSP), separate from the SNES's.
-- On the PSP, "Game Boy colours" in the menu selects grey, green or warm shades. The Media Engine is
-  not used for Game Boy games. In PPSSPP at 333 MHz they run at about 260 to 400 fps, with one test
-  that changes the scroll position all through every line at 150.
+- The shades can be chosen in the menus of the PSP ("GB COL") and the PS2 ("Game Boy colours"): GB Pocket (grey, the
+  default), DMG Pea Soup, Warm Paper, GB Light, Cherry Blossom, Virtual Boy, Amber CRT and Ice Blue. `snheadless`
+  takes `--gbpalette 0` to `7`. The Media Engine is
+  not used for Game Boy games. In PPSSPP at 333 MHz they run at about 150 to 330 fps.
 
 What it does not do: the link cable. Without the console's boot ROM there is no start-up logo. Sprite memory is not
 corrupted by the 16-bit increments that do so on the console. Register changes in the middle of a line
@@ -408,9 +416,9 @@ always get a Color, except in `snheadless`.
 - Both CPU speeds, the video RAM DMA, all palettes, tile attributes and priorities, the second bank of video
   RAM, and the work RAM banks.
 - Games without colour also run. The console has a table that picks colours for them by name; it is not
-  included. Instead there are five sets of colours of our own to choose from: "Game Boy colours" in the
-  PSP's menu.
-- Games with colour are shown in the softer colours of the Color's screen. "Colours" in the PSP's menu
+  included. Instead there are five sets of colours of our own to choose from: "GBC PALETTE" in the
+  PSP's menu, "Game Boy colours" in the PS2's.
+- Games with colour are shown in the softer colours of the Color's screen. "GBC SCREEN" in the PSP's menu ("Colours" on the PS2)
   switches to the full, bright ones.
 - Save states are separate again: `.gcs`, or `.cs0` to `.cs9` on the PSP. Battery saves are shared.
 - In PPSSPP at 333 MHz games run at 150 to 300 fps.
@@ -446,6 +454,20 @@ the GSU is run forward, and the CPU clock moves on by whole passes to the first 
 the GSU stopped. The CPU reads the same values at the same times as without skipping, so the output
 is unchanged; on the PSP this, together with a cheaper instruction fetch and less work per GSU
 instruction, takes Star Fox from 54 to 65 fps.
+
+## MSU-1
+
+Games that were changed to use the MSU-1, a chip that never was in a cartridge, stream data and 44.1 kHz stereo
+music from files next to the ROM. They work on every platform. The files have the ROM's name (or, for a ROM in a ZIP
+file, the archive's name or that of the ROM in it):
+
+- `game.msu`: the data, up to 4 GB. It may be missing if there are tracks;
+- `game-1.pcm`, `game-2.pcm`, ...: the tracks.
+
+Reading with the CPU and with DMA, volume, repeat with a loop point, and resuming a track (revision 2) are
+emulated. Save states include the MSU-1's position; they also load without its files, and states saved without them
+load with them. It has been tested with a small program of our own (`snmsutest`) on the desktop and in PPSSPP, not with
+a game. Streaming from a memory stick or a USB drive on a console is untested.
 
 ## Credits
 

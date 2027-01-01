@@ -902,7 +902,11 @@ static void _DrawFrameChrome(const char *pStatus, Uint32 uStatusColor, const cha
 
 	// bottom bar: help left, battery status right (optional)
 	if (pHelp && pHelp[0]) PspVideoText(12, 258, COLOR_DIM, pHelp);
-	if (_Settings.bShowBattery && pBattery && pBattery[0]) PspVideoText(468 - PspVideoTextWidth(pBattery), 258, COLOR_DIM, pBattery);
+	if (!_Settings.bShowBattery || !pBattery || !pBattery[0]) return;
+	// without its label if the help needs the room
+	const char *pShort = strchr(pBattery, '[');
+	if (pShort && pHelp && PspVideoTextWidth(pHelp) + PspVideoTextWidth(pBattery) + 8 > 456) pBattery = pShort;
+	PspVideoText(468 - PspVideoTextWidth(pBattery), 258, COLOR_DIM, pBattery);
 }
 
 static void _BeginUiFrame(Bool bGameBehind)
@@ -1533,6 +1537,7 @@ enum ConfirmActionE
 };
 
 static const char *_ScaleNames[PSPSCALE_NUM] = {"1x", "Fit", "4:3", "Full"};
+static const char *_MeNames[PSPME_NUM] = {"Off", "Sound", "Picture"};
 
 static void _RefreshSlotList(Bool bExists[10], char Labels[10][28])
 {
@@ -2067,8 +2072,9 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 								goto done;
 							}
 						}
-						_RefreshSlotList(bSlotExists, SlotLabels);
-						_ReadButtons(NULL, NULL);
+						// the browser was left without choosing another game: back to the one that is loaded
+						eResult = MENURET_RESUME;
+						goto done;
 					}
 					break;
 				case MENU_RESET:
@@ -2186,7 +2192,8 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 					bDisabled = TRUE;
 				} else
 				{
-					const char *pMe = PspMePpuUsingMe() ? "Picture" :
+					// (the engine is started once a game is loaded)
+					const char *pMe = !_bRomLoaded ? _MeNames[_Settings.iMediaEngine] : PspMePpuUsingMe() ? "Picture" :
 						(PspMeAudioUsingMe() ? "Sound" : (_Settings.iMediaEngine != PSPME_OFF ? "Unavail" : "Off"));
 					snprintf(Line, sizeof(Line), "MEDIA ENG.  : %s", pMe);
 				}

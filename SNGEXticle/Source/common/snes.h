@@ -152,6 +152,7 @@ private:
 private:
 	void	ResetChips();
 	Int32	GetChipStateSize();
+	Int32	GetCartStateSize();
 
 	static Uint8 SNCPU_TRAPFUNC ReadMem(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);

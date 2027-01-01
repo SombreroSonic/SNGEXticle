@@ -614,7 +614,9 @@ void SNMsu1::MixStereo(const Int16 *pSrcLeft, const Int16 *pSrcRight, Int16 *pDs
 						m_uAudioOffset = m_uLoopSample + ((m_uAudioOffset - m_uAudioSamples) % uLoopLen);
 					} else
 					{
-						m_uAudioOffset = m_uAudioSamples;
+						// the next play command starts from the beginning
+						m_uAudioOffset = 0;
+						m_uAudioFrac = 0;
 						m_bPlaying = FALSE;
 					}
 				}

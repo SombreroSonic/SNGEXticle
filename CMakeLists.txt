@@ -239,6 +239,10 @@ add_executable(pspaudiotest ${SNS}/portable/pspaudiotest.cpp)
 target_link_libraries(pspaudiotest PRIVATE snescore)
 add_test(NAME psp_audio_queue COMMAND pspaudiotest)
 
+add_executable(snmsutest ${SNS}/portable/snmsutest.cpp)
+target_link_libraries(snmsutest PRIVATE snescore)
+add_test(NAME msu1 COMMAND snmsutest)
+
 if(SNGEXTICLE_SDL)
 	find_package(SDL2 QUIET)
 	if(SDL2_FOUND)
