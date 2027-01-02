@@ -158,7 +158,7 @@ Save states include the state of the cartridge's coprocessor (DSP-1, Super FX, S
 every platform; states saved by earlier versions still load.
 
 Video is drawn with the GPU from a texture the emulator renders into directly, and sound is played
-at the SNES's native 32 kHz on a hardware channel, so no resampling is needed.
+on one of the console's 44.1 kHz channels, resampled from the SNES's native 32 kHz.
 
 **GPU palette lookup.** Most scanlines are a plain palette lookup of the main screen (no colour
 math, no colour window). For those the emulator keeps the 8-bit pixels and a copy of the palette,
