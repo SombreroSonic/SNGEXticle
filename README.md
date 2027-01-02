@@ -108,6 +108,20 @@ time; the picture is always 224 lines; changes in the middle of a line take effe
 VRAM and palette writes are not blocked while the picture is drawn; the sprite overflow flags of
 $213E are not set.
 
+## Tested on real hardware
+
+Tested on a PSP-2000. These games run at 60 FPS with no frame skip:
+
+- Super Mario Kart
+- Super Mario World
+- Shin Megami Tensei
+- Final Fantasy VI (III)
+- F-Zero
+- Earthworm Jim 2
+
+Games with demanding chips, such as Star Fox (Super FX) and Super Mario RPG (SA-1), have frame rate problems. On original
+hardware, expect games without add-on chips to run at 60 FPS, and games with the more powerful chips to lag.
+
 ## PSP build
 
 SNGEXticle runs on the PSP as homebrew (custom firmware or an emulator such as PPSSPP).
