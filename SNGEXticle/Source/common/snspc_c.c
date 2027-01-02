@@ -34,15 +34,16 @@
 #define SNSPC_FETCH8(_Reg)  _Reg=_SNSPCFetch8(pCpu, rPC);  rPC++;  
 #define SNSPC_FETCH16(_Reg) _Reg=_SNSPCFetch16(pCpu, rPC); rPC+=2; 
 
-#define SNSPC_WRITE8(_Addr, _Data)  _SNSPCWrite8(pCpu, _Addr, _Data, nCycles);
-#define SNSPC_WRITE16(_Addr, _Data) _SNSPCWrite16(pCpu, _Addr, _Data, nCycles);
+// (a write to an i/o register can end the run: see __SNSPCWrite8)
+#define SNSPC_WRITE8(_Addr, _Data)  nCycles = _SNSPCWrite8(pCpu, _Addr, _Data, nCycles);
+#define SNSPC_WRITE16(_Addr, _Data) nCycles = _SNSPCWrite16(pCpu, _Addr, _Data, nCycles);
 
 #define SNSPC_READ8(_Addr, _x)  _x = _SNSPCRead8(pCpu, _Addr, nCycles);
 #define SNSPC_READ16(_Addr, _x) _x = _SNSPCRead16(pCpu, _Addr, nCycles);
 
 // words in the direct page: the high byte of the last one is at the start of the page
 #define SNSPC_READDP16(_Addr, _x) _x = _SNSPCReadDP16(pCpu, _Addr, nCycles);
-#define SNSPC_WRITEDP16(_Addr, _Data) _SNSPCWriteDP16(pCpu, _Addr, _Data, nCycles);
+#define SNSPC_WRITEDP16(_Addr, _Data) nCycles = _SNSPCWriteDP16(pCpu, _Addr, _Data, nCycles);
 
 #define SNSPC_PUSH8(_Data)	_SNSPCPush8(pCpu, _Data);  
 #define SNSPC_PUSH16(_Data)	_SNSPCPush16(pCpu, _Data);  
@@ -290,7 +291,8 @@ static __inline Uint16 _SNSPCRead16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 	return  (Uint16)uData;
 }
 
-static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData, Int32 nCycles)
+// returns the cycles left: the trap may take them away to make this the last instruction of the run
+static __inline Int32 __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData, Int32 nCycles)
 {
 	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
 	uAddr &= 0xFFFF;
@@ -315,18 +317,20 @@ static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData, Int
 	{
 		pCpu->Cycles = nCycles;
 		pCpu->pWriteTrapFunc(pCpu, uAddr, uData);
+		nCycles = pCpu->Cycles;
 	}
+	return nCycles;
 }
 
-static __inline void  _SNSPCWrite8(SNSpcT *pCpu, Uint32 Addr, Uint8 Data, Int32 nCycles)
+static __inline Int32 _SNSPCWrite8(SNSpcT *pCpu, Uint32 Addr, Uint8 Data, Int32 nCycles)
 {
-	__SNSPCWrite8(pCpu, Addr, Data, nCycles);
+	return __SNSPCWrite8(pCpu, Addr, Data, nCycles);
 }
 
-static __inline void  _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
+static __inline Int32 _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
 {
-	__SNSPCWrite8(pCpu, Addr + 0, (Uint8)(Data >> 0), nCycles);
-	__SNSPCWrite8(pCpu, Addr + 1, (Uint8)(Data >> 8), nCycles);
+	nCycles = __SNSPCWrite8(pCpu, Addr + 0, (Uint8)(Data >> 0), nCycles);
+	return __SNSPCWrite8(pCpu, Addr + 1, (Uint8)(Data >> 8), nCycles);
 }
 
 static __inline Uint16 _SNSPCReadDP16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
@@ -337,10 +341,10 @@ static __inline Uint16 _SNSPCReadDP16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 	return  (Uint16)uData;
 }
 
-static __inline void  _SNSPCWriteDP16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
+static __inline Int32 _SNSPCWriteDP16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycles)
 {
-	__SNSPCWrite8(pCpu, Addr, (Uint8)(Data >> 0), nCycles);
-	__SNSPCWrite8(pCpu, (Addr & 0xFF00) | ((Addr + 1) & 0xFF), (Uint8)(Data >> 8), nCycles);
+	nCycles = __SNSPCWrite8(pCpu, Addr, (Uint8)(Data >> 0), nCycles);
+	return __SNSPCWrite8(pCpu, (Addr & 0xFF00) | ((Addr + 1) & 0xFF), (Uint8)(Data >> 8), nCycles);
 }
 
 static __inline void _SNSPCPush8(SNSpcT *pCpu, Uint8 Data)
