@@ -1919,6 +1919,19 @@ Uint8 SNGsu::ReadIO(Uint32 uAddr)
 	}
 }
 
+// while the SNES must not see yet that it has stopped
+Uint8 SNGsu::ReadIOBusy(Uint32 uAddr)
+{
+	Uint32 uReg = uAddr & 0xFF3F;
+	Bool bIRQ = m_bIRQ;
+	Uint8 uData;
+
+	m_bIRQ = FALSE;
+	uData  = ReadIO(uAddr);
+	m_bIRQ = bIRQ;
+	return (uReg == 0x3030) ? (uData | 0x20) : uData;
+}
+
 void SNGsu::WriteIO(Uint32 uAddr, Uint8 uData)
 {
 	uAddr &= 0xFFFF;

@@ -350,6 +350,7 @@ the speed hack file's "All", and `all` turns on everything.
 |---|---|---|---|
 | CPU idle-loop skip | `idle` | skips the rest of a loop that only waits for the next interrupt. In SA-1 games both CPUs: also loops in which they wait for each other | nothing known: same picture and sound in all tests |
 | GSU idle-loop skip | `gsuidle` | the same for the loop that waits for the Super FX | nothing known |
+| GSU batch execution | `gsubatch` | the Super FX runs its whole program at once, not in pieces between the steps of the CPU. The CPU still sees it stop at the right time | torn or flickering pictures, or hangs, in a game whose CPU uses the chip's RAM while it runs. Star Fox and Yoshi's Island stayed the same in all tests |
 | Coarse-grain sync | `coarse` | the sound CPU, Super FX and SA-1 run in longer stretches | loading sound takes a different time, music can stutter, games can hang |
 | Speed hack file | `patches` | patches from `snesadvance.dat`: marked wait loops (Safe), or everything (All) | black screens, hangs, missing sound. With All, Star Fox and F-Zero do not start |
 | Ignore windows | `windows` | nothing is cut out by the windows | round fades, spotlights, text boxes |
@@ -384,6 +385,10 @@ The picture hacks only help games that use the feature (ignoring windows: Super 
 elsewhere they cost about half a percent. In Game Boy games the idle-loop skip is worth up to 12 %
 (Tetris) and costs 1 to 2 % in games without such loops. Skipping inaudible tones takes Frogger from 180 to 309 fps.
 "No double speed" has not been tried with a game that uses double speed.
+
+GSU batch execution makes Star Fox about 5 % faster (77 to 81 fps over 1500 frames in PPSSPP) and Yoshi's Island about 1 %.
+The SA-1 also runs in batches, as part of "CPU idle-loop skip": while the main CPU waits for it, it goes on without a stop at
+each of the main CPU's reads, as long as those would read the same. That gives less than 1 % and changes nothing in the games.
 
 Decoding tiles lazily is not an option but always on: a tile is decoded when it is first drawn, and again only when a write
 has really changed it. In the games above 98 to 100 % of what is decoded is also drawn.

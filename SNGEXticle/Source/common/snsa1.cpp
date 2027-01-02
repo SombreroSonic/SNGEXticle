@@ -116,6 +116,8 @@ void SNSa1::Reset()
 
 	m_iBudget     = 0;
 	m_bNmiPending = FALSE;
+	m_pBatch      = NULL;
+	m_bTimerRead  = FALSE;
 
 	m_uCCNT = 0x20;		// SA-1 held in reset
 	m_uSIE = m_uSCNT = m_uCIE = 0;
@@ -357,7 +359,12 @@ void SNCPU_TRAPFUNC SNSa1::Sa1Write(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 	if ((uBank & 0x40) == 0)
 	{
 		if (uLo >= 0x3000 && uLo < 0x3800) {pSa1->m_IRam[uLo & 0x7FF] = uData; return;}
-		if (uLo >= 0x2200 && uLo < 0x2400) {pSa1->WriteReg(uLo, uData); return;}
+		if (uLo >= 0x2200 && uLo < 0x2400)
+		{
+			if (pSa1->m_pBatch) pSa1->m_pBatch->nLeft = 0;	// Run has to look at what has changed
+			pSa1->WriteReg(uLo, uData);
+			return;
+		}
 		if (uLo >= 0x6000 && uLo < 0x8000) {pSa1->WriteBitmap(((pSa1->m_uBMAP & 0x7F) << 13) | (uLo & 0x1FFF), uData); return;}
 		return;
 	}
@@ -415,6 +422,7 @@ Uint8 SNSa1::ReadReg(Uint32 uAddr, Bool bSa1)
 	case 0x2301: return m_uCFR;
 	case 0x2302:
 		// reading the low byte latches the counters
+		m_bTimerRead = TRUE;
 		m_uHLatch = (Uint16)(m_uTimerPos % ((m_uTMC & 0x80) ? 512 : 341));
 		m_uVLatch = (Uint16)(m_uTimerPos / ((m_uTMC & 0x80) ? 512 : 341));
 		return (Uint8)m_uHLatch;
@@ -1048,6 +1056,42 @@ Uint32 SNSa1::PeekIdle(Uint32 uAddr)
 	return 0x100;
 }
 
+// the next steps of a batch, until the cpu has cycles to run again. Returns their length
+Int32 SNSa1::NextBatch(SNSa1BatchT *pBatch)
+{
+	Int32 nUnits = m_Cpu.Cycles, nAdded = 0;
+
+	while (nUnits + nAdded <= 0 && pBatch->nLeft > 0)
+	{
+		Uint32 iRead = pBatch->iRead;
+		Int32  nStep = pBatch->nStep[iRead];
+
+		if (*pBatch->pMem[iRead] != pBatch->uData[iRead]) break;
+		if (nStep > 0)
+		{
+			// this may be the start of a wait loop, which IsIdle looks at
+			Uint32 uPC = m_Cpu.Regs.rPC & 0xFFFFFF;
+			const Uint8 *pMem = m_Cpu.Bank[uPC >> SNCPU_BANK_SHIFT].pMem;
+			Uint32 uOp = pMem ? pMem[uPC & SNCPU_BANK_MASK] : 0xA5;
+			if (uOp == 0xA5 || uOp == 0x24 || uOp == 0xAD || uOp == 0x2C || uOp == 0xAF) break;
+		}
+		pBatch->iRead = (iRead + 1 < pBatch->nReads) ? iRead + 1 : 0;
+		pBatch->nLeft--;
+		pBatch->nDone++;
+		nAdded += nStep * SA1_UNITS_PER_MASTER;
+	}
+	return nAdded;
+}
+
+Int32 SNSa1::RunBatch(Int32 nCycles, SNSa1BatchT *pBatch)
+{
+	pBatch->nDone = 0;
+	m_pBatch = m_bTimerRead ? NULL : pBatch;
+	Run(nCycles);
+	m_pBatch = NULL;
+	return pBatch->nDone;
+}
+
 void SNSa1::Run(Int32 nCycles)
 {
 	SNCpuT *pCpu = &m_Cpu;
@@ -1126,7 +1170,23 @@ void SNSa1::Run(Int32 nCycles)
 				// run in short chunks so that entering the idle loop is noticed
 				if (nSlice > SA1_IDLE_CHECK_UNITS) nSlice = SA1_IDLE_CHECK_UNITS;
 				SNCPUAddCycles(pCpu, nSlice);
-				SNCPUExecute(pCpu);
+				if (m_pBatch && nUsed + nSlice == m_iBudget && !(m_uTMC & 3) && !(pCpu->uSignal & SNCPU_SIGNAL_IRQ))
+				{
+					// the next steps need nothing of what is done around this
+					Int32 nMore;
+					do
+					{
+						SNCPUExecute(pCpu);
+						nMore = NextBatch(m_pBatch);
+						pCpu->Cycles += nMore;
+						m_iBudget    += nMore;
+						nSlice       += nMore;
+					} while (pCpu->Cycles > 0);
+					m_pBatch = NULL;
+				} else
+				{
+					SNCPUExecute(pCpu);
+				}
 				nUsed += nSlice - pCpu->Cycles;
 				pCpu->Cycles = 0;
 			}

@@ -154,7 +154,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 			pSnes->SkipGsuWait();
 		}
 		pSnes->SyncCoprocRead();
-		Uint8 uData = pSnes->m_pCoproc->ReadIO(uAddr);
+		Uint8 uData = pSnes->m_bGsuPending ? pSnes->m_Gsu.ReadIOBusy(uAddr) : pSnes->m_pCoproc->ReadIO(uAddr);
 		pSnes->UpdateIRQ();
 		pSnes->m_bSa1WaitIRQ = FALSE;
 		return (uAddr == 0x2300 && pSnes->m_pCoproc == &pSnes->m_Sa1) ? pSnes->ReadSa1Wait(uAddr, uData) : uData;
@@ -283,7 +283,19 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
 		pSnes->SyncCoproc();
+		if (pSnes->m_bGsuPending && ((uAddr & 0xFF3F) == 0x301F || ((uAddr & 0xFF3F) == 0x3030 && !(uData & 0x20))))
+		{
+			// started again, or stopped by the cpu, before its STOP
+			pSnes->m_bGsuPending = FALSE;
+			pSnes->m_Gsu.ClearIRQ();
+		}
 		pSnes->m_pCoproc->WriteIO(uAddr, uData);
+		if (pSnes->m_pCoproc == &pSnes->m_Gsu && !pSnes->m_Gsu.IsRunning())
+		{
+			// (it may have been ahead)
+			Int32 iNow = SNCPUGetCounter(pCpu, SNCPU_COUNTER_FRAME);
+			if (pSnes->m_iCoprocTime > iNow) pSnes->m_iCoprocTime = iNow;
+		}
 		pSnes->UpdateIRQ();
 		return;
 	}
@@ -800,6 +812,9 @@ SnesSystem::SnesSystem()
 	m_uHacks		= SNESHACK_DEFAULT;
 	m_bSa1WaitIRQ	= FALSE;
 	m_nSa1Replay	= 0;
+	m_bGsuPending	= FALSE;
+	m_iGsuStop		= 0;
+	m_nFrameCycles	= 0;
 	m_nSpcSync		= SNSPC_CYCLE * SNES_SPCMINCYCLES;
 	m_nCoprocSync	= 0;
 	m_uGsuWaitPC	= 0xFFFFFFFF;
@@ -898,6 +913,7 @@ void SnesSystem::ResetChips()
 	m_iCoprocTime = 0;
 	m_bSa1WaitIRQ = FALSE;
 	m_nSa1Replay = 0;
+	m_bGsuPending = FALSE;
 	m_uGsuWaitPC = 0xFFFFFFFF;
 	m_iGsuWaitTime = 0;
 	m_iGsuWaitPeriod = 0;
@@ -974,10 +990,18 @@ void SnesSystem::SyncCoproc()
 	if (!m_pCoproc) return;
 
 	Int32 iNow = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	if (m_bGsuPending && iNow > m_iGsuStop) m_bGsuPending = FALSE;
 	if (iNow > m_iCoprocTime)
 	{
-		m_pCoproc->Run(iNow - m_iCoprocTime);
-		m_iCoprocTime = iNow;
+		if ((m_uHacks & SNESHACK_GSUBATCH) && m_pCoproc == &m_Gsu && m_Gsu.IsRunning())
+		{
+			RunGsuBatch(iNow);
+			m_bGsuPending = !m_Gsu.IsRunning() && iNow <= m_iGsuStop;
+		} else
+		{
+			m_pCoproc->Run(iNow - m_iCoprocTime);
+			m_iCoprocTime = iNow;
+		}
 	}
 	UpdateIRQ();
 }
@@ -985,7 +1009,7 @@ void SnesSystem::SyncCoproc()
 // before a read: in a loop the later ones catch up
 void SnesSystem::SyncCoprocRead()
 {
-	if (SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME) - m_iCoprocTime >= m_nCoprocSync) SyncCoproc();
+	if (m_bGsuPending || SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME) - m_iCoprocTime >= m_nCoprocSync) SyncCoproc();
 }
 
 //
@@ -1086,6 +1110,24 @@ Bool SnesSystem::IsGsuWaitLoop(Uint32 uPC)
 	return ((uBranch + 2 + (Int8)SNCPUPeek8(pCpu, uBank | ((uBranch + 1) & 0xFFFF))) & 0xFFFF) == (uLoop & 0xFFFF);
 }
 
+// With SNESHACK_GSUBATCH the Super FX does not stop each time the cpu does something: it runs until its
+// program ends, at most to the end of the frame (and at least to iEnd). The cpu sees that it has
+// stopped, and gets the interrupt, at the same time as otherwise. What it has written to its RAM is
+// there too early, and what the cpu changes while it runs comes too late.
+void SnesSystem::RunGsuBatch(Int32 iEnd)
+{
+	Int32 iStart = m_iCoprocTime;
+
+	if (iEnd < m_nFrameCycles) iEnd = m_nFrameCycles;
+	m_Gsu.Run(iEnd - iStart);
+	m_iCoprocTime = iEnd;
+	if (!m_Gsu.IsRunning())
+	{
+		m_iGsuStop    = iStart + m_Gsu.GetStopOffset();
+		m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	}
+}
+
 // called on a read of $3030, before the coprocessor is synced
 void SnesSystem::SkipGsuWait()
 {
@@ -1111,6 +1153,25 @@ void SnesSystem::SkipGsuWait()
 
 	// passes that can be skipped while staying inside this cpu slice
 	Int32 nPasses = (pCpu->Cycles - 1) / iPeriod;
+	if (m_uHacks & SNESHACK_GSUBATCH)
+	{
+		Int32 iLast = iNow + nPasses * iPeriod;
+
+		if (nPasses <= 0 || (!m_Gsu.IsRunning() && !m_bGsuPending) || !IsGsuWaitLoop(uPC)) return;
+		if (m_Gsu.IsRunning() && iLast > m_iCoprocTime)
+		{
+			RunGsuBatch(iLast);
+			m_bGsuPending = !m_Gsu.IsRunning();
+		}
+		if (!m_Gsu.IsRunning())
+		{
+			Int32 nWait = (iNow > m_iGsuStop) ? 0 : (m_iGsuStop - iNow) / iPeriod + 1;
+			if (nPasses > nWait) nPasses = nWait;
+		}
+		SNCPUConsumeCycles(pCpu, nPasses * iPeriod);
+		m_iGsuWaitTime = iNow + nPasses * iPeriod;
+		return;
+	}
 	if (nPasses <= 0 || !m_Gsu.IsRunning() || iNow < m_iCoprocTime || !IsGsuWaitLoop(uPC))
 	{
 		return;
@@ -1235,33 +1296,62 @@ Int32 SnesSystem::SkipSa1Wait(SNCpuT *pCpu, Uint32 uPC, Int32 iPeriod, Int32 nPa
 
 	if (!pSnes->IsSa1WaitLoop(uPC)) return 0;
 
-	for (Int32 iPass = 1; iPass <= nPasses; iPass++)
+	SNSa1BatchT Batch;
+	Batch.nReads = nReads;
+	for (Uint32 i = 0; i < nReads; i++)
 	{
-		Bool bIdle = pSa1->IsIRamIdle();
-		for (Uint32 i = 0; i < nReads; i++)
-		{
-			Int32 iTime = pRead[i].iTime + iPass * iPeriod;
+		Batch.pMem[i]  = pSa1->GetReadPtr(pRead[i].uAddr);
+		Batch.uData[i] = pRead[i].uData;
+		Batch.nStep[i] = (i + 1 < nReads) ? pRead[i + 1].iTime - pRead[i].iTime : pRead[0].iTime + iPeriod - pRead[i].iTime;
+	}
 
-			if (!pSa1->IsIRamIdle() && iTime > pSnes->m_iCoprocTime && iTime - pSnes->m_iCoprocTime >= pSnes->m_nCoprocSync)
-			{
-				pSa1->Run(iTime - pSnes->m_iCoprocTime);
-				pSnes->m_iCoprocTime = iTime;
-				if (pSa1->GetIRQ() != bIRQ) pSnes->m_bSa1WaitIRQ = TRUE;
-			}
-			if (pSnes->m_bSa1WaitIRQ || pSa1->ReadIO(pRead[i].uAddr) != pRead[i].uData)
-			{
-				// The cpu makes this pass itself. Its reads before this one were the same as in the last
-				// pass, whatever the SA-1 has written since
-				for (Uint32 j = 0; j < i; j++)
-				{
-					pSnes->m_Sa1Replay[j] = pRead[j];
-					pSnes->m_Sa1Replay[j].iTime += iPass * iPeriod;
-				}
-				pSnes->m_nSa1Replay = i;
-				return iPass - 1;
-			}
+	Bool bIdle = FALSE;
+	for (Int32 iRead = 0; iRead < nPasses * (Int32)nReads; iRead++)
+	{
+		Uint32 i = (Uint32)iRead % nReads;
+		Int32 iPass = iRead / (Int32)nReads + 1;
+		Int32 nRun = pRead[i].iTime + iPass * iPeriod - pSnes->m_iCoprocTime;
+
+		if (i == 0)
+		{
+			if (bIdle) return nPasses;		// the SA-1 waits for the cpu: nothing changes any more
+			bIdle = pSa1->IsIRamIdle();
 		}
-		if (bIdle) break;		// the SA-1 waits for the cpu: nothing changes any more
+		if (!pSa1->IsIRamIdle() && nRun > 0 && nRun >= pSnes->m_nCoprocSync)
+		{
+			if (pSnes->m_nCoprocSync > 0)
+			{
+				pSa1->Run(nRun);
+			} else
+			{
+				// this read, and the following ones while they are the same
+				Int32 nDone;
+				Batch.iRead = i;
+				Batch.nLeft = nPasses * (Int32)nReads - iRead - 1;
+				nDone = pSa1->RunBatch(nRun, &Batch);
+				if (nDone > 0)
+				{
+					iRead += nDone;
+					i      = (Uint32)iRead % nReads;
+					iPass  = iRead / (Int32)nReads + 1;
+					bIdle  = FALSE;
+				}
+			}
+			pSnes->m_iCoprocTime = pRead[i].iTime + iPass * iPeriod;
+			if (pSa1->GetIRQ() != bIRQ) pSnes->m_bSa1WaitIRQ = TRUE;
+		}
+		if (pSnes->m_bSa1WaitIRQ || pSa1->ReadIO(pRead[i].uAddr) != pRead[i].uData)
+		{
+			// The cpu makes this pass itself. Its reads before this one were the same as in the last
+			// pass, whatever the SA-1 has written since
+			for (Uint32 j = 0; j < i; j++)
+			{
+				pSnes->m_Sa1Replay[j] = pRead[j];
+				pSnes->m_Sa1Replay[j].iTime += iPass * iPeriod;
+			}
+			pSnes->m_nSa1Replay = i;
+			return iPass - 1;
+		}
 	}
 	return nPasses;
 }
@@ -1269,7 +1359,7 @@ Int32 SnesSystem::SkipSa1Wait(SNCpuT *pCpu, Uint32 uPC, Int32 iPeriod, Int32 nPa
 // the cpu irq line is the OR of the timer irq and the coprocessor irq
 void SnesSystem::UpdateIRQ()
 {
-	Bool bIRQ = (m_IO.m_Regs.timeup & 0x80) || (m_pCoproc && m_pCoproc->GetIRQ());
+	Bool bIRQ = (m_IO.m_Regs.timeup & 0x80) || (m_pCoproc && !m_bGsuPending && m_pCoproc->GetIRQ());
 	Bool bCurrent = (m_Cpu.uSignal & SNCPU_SIGNAL_IRQ) != 0;
 	if (bIRQ != bCurrent)
 	{
@@ -1468,7 +1558,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	m_IO.LatchInput(pInput);
 
 	// reset frame cycle counter
+	m_iGsuStop -= SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 	SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	m_iGsuStop += SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	m_nFrameCycles = ((m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL) ? 312 : 262) * SNES_CYCLESPERLINE;
     SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 	m_uGsuWaitPC = 0xFFFFFFFF;

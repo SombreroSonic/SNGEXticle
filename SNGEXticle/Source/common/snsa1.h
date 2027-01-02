@@ -15,6 +15,20 @@
 
 #define SNSA1_IRAM_SIZE		0x800
 
+// Runs while the SNES cpu waits for the SA-1 (see SnesSystem::SkipSa1Wait): from read to read of its
+// loop, as long as it would read the same
+#define SNSA1_BATCHREADS	4
+struct SNSa1BatchT
+{
+	const Uint8	*pMem[SNSA1_BATCHREADS];	// what is read
+	Uint8		uData[SNSA1_BATCHREADS];	// the batch ends when it is something else
+	Int32		nStep[SNSA1_BATCHREADS];	// master cycles from this read to the next one
+	Uint32		nReads;						// the reads come round again after these
+	Uint32		iRead;						// the next one
+	Int32		nLeft;						// reads that may follow
+	Int32		nDone;						// reads that were the same
+};
+
 class SNSa1 : public SNCoproc
 {
 public:
@@ -38,6 +52,9 @@ public:
 
 	// fast-path helpers for SNES-side I-RAM reads when SA-1 cannot wake on its own
 	Bool	IsIRamIdle() const {return m_bIdleIRam;}
+	// Run(nCycles), then the batch. Returns the number of reads that were the same
+	Int32	RunBatch(Int32 nCycles, SNSa1BatchT *pBatch);
+	const Uint8 *GetReadPtr(Uint32 uAddr) const {return (uAddr >= 0x3000) ? &m_IRam[uAddr & 0x7FF] : &m_uSFR;}	// I-RAM or $2300
 	Uint8	ReadIRam(Uint32 uAddr) const {return m_IRam[uAddr & 0x7FF];}
 
 private:
@@ -61,6 +78,8 @@ private:
 	void	UpdateSa1IRQ();
 	void	Interrupt(Uint16 uVector);
 	void	ResetCpu();
+
+	Int32	NextBatch(SNSa1BatchT *pBatch);
 
 	// idle loop detection
 	Bool	IsIdle();
@@ -132,6 +151,9 @@ private:
 
 	// derived (not saved): true when SA-1 is idle on I-RAM only (or in reset/wait) with no timer active
 	Bool	m_bIdleIRam;
+
+	SNSa1BatchT	*m_pBatch;		// for this Run
+	Bool	m_bTimerRead;		// the program reads the timer's position: no batches, which do not keep it up to date
 };
 
 #endif

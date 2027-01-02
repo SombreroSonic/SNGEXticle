@@ -32,6 +32,10 @@ public:
 
 	Bool	IsRunning() const {return m_bGo;}
 
+	// for a caller that has run it to its STOP ahead of time: until then
+	Uint8	ReadIOBusy(Uint32 uAddr);
+	void	ClearIRQ() {m_bIRQ = FALSE;}
+
 	// after a Run call in which the GSU stopped: how many of that call's master
 	// cycles must pass before a read of SFR sees it stopped (a read at offset x
 	// from the start of the call sees GO clear exactly when x > this value)
