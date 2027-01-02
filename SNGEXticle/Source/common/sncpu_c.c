@@ -104,6 +104,30 @@
 // and invalidate uCodeBank so bank speed/map changes ($420D, SA-1) stay exact.
 //
 
+//
+// Speed hacks (only in SNCPUExecute_Fast)
+//
+// Idle loops: a game that waits for the next interrupt goes round a short loop. If nothing in memory
+// and no register differs from one pass to the next, every following pass is the same too, until the
+// end of this cpu slice: nothing else can change memory before that. uIdlePC is the start of the loop
+// that is being watched. Whatever may make the next pass different clears it (SNCPU_BUSY): a write
+// that changes memory, and i/o accesses, except reads of the interrupt and blanking flags
+// ($4210-$4212), which stay as they are within a slice.
+//
+// Code pointer: uCodeDrop is 0 to keep it across i/o accesses.
+//
+#if SNCPU_FAST
+#define SNCPU_BUSY()				uIdlePC = 0xFFFFFFFFu
+#define SNCPU_BUSYIF(_bTest)		{if (_bTest) uIdlePC = 0xFFFFFFFFu;}
+#define SNCPU_BUSYREAD(_uA)			SNCPU_BUSYIF((((_uA) & 0x40FFFFu) - 0x4210u) >= 3u)
+#define SNCPU_DROPCODE()			uCodeBank |= uCodeDrop
+#else
+#define SNCPU_BUSY()
+#define SNCPU_BUSYIF(_bTest)
+#define SNCPU_BUSYREAD(_uA)
+#define SNCPU_DROPCODE()			uCodeBank = 0xFFFFFFFFu
+#endif
+
 #define SNCPU_FETCH8(_Reg)  \
 	{ \
 		Uint32 _uPC = rPC; \
@@ -127,7 +151,8 @@
 				pCpu->Cycles = nCycles; \
 				_Reg = _pB->pReadTrapFunc(pCpu, _uPC); \
 				nCycles = pCpu->Cycles; \
-				uCodeBank = 0xFFFFFFFFu; \
+				SNCPU_BUSY(); \
+				SNCPU_DROPCODE(); \
 			} \
 		} \
 		rPC = SNCPU_LIKELY((_uPC & 0xFFFFu) != 0xFFFFu) ? (_uPC + 1) : (_uPC & 0xFF0000u); \
@@ -146,26 +171,54 @@
 			pCpu->Cycles = nCycles; \
 			_Reg = _SNCPUFetch16(pCpu, _uPC); \
 			nCycles = pCpu->Cycles; \
-			uCodeBank = 0xFFFFFFFFu; \
+			SNCPU_BUSY(); \
+			SNCPU_DROPCODE(); \
 			rPC = (_uPC & 0xFF0000u) | ((_uPC + 2) & 0xFFFFu); \
 		} \
 	}
+#if SNCPU_FAST
+#define SNCPU_FETCH24(_Reg) \
+	{ \
+		Uint32 _uPC = rPC; \
+		Uint32 _uO = _uPC & SNCPU_BANK_MASK; \
+		if (SNCPU_LIKELY((_uPC >> SNCPU_BANK_SHIFT) == uCodeBank && _uO < SNCPU_BANK_MASK - 2)) \
+		{ \
+			nCycles -= uCodeCycle * 3; \
+			_Reg = pCodeBase[_uO] | (pCodeBase[_uO + 1] << 8) | ((Uint32)pCodeBase[_uO + 2] << 16); \
+			rPC = _uPC + 3; \
+		} else \
+		{ \
+			pCpu->Cycles = nCycles; \
+			_Reg = _SNCPUFetch24(pCpu, _uPC); \
+			nCycles = pCpu->Cycles; \
+			SNCPU_BUSY(); \
+			SNCPU_DROPCODE(); \
+			rPC = (_uPC & 0xFF0000u) | ((_uPC + 3) & 0xFFFFu); \
+		} \
+	}
+#else
 #define SNCPU_FETCH24(_Reg) \
 	{ \
 		pCpu->Cycles = nCycles; \
 		_Reg = _SNCPUFetch24(pCpu, rPC); \
 		nCycles = pCpu->Cycles; \
-		uCodeBank = 0xFFFFFFFFu; \
+		SNCPU_DROPCODE(); \
 		rPC = (rPC & 0xFF0000u) | ((rPC + 3) & 0xFFFFu); \
 	}
+#endif
 
 #define SNCPU_WRITE8(_Addr, _Data)  \
 	{ \
 		Uint32 _uA = (_Addr) & 0xFFFFFFu; \
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		nCycles -= _pB->uBankCycle; \
-		if (SNCPU_LIKELY(_pB->bRAM)) _pB->pMem[_uA & SNCPU_BANK_MASK] = (Uint8)(_Data); \
-		else {pCpu->Cycles = nCycles; _pB->pWriteTrapFunc(pCpu, _uA, (Uint8)(_Data)); nCycles = pCpu->Cycles; uCodeBank = 0xFFFFFFFFu;} \
+		if (SNCPU_LIKELY(_pB->bRAM)) \
+		{ \
+			Uint8 *_pM = &_pB->pMem[_uA & SNCPU_BANK_MASK]; \
+			SNCPU_BUSYIF(*_pM != (Uint8)(_Data)); \
+			*_pM = (Uint8)(_Data); \
+		} \
+		else {SNCPU_BUSY(); pCpu->Cycles = nCycles; _pB->pWriteTrapFunc(pCpu, _uA, (Uint8)(_Data)); nCycles = pCpu->Cycles; SNCPU_DROPCODE();} \
 	}
 #define SNCPU_WRITE16(_Addr, _Data) \
 	{ \
@@ -176,14 +229,16 @@
 		if (SNCPU_LIKELY(_pB->bRAM && _uO != SNCPU_BANK_MASK)) \
 		{ \
 			nCycles -= _pB->uBankCycle * 2; \
+			SNCPU_BUSYIF((_pB->pMem[_uO] | (_pB->pMem[_uO + 1] << 8)) != (_uD & 0xFFFF)); \
 			_pB->pMem[_uO]     = (Uint8)_uD; \
 			_pB->pMem[_uO + 1] = (Uint8)(_uD >> 8); \
 		} else \
 		{ \
 			pCpu->Cycles = nCycles; \
 			_SNCPUWrite16(pCpu, _uA, (Uint16)_uD); \
+			SNCPU_BUSY(); \
 			nCycles = pCpu->Cycles; \
-			uCodeBank = 0xFFFFFFFFu; \
+			SNCPU_DROPCODE(); \
 		} \
 	}
 
@@ -193,7 +248,7 @@
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		nCycles -= _pB->uBankCycle; \
 		if (SNCPU_LIKELY(_pB->pMem != NULL)) _x = _pB->pMem[_uA & SNCPU_BANK_MASK]; \
-		else {pCpu->Regs.rPC = rPC; pCpu->Cycles = nCycles; _x = _pB->pReadTrapFunc(pCpu, _uA); nCycles = pCpu->Cycles; uCodeBank = 0xFFFFFFFFu;} \
+		else {SNCPU_BUSYREAD(_uA); pCpu->Regs.rPC = rPC; pCpu->Cycles = nCycles; _x = _pB->pReadTrapFunc(pCpu, _uA); nCycles = pCpu->Cycles; SNCPU_DROPCODE();} \
 	}
 #define SNCPU_READ16(_Addr, _x) \
 	{ \
@@ -209,29 +264,32 @@
 			pCpu->Regs.rPC = rPC; \
 			pCpu->Cycles = nCycles; \
 			_x = _SNCPURead16(pCpu, _uA); \
+			SNCPU_BUSY(); \
 			nCycles = pCpu->Cycles; \
-			uCodeBank = 0xFFFFFFFFu; \
+			SNCPU_DROPCODE(); \
 		} \
 	}
 #define SNCPU_READ24(_Addr, _x) \
 	{ \
 		pCpu->Cycles = nCycles; \
 		_x = _SNCPURead24(pCpu, _Addr); \
+		SNCPU_BUSY(); \
 		nCycles = pCpu->Cycles; \
-		uCodeBank = 0xFFFFFFFFu; \
+		SNCPU_DROPCODE(); \
 	}
 
-#define SNCPU_PUSH8(_Data)	{pCpu->Cycles = nCycles; _SNCPUPush8(pCpu, _Data); nCycles = pCpu->Cycles;}
-#define SNCPU_PUSH16(_Data)	{pCpu->Cycles = nCycles; _SNCPUPush16(pCpu, _Data); nCycles = pCpu->Cycles;}
-#define SNCPU_PUSH24(_Data)	{pCpu->Cycles = nCycles; _SNCPUPush24(pCpu, _Data); nCycles = pCpu->Cycles;}
-#define SNCPU_POP8(_x)	{pCpu->Cycles = nCycles; _x = _SNCPUPop8(pCpu); nCycles = pCpu->Cycles;}
-#define SNCPU_POP16(_x)	{pCpu->Cycles = nCycles; _x = _SNCPUPop16(pCpu); nCycles = pCpu->Cycles;}
-#define SNCPU_POP24(_x)	{pCpu->Cycles = nCycles; _x = _SNCPUPop24(pCpu); nCycles = pCpu->Cycles;}
+#define SNCPU_PUSH8(_Data)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _SNCPUPush8(pCpu, _Data); nCycles = pCpu->Cycles;}
+#define SNCPU_PUSH16(_Data)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _SNCPUPush16(pCpu, _Data); nCycles = pCpu->Cycles;}
+#define SNCPU_PUSH24(_Data)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _SNCPUPush24(pCpu, _Data); nCycles = pCpu->Cycles;}
+#define SNCPU_POP8(_x)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _x = _SNCPUPop8(pCpu); nCycles = pCpu->Cycles;}
+#define SNCPU_POP16(_x)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _x = _SNCPUPop16(pCpu); nCycles = pCpu->Cycles;}
+#define SNCPU_POP24(_x)	{SNCPU_BUSY(); pCpu->Cycles = nCycles; _x = _SNCPUPop24(pCpu); nCycles = pCpu->Cycles;}
 
 // the instructions that the 6502 does not have use a 16-bit stack pointer even in emulation mode, and
 // only put it back in page 1 when they are done
 #define SNCPU_NEWSTACKOP(_Op) \
 	{ \
+		SNCPU_BUSY(); \
 		pCpu->Cycles = nCycles; \
 		if (SNCPU_UNLIKELY(pCpu->Regs.rE)) {pCpu->Regs.rE = FALSE; _Op; pCpu->Regs.rE = TRUE; R_S16 = 0x100 | R_S8;} \
 		else {_Op;} \
@@ -246,10 +304,10 @@
 // 16-bit pointers in the direct page. In emulation mode the high byte can come from the start of the
 // same page: always with (dp,X), else if the direct page starts at the start of a page
 #define SNCPU_READPTRX(_Addr, _x) \
-	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E)) {pCpu->Cycles = nCycles; _x = _SNCPUReadPtrWrap(pCpu, _Addr); nCycles = pCpu->Cycles; uCodeBank = 0xFFFFFFFFu;} \
+	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E)) {SNCPU_BUSY(); pCpu->Cycles = nCycles; _x = _SNCPUReadPtrWrap(pCpu, _Addr); nCycles = pCpu->Cycles; SNCPU_DROPCODE();} \
 	else SNCPU_READ16(_Addr, _x)
 #define SNCPU_READPTR(_Addr, _x) \
-	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E) && !(R_DP & 0xFF)) {pCpu->Cycles = nCycles; _x = _SNCPUReadPtrWrap(pCpu, _Addr); nCycles = pCpu->Cycles; uCodeBank = 0xFFFFFFFFu;} \
+	if (SNCPU_UNLIKELY(uOpcodeMod == SNCPU_OPCODE_E) && !(R_DP & 0xFF)) {SNCPU_BUSY(); pCpu->Cycles = nCycles; _x = _SNCPUReadPtrWrap(pCpu, _Addr); nCycles = pCpu->Cycles; SNCPU_DROPCODE();} \
 	else SNCPU_READ16(_Addr, _x)
 
 
@@ -458,8 +516,30 @@
 			/* a branch stays in its bank */ \
 			rPC = (rPC & 0xFF0000) | ((rPC + iRel) & 0xFFFF);	\
 			SNCPU_SUBCYCLES(1);		\
+			SNCPU_IDLECHECK();		\
 			}							\
 		}
+
+#if SNCPU_FAST
+// A loop is given up after this many passes: it counts something in a register
+#define SNCPU_IDLEPASSES	3
+
+// after a branch back
+#define SNCPU_IDLECHECK()			\
+	if (bIdle && iRel < 0)			\
+	{								\
+		if (rPC != uIdlePC)			\
+		{							\
+			/* most loops change memory: store the registers from the second pass on */	\
+			uIdlePC = rPC;			\
+			uIdlePass = 0;			\
+			if (SNCPU_UNLIKELY(rPC == pCpu->uIdleLast)) nCycles = _SNCPUIdleLoop(pCpu, rPC, nCycles, fC, fN, fZ, uIdlePass++);	\
+		} else						\
+		if (uIdlePass < SNCPU_IDLEPASSES) nCycles = _SNCPUIdleLoop(pCpu, rPC, nCycles, fC, fN, fZ, uIdlePass++);	\
+	}
+#else
+#define SNCPU_IDLECHECK()
+#endif
 
 #include "sndebug.h"
 
@@ -762,7 +842,42 @@ SNCpuRegsT _LastRegs[SNCPU_TRACE_NUM];
 #endif
 
 
+#if SNCPU_FAST
+// A pass of the loop at uPC starts, and since the last one SNCPU_BUSY has not come up. uPass: 0 if the
+// registers of that one were not stored. Returns the cycles that are left: whole passes are skipped
+// once two of them started with the same registers.
+static SNCPU_NOINLINE Int32 _SNCPUIdleLoop(SNCpuT *pCpu, Uint32 uPC, Int32 nCycles, Uint32 fC, Uint32 fN, Uint32 fZ, Uint32 uPass)
+{
+	const SNCpuRegsT *pRegs = &pCpu->Regs;
+	const SNCpuRegsT *pIdle = &pCpu->IdleRegs;
+
+	if (uPass > 0 &&
+		pRegs->rA.w == pIdle->rA.w && pRegs->rX.w == pIdle->rX.w && pRegs->rY.w == pIdle->rY.w &&
+		pRegs->rS.w == pIdle->rS.w && pRegs->rP == pIdle->rP && pRegs->rE == pIdle->rE &&
+		pRegs->rDP == pIdle->rDP && pRegs->rDB == pIdle->rDB &&
+		fC == pCpu->uIdleFlags[0] && fN == pCpu->uIdleFlags[1] && fZ == pCpu->uIdleFlags[2])
+	{
+		Int32 iPeriod = pCpu->iIdleCycles - nCycles;
+		if (iPeriod > 0 && nCycles > iPeriod)
+		{
+			// (the last pass is left, to end the slice at the same instruction)
+			nCycles -= (nCycles - 1) / iPeriod * iPeriod;
+			pCpu->uIdleLast = uPC;
+		}
+	}
+
+	pCpu->IdleRegs      = *pRegs;
+	pCpu->uIdleFlags[0] = fC;
+	pCpu->uIdleFlags[1] = fN;
+	pCpu->uIdleFlags[2] = fZ;
+	pCpu->iIdleCycles   = nCycles;
+	return nCycles;
+}
+
+Int32 SNCPUExecute_Fast(SNCpuT *pCpu)
+#else
 Int32 SNCPUExecute_C(SNCpuT *pCpu)
+#endif
 {
 	Int32	nCycles;
 	Uint32	rPC;
@@ -773,6 +888,12 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 	Uint32 fN; // N??????? ????????
 	Uint32 fZ; // ZZZZZZZZ ZZZZZZZZ
 	Uint32 fC; // 00000000 0000000C
+#if SNCPU_FAST
+	Uint32 uIdlePC = 0xFFFFFFFFu;
+	Uint32 uIdlePass = 0;
+	Uint32 uCodeDrop = (pCpu->uHacks & SNCPUHACK_POINTERS) ? 0 : 0xFFFFFFFFu;
+	Bool bIdle = (pCpu->uHacks & SNCPUHACK_IDLE) ? TRUE : FALSE;
+#endif
 	
 #if SNCPU_PROFILE
 	if (_bDumpExecCount)
@@ -1045,6 +1166,31 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 			// WDM: two-byte no-op
 			Uint32 uDestBank;
 			SNCPU_FETCH8(uDestBank);
+#if SNCPU_FAST
+			if (pCpu->uHacks & SNCPUHACK_WDM)
+			{
+				// $42 $XY: the branch with opcode $X0 and displacement $FY, at the end of a wait loop.
+				// If it goes back there is nothing to do until the end of this slice
+				Bool bTaken = FALSE;
+				switch (uDestBank >> 4)
+				{
+				case 0x1: bTaken = !(fN & 0x8000); break;
+				case 0x3: bTaken = (fN & 0x8000) != 0; break;
+				case 0x5: bTaken = !(R_P & SNCPU_FLAG_V); break;
+				case 0x7: bTaken = (R_P & SNCPU_FLAG_V) != 0; break;
+				case 0x8: bTaken = TRUE; break;
+				case 0x9: bTaken = fC == 0; break;
+				case 0xB: bTaken = fC != 0; break;
+				case 0xD: bTaken = (fZ & 0xFFFF) != 0; break;
+				case 0xF: bTaken = !(fZ & 0xFFFF); break;
+				}
+				if (bTaken)
+				{
+					rPC = (rPC & 0xFF0000u) | ((rPC - 16 + (uDestBank & 15)) & 0xFFFFu);
+					if (nCycles > 0) nCycles = 0;
+				}
+			}
+#endif
 			(void)uDestBank;
 		}
 		SNCPU_SUBCYCLES(2);

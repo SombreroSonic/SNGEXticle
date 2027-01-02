@@ -107,6 +107,20 @@ void GbSystem::ApuOutput(Int32 iChan, Int32 iTime)
 	}
 }
 
+// A channel with a tone that cannot be heard goes on without output: iLast is the time of its last
+// step before iTime. Returns the number of steps
+static inline Uint32 _SkipSteps(GbChannelT &C, Int32 iTime, Int32 iClocks, Int32 *piLast)
+{
+	Uint32 nSteps = (Uint32)(iTime - C.iNext) / (Uint32)iClocks + 1;
+	*piLast  = C.iNext + (Int32)(nSteps - 1) * iClocks;
+	C.iNext += (Int32)nSteps * iClocks;
+	return nSteps;
+}
+
+// the periods from which on tones are above 14 kHz, with GBHACK_TONES
+#define GBAPU_HIGHPULSE		2039
+#define GBAPU_HIGHWAVE		2044
+
 // computes the channels up to this time
 void GbSystem::ApuSync(Int32 iTime)
 {
@@ -121,6 +135,12 @@ void GbSystem::ApuSync(Int32 iTime)
 			Uint32 uDuty = _GbApu_Duty[CHREG(i, 1) >> 6];
 			Uint32 uLast = ((A.uFresh >> i) & 1) ? 0 : (uDuty >> C.uStep) & 1;
 			A.uFresh &= ~(1 << i);
+			if ((m_uHacks & GBHACK_TONES) && C.uPeriod >= GBAPU_HIGHPULSE)
+			{
+				Int32 iLast;
+				C.uStep = (Uint8)((C.uStep + _SkipSteps(C, iTime, _PulseClocks(C), &iLast)) & 7);
+				continue;
+			}
 			do
 			{
 				Uint32 uBit;
@@ -141,6 +161,13 @@ void GbSystem::ApuSync(Int32 iTime)
 		if (C.bOn && C.iNext <= iTime)
 		{
 			Int32 iClocks = _WaveClocks(C);
+			if ((m_uHacks & GBHACK_TONES) && C.uPeriod >= GBAPU_HIGHWAVE)
+			{
+				Int32 iLast;
+				C.uStep = (Uint8)((C.uStep + _SkipSteps(C, iTime, iClocks, &iLast)) & 31);
+				A.uWaveByte = m_State.Io[GBREG_WAVE + (C.uStep >> 1)];
+				A.iWaveRead = iLast;
+			} else
 			do
 			{
 				C.uStep = (C.uStep + 1) & 31;

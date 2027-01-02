@@ -19,6 +19,14 @@ enum SNCpuCounterE
 	SNCPU_COUNTER_NUM
 };
 
+// what SNCPUExecute_Fast may do. Without any it gives the same results as SNCPUExecute_C
+enum SNCpuHackE
+{
+	SNCPUHACK_IDLE     = 1,		// skip passes of loops that change nothing
+	SNCPUHACK_POINTERS = 2,		// keep the pointer to the code across i/o accesses
+	SNCPUHACK_WDM      = 4,		// WDM is the branch of a wait loop (see snhackfile.h)
+};
+
 struct SNCpu_t;
 
 typedef Uint8 (SNCPU_TRAPFUNC *SNCpuReadTrapFuncT)(struct SNCpu_t *pCpu, Uint32 addr);
@@ -75,6 +83,13 @@ typedef struct SNCpu_t
 	Bool				bRunning;
 	Uint8				uSignal;
 	Uint8				uPad;
+
+	// for SNCPUExecute_Fast (not part of the cpu's state)
+	Uint32				uHacks;							// SNCpuHackE
+	Uint32				uIdleLast;						// last loop that was found to be idle
+	Int32				iIdleCycles;					// cycles left at the time of IdleRegs
+	SNCpuRegsT			IdleRegs;						// registers at the start of a pass (rPC unused)
+	Uint32				uIdleFlags[3];
 
 	SNCpuBankT			Bank[SNCPU_BANK_NUM];			// cpu memory banks
 

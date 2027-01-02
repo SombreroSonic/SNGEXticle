@@ -9,6 +9,9 @@
 #include "prof.h"
 #include "sntiming.h"
 #include "sndebug.h"
+extern "C" {
+#include "sncpu_c.h"
+};
 
 
 #define SNES_SYNCPPUEVERYLINE (CODE_DEBUG && 0) 
@@ -35,7 +38,7 @@ void SnesSystem::SyncSPC(Int32 uExtra)
     // get cycle count 
     nCycles = CpuTime - SpcTime - m_Spc.Cycles;
     nCycles += uExtra;
-    if (nCycles > (SNSPC_CYCLE * SNES_SPCMINCYCLES))
+    if (nCycles > m_nSpcSync)
     {
         //SnesDebug("SNSPCExec: %d\n", nCycles);
         // execute SPC
@@ -137,16 +140,16 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		{
 			if (!pSnes->m_Sa1.IsIRamIdle())
 			{
-				pSnes->SyncCoproc();
+				pSnes->SyncCoprocRead();
 				pSnes->UpdateIRQ();
 			}
 			return pSnes->m_Sa1.ReadIRam(uAddr);
 		}
-		if (uAddr == 0x3030 && pSnes->m_pCoproc == &pSnes->m_Gsu)
+		if (uAddr == 0x3030 && pSnes->m_pCoproc == &pSnes->m_Gsu && (pSnes->m_uHacks & SNESHACK_GSUIDLE))
 		{
 			pSnes->SkipGsuWait();
 		}
-		pSnes->SyncCoproc();
+		pSnes->SyncCoprocRead();
 		Uint8 uData = pSnes->m_pCoproc->ReadIO(uAddr);
 		pSnes->UpdateIRQ();
 		return uData;
@@ -789,6 +792,9 @@ SnesSystem::SnesSystem()
 	m_pPort			= NULL;
 	m_pCoproc		= NULL;
 	m_iCoprocTime	= 0;
+	m_uHacks		= SNESHACK_DEFAULT;
+	m_nSpcSync		= SNSPC_CYCLE * SNES_SPCMINCYCLES;
+	m_nCoprocSync	= 0;
 	m_uGsuWaitPC	= 0xFFFFFFFF;
 	m_iGsuWaitTime	= 0;
 	m_iGsuWaitPeriod = 0;
@@ -965,6 +971,38 @@ void SnesSystem::SyncCoproc()
 		m_iCoprocTime = iNow;
 	}
 	UpdateIRQ();
+}
+
+// before a read: in a loop the later ones catch up
+void SnesSystem::SyncCoprocRead()
+{
+	if (SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME) - m_iCoprocTime >= m_nCoprocSync) SyncCoproc();
+}
+
+//
+// Speed hacks
+//
+
+// with coarse sync: about half a line, and a fifth of one, in master cycles
+#define SNES_COARSESPCSYNC		640
+#define SNES_COARSECOPROCSYNC	256
+
+void SnesSystem::SetHacks(Uint32 uHacks)
+{
+	Bool bCoarse = (uHacks & SNESHACK_COARSESYNC) ? TRUE : FALSE;
+	Uint32 uCpu = 0;
+
+	if (uHacks & SNESHACK_IDLE)     uCpu |= SNCPUHACK_IDLE;
+	if (uHacks & SNESHACK_POINTERS) uCpu |= SNCPUHACK_POINTERS;
+	if (uHacks & (SNESHACK_PATCHES | SNESHACK_PATCHESALL)) uCpu |= SNCPUHACK_WDM;
+
+	m_uHacks      = uHacks;
+	m_nSpcSync    = bCoarse ? SNES_COARSESPCSYNC : SNSPC_CYCLE * SNES_SPCMINCYCLES;
+	m_nCoprocSync = bCoarse ? SNES_COARSECOPROCSYNC : 0;
+	m_Cpu.uHacks  = uCpu;
+	m_Sa1.GetCpu()->uHacks = uCpu;
+	m_PPU.SetHacks(uHacks & SNESHACK_PICTURE);
+	SNCPUSetExecuteFunc(uCpu ? SNCPUExecute_Fast : SNCPUExecute_C);
 }
 
 //

@@ -49,6 +49,8 @@
 #include "snes.h"
 #include "snrom.h"
 #include "snppucolor.h"
+#include "emuoptions.h"
+#include "snhackfile.h"
 #include "gb.h"
 #include "gbrom.h"
 extern "C" {
@@ -97,6 +99,10 @@ enum MenuThemeE
 	MTHEME_CHERRY,
 	MTHEME_VBOY,
 	MTHEME_ICEBLUE,
+	MTHEME_FAMICOM,
+	MTHEME_AURORA,
+	MTHEME_GRAPE,
+	MTHEME_HOTDOG,
 
 	MENU_THEME_NUM
 };
@@ -202,12 +208,13 @@ struct SettingsT
 	int		iMenuPreview;	// 0=Live, 1=Dimmed, 2=Off
 	int		bShowBattery;	// 1=show Battery[...] in menu footer
 	int		bMenuSound;		// 1=play click sound when navigating menus
+	Uint32	uHacks[EMUOPTIONPAGE_NUM];	// speed hacks (see emuoptions.h)
 };
 
 static SettingsT _Settings =
 {
 	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, {"", "", ""}, SYSTEM_SNES, 1, 1, 0, 1, 0, 1,
-	MENU_THEME_DEFAULT, 0, 0, 1, MENU_PREVIEW_LIVE, 1, 1
+	MENU_THEME_DEFAULT, 0, 0, 1, MENU_PREVIEW_LIVE, 1, 1, {SNESHACK_DEFAULT, 0, 0}
 };
 
 static Uint32 _BlendRgb(Uint32 uA, Uint32 uB, Uint32 uPctB)
@@ -242,6 +249,10 @@ static const char * const _MenuThemeNames[MENU_THEME_NUM] =
 	"Cherry Blossom",
 	"Virtual Boy",
 	"Ice Blue",
+	"Famicom Red",
+	"Aurora",
+	"Atomic Grape",
+	"Hot Dog Stand",
 };
 
 // Maps the non-custom GB-palette menu themes to gb.cpp's shade palette indices (or -1).
@@ -299,6 +310,30 @@ static void _UpdateTheme()
 		_Theme = { PSPRGB(  0,   0,   0), PSPRGB( 10,  12,  18), PSPRGB( 26,  38,  64), PSPRGB( 48,  54,  68),
 			PSPRGB(132, 138, 150), PSPRGB(128, 134, 148), PSPRGB(232, 234, 240), PSPRGB(255, 224, 102),
 			PSPRGB(104, 148, 255), PSPRGB(120, 230, 128), PSPRGB(255, 104, 104) };
+		return;
+	case MTHEME_FAMICOM:
+		// wine red, cream and gold
+		_Theme = { PSPRGB(0x2A,0x08,0x0E), PSPRGB(0x38,0x0C,0x14), PSPRGB(0x62,0x18,0x22), PSPRGB(0x74,0x24,0x2C),
+			PSPRGB(0xD0,0xA4,0x50), PSPRGB(0xC0,0x94,0x88), PSPRGB(0xF6,0xEA,0xD2), PSPRGB(0xFF,0xCC,0x44),
+			PSPRGB(0xF0,0xB8,0x78), PSPRGB(0x9C,0xE0,0x88), PSPRGB(0xFF,0x90,0x80) };
+		return;
+	case MTHEME_AURORA:
+		// night sky, mint and violet
+		_Theme = { PSPRGB(0x07,0x0D,0x22), PSPRGB(0x0C,0x15,0x32), PSPRGB(0x22,0x2C,0x62), PSPRGB(0x2A,0x3A,0x6C),
+			PSPRGB(0x8C,0x74,0xF0), PSPRGB(0x84,0x94,0xC4), PSPRGB(0xDC,0xEA,0xFF), PSPRGB(0x66,0xFF,0xC0),
+			PSPRGB(0xB4,0x9C,0xFF), PSPRGB(0x66,0xF0,0xA0), PSPRGB(0xFF,0x78,0x98) };
+		return;
+	case MTHEME_GRAPE:
+		// clear purple plastic with lime
+		_Theme = { PSPRGB(0x24,0x10,0x38), PSPRGB(0x30,0x18,0x4A), PSPRGB(0x50,0x2C,0x74), PSPRGB(0x5E,0x38,0x84),
+			PSPRGB(0xA8,0x7C,0xDC), PSPRGB(0xB4,0x9A,0xCC), PSPRGB(0xF2,0xE8,0xFC), PSPRGB(0xC6,0xFF,0x4C),
+			PSPRGB(0xE0,0xB0,0xFF), PSPRGB(0x98,0xF0,0x70), PSPRGB(0xFF,0x80,0x90) };
+		return;
+	case MTHEME_HOTDOG:
+		// the colour scheme of Windows 3.1: red windows on a yellow desktop (see _DrawFrameChrome)
+		_Theme = { PSPRGB(0xE0,0x00,0x00), PSPRGB(0xC0,0x00,0x00), PSPRGB(0x00,0x00,0x00), PSPRGB(0x00,0x00,0x00),
+			PSPRGB(0x00,0x00,0x00), PSPRGB(0xFF,0xC8,0xB0), PSPRGB(0xFF,0xFF,0xFF), PSPRGB(0xFF,0xFF,0x00),
+			PSPRGB(0xFF,0xFF,0x00), PSPRGB(0xFF,0xFF,0xFF), PSPRGB(0x00,0x00,0x00) };
 		return;
 	default:
 		break;
@@ -410,6 +445,7 @@ static void _SetCpuClock(int iMhz)
 // settings file (key=value lines)
 //
 
+static const char *_HackKeys[EMUOPTIONPAGE_NUM] = {"hacks_snes", "hacks_gb", "hacks_gbc"};
 static const char *_DirKeys[SYSTEM_NUM] = {"dirsnes", "dirgb", "dirgbc"};
 
 static void _LoadSettings()
@@ -451,6 +487,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "system")) _Settings.iSystem = atoi(pValue);
 		else for (int i = 0; i < SYSTEM_NUM; i++)
 		{
+			if (!strcmp(Line, _HackKeys[i])) _Settings.uHacks[i] = (Uint32)strtoul(pValue, NULL, 0) & EmuOptionGetAll(i);
 			if (!strcmp(Line, _DirKeys[i])) snprintf(_Settings.Dir[i], sizeof(_Settings.Dir[i]), "%s", pValue);
 		}
 	}
@@ -483,6 +520,7 @@ static void _SaveSettings()
 		_Settings.bSgbBorder, _Settings.iGbcPalette, _Settings.bGbcScreen,
 		_Settings.iMenuTheme, _Settings.bSwapXO, _Settings.iMenuCombo, _Settings.bConfirmPopups, _Settings.iMenuPreview, _Settings.bShowBattery, _Settings.bMenuSound,
 		_Settings.iSystem);
+	for (int i = 0; i < EMUOPTIONPAGE_NUM; i++) fprintf(pFile, "%s=0x%x\n", _HackKeys[i], (unsigned)_Settings.uHacks[i]);
 	for (int i = 0; i < SYSTEM_NUM; i++) fprintf(pFile, "%s=%s\n", _DirKeys[i], _Settings.Dir[i]);
 	fclose(pFile);
 }
@@ -649,6 +687,52 @@ static const SNMsu1FileOpsT _PspMsu1Ops =
 	_PspMsuOpen, _PspMsuClose, _PspMsuSize, _PspMsuSeek, _PspMsuRead, NULL
 };
 
+//
+// speed hacks
+//
+
+static SNHackFile _HackFile;
+static Bool _bHackFileRead;			// _HackFile is for the loaded game
+static const char *_pHackFileError;
+
+// reads the patches for the loaded game once they are needed
+static void _ReadHackFile()
+{
+	Uint32 nBytes = 0;
+	Uint8 *pText;
+
+	if (_bHackFileRead) return;
+	_bHackFileRead  = TRUE;
+	_pHackFileError = NULL;
+	pText = _LoadFile((_AppDir + "snesadvance.dat").c_str(), &nBytes);
+	if (!pText) _pHackFileError = "snesadvance.dat not found";
+	else if (!_HackFile.Load((const Char *)pText, nBytes, _Rom.GetData(), _Rom.GetBytes())) _pHackFileError = "No patches for this game";
+	free(pText);
+}
+
+// gives the loaded game its set of speed hacks
+static void _SetHacks(const Uint32 *puHacks)
+{
+	if (_bGb)
+	{
+		_Gb.SetHacks(puHacks[_Gb.IsCgb() ? EMUOPTIONPAGE_GBC : EMUOPTIONPAGE_GB]);
+		_Snes.SetHacks(SNESHACK_DEFAULT);		// (the Super Game Boy's SNES has none)
+	} else
+	{
+		Uint32 uHacks = puHacks[EMUOPTIONPAGE_SNES];
+		SNHackFileLevelE eLevel = (uHacks & SNESHACK_PATCHESALL) ? SNHACKFILE_ALL : (uHacks & SNESHACK_PATCHES) ? SNHACKFILE_SAFE : SNHACKFILE_OFF;
+
+		if (eLevel != SNHACKFILE_OFF) _ReadHackFile();
+		if (_bHackFileRead)
+		{
+			_HackFile.Apply(_Rom.GetData(), eLevel);
+			sceKernelDcacheWritebackAll();
+		}
+		if (!_HackFile.GetMarkers()) uHacks &= ~(SNESHACK_PATCHES | SNESHACK_PATCHESALL);	// (the plain cpu core will do)
+		_Snes.SetHacks(uHacks);
+	}
+}
+
 static void _InitCore()
 {
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
@@ -746,6 +830,8 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	CMemFileIO FileIO;
 	FileIO.Open(pData, nBytes);
 	Bool bGb = GbRom::IsGbFileName(pRomName) || GbRom::IsGbRom(pData, nBytes);
+	_HackFile.Clear();			// (it is for the rom that is replaced now)
+	_bHackFileRead = FALSE;
 	if ((bGb ? _GbRom.LoadRom(&FileIO) : _Rom.LoadRom(&FileIO)) != Emu::Rom::LOADERROR_NONE)
 	{
 		free(pData);
@@ -775,6 +861,7 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 		return FALSE;
 	}
 	_ApplyGbColors();
+	if (!_bBenchMode) _SetHacks(_Settings.uHacks);
 	_pSystem->Reset();
 	PspMeAudioReset();
 	_UpdateView();
@@ -888,25 +975,37 @@ static void _FormatBattery(char *pOut, size_t uOutSize)
 
 static void _DrawFrameChrome(const char *pStatus, Uint32 uStatusColor, const char *pHelp, const char *pBattery)
 {
+	Uint32 uBarColor = COLOR_DIM;
+	if (_Settings.iMenuTheme == MTHEME_HOTDOG)
+	{
+		// everything outside of the frame is the yellow desktop, with black text
+		const Uint32 uDesktop = PSPRGB(0xFF,0xFF,0x00);
+		PspVideoFillRect(0, 0, 480, 18, uDesktop);
+		PspVideoFillRect(0, 252, 480, 20, uDesktop);
+		PspVideoFillRect(0, 18, 12, 234, uDesktop);
+		PspVideoFillRect(468, 18, 12, 234, uDesktop);
+		uBarColor = uStatusColor = PSPRGB(0, 0, 0);
+	}
+
 	// top bar: status left, square-flanked title right
 	if (pStatus && pStatus[0]) PspVideoText(12, 5, uStatusColor, pStatus);
 	const char *pApp = "SNGEXticle for PSP";
 	Int32 iAppW = PspVideoTextWidth(pApp);
 	Int32 iTitleX = 468 - 12 - iAppW;
-	PspVideoFillRect(iTitleX - 12, 6, 6, 6, COLOR_DIM);
-	PspVideoText(iTitleX, 5, COLOR_DIM, pApp);
-	PspVideoFillRect(468 - 6, 6, 6, 6, COLOR_DIM);
+	PspVideoFillRect(iTitleX - 12, 6, 6, 6, uBarColor);
+	PspVideoText(iTitleX, 5, uBarColor, pApp);
+	PspVideoFillRect(468 - 6, 6, 6, 6, uBarColor);
 
 	// crisp thin outer border
 	_DrawRectBorder(12, 18, 456, 234, COLOR_BORDER);
 
 	// bottom bar: help left, battery status right (optional)
-	if (pHelp && pHelp[0]) PspVideoText(12, 258, COLOR_DIM, pHelp);
+	if (pHelp && pHelp[0]) PspVideoText(12, 258, uBarColor, pHelp);
 	if (!_Settings.bShowBattery || !pBattery || !pBattery[0]) return;
 	// without its label if the help needs the room
 	const char *pShort = strchr(pBattery, '[');
 	if (pShort && pHelp && PspVideoTextWidth(pHelp) + PspVideoTextWidth(pBattery) + 8 > 456) pBattery = pShort;
-	PspVideoText(468 - PspVideoTextWidth(pBattery), 258, COLOR_DIM, pBattery);
+	PspVideoText(468 - PspVideoTextWidth(pBattery), 258, uBarColor, pBattery);
 }
 
 static void _BeginUiFrame(Bool bGameBehind)
@@ -1508,15 +1607,11 @@ enum MenuItemE
 	MENU_DELETESTATE,
 	MENU_SCALE,
 	MENU_FILTER,
-	MENU_FRAMESKIP,
-	MENU_GBCOLOR,
-	MENU_GPUPALETTE,		// (SGB: border; GBC: LCD/palette; SNES: GPU palette)
-	MENU_CPU,
 	MENU_SOUND,
 	MENU_SHOWFPS,
 	MENU_VSYNC,
 	MENU_ANALOG,
-	MENU_MEAUDIO,
+	MENU_EMULATOR,
 	MENU_OPTIONS,
 	MENU_ABOUT,
 	MENU_LOADROM,
@@ -1569,10 +1664,10 @@ static void _RefreshSlotList(Bool bExists[10], char Labels[10][28])
 
 static Int32 _MenuRowY(int iItem)
 {
-	if (iItem <= MENU_DELETESTATE) return 28 + iItem * 9;
-	if (iItem <= MENU_MEAUDIO)     return 69 + (iItem - MENU_SCALE) * 9;
-	if (iItem <= MENU_ABOUT)       return 174 + (iItem - MENU_OPTIONS) * 10;
-	return 198 + (iItem - MENU_LOADROM) * 10;
+	if (iItem <= MENU_DELETESTATE) return 28 + iItem * 11;
+	if (iItem <= MENU_ANALOG)      return 80 + (iItem - MENU_SCALE) * 11;
+	if (iItem <= MENU_ABOUT)       return 154 + (iItem - MENU_EMULATOR) * 11;
+	return 195 + (iItem - MENU_LOADROM) * 11;
 }
 
 static void _DrawSwatches4(Int32 iX, Int32 iY, Uint32 uC0, Uint32 uC1, Uint32 uC2, Uint32 uC3)
@@ -1754,7 +1849,7 @@ static void _RunMenuOptions()
 		const char *pDesc1 = "", *pDesc2 = "", *pDesc3 = "";
 		switch (_iSel)
 		{
-		case MOPT_THEME:     pDesc1 = "Recolor the menu:"; pDesc2 = "SNES, Amber, Teal,"; pDesc3 = "CRT, Synthwave, GB"; break;
+		case MOPT_THEME:     pDesc1 = "Recolor the menu:"; pDesc2 = "17 colour schemes,"; pDesc3 = "Hot Dog Stand too."; break;
 		case MOPT_MENUSOUND: pDesc1 = "Play click sound"; pDesc2 = "when moving through"; pDesc3 = "menus & browsers."; break;
 		case MOPT_SWAPXO:    pDesc1 = "Swap Cross (X) and"; pDesc2 = "Circle (O) in all"; pDesc3 = "menus & browsers."; break;
 		case MOPT_COMBO:     pDesc1 = "Button combo to"; pDesc2 = "open this menu"; pDesc3 = "while in a game."; break;
@@ -1767,6 +1862,287 @@ static void _RunMenuOptions()
 		PspVideoText(284, 64, COLOR_TEXT, pDesc2);
 		PspVideoText(284, 76, COLOR_TEXT, pDesc3);
 
+		PspVideoFillRect(278, 130, 182, 1, COLOR_DIVIDER);
+		_DrawCornerBox(iTx, iTy, iTw, iTh);
+		_EndUiFrame();
+	}
+}
+
+//
+// emulator settings: a page for each console, with its speed hacks and what they can break
+//
+
+enum CoreItemE
+{
+	CORE_FRAMESKIP,
+	CORE_CPU,
+	CORE_MEDIAENGINE,		// SNES
+	CORE_GPUPALETTE,		// SNES
+	CORE_GBCOLOR,			// Game Boy
+	CORE_SGBBORDER,			// Game Boy
+	CORE_GBCPALETTE,		// Game Boy Color
+	CORE_GBCSCREEN,			// Game Boy Color
+
+	CORE_DEFAULTS,
+	CORE_BACK,
+
+	CORE_HACK				// + the number of the option
+};
+
+struct CoreTextT
+{
+	const char	*pName;
+	const char	*pWhat;
+	const char	*pRisk;
+};
+
+static const CoreTextT _CoreTexts[CORE_HACK] =
+{
+	{"Frame skip", "Frames that are computed but not drawn. Auto: as many as full speed needs. For all consoles.", "Motion is less smooth the more are skipped."},
+	{"CPU clock", "Speed of the PSP's processor. For all consoles.", "More speed needs more battery power. Less than 333 MHz is too slow for many SNES games."},
+	{"Media Engine", "What the PSP's second processor does. Sound: mixing and colour math. Picture: the whole picture.", "Needs custom firmware. With Picture the sound is mixed on the main CPU again."},
+	{"GPU palette", "The graphics chip looks up the colours of plain lines.", "None known."},
+	{"Colours", "The four shades of Game Boy games.", "None. Games with their own Super Game Boy palette keep it."},
+	{"SGB border", "Shows the border of Super Game Boy games.", "None. The game's picture is smaller."},
+	{"GBC palette", "The colours for Game Boy games on a Game Boy Color.", "None."},
+	{"GBC screen", "LCD: colours as on the console's screen. Bright: the plain values.", "None."},
+	{"Restore defaults", "Turns all speed hacks of this page off. GSU idle-loop skip, which has no side effects, stays on.", ""},
+	{"Back", "Return to the main menu.", ""},
+};
+
+// adds text with line breaks between words; returns the line after it
+static Int32 _DrawWrapped(Int32 iX, Int32 iY, Int32 iW, Uint32 uColor, const char *pText)
+{
+	char Line[64];
+
+	while (*pText)
+	{
+		Int32 nFit = 0;
+		for (Int32 n = 0; n < (Int32)sizeof(Line) - 1; n++)
+		{
+			if (pText[n] == ' ' || !pText[n])
+			{
+				memcpy(Line, pText, n);
+				Line[n] = '\0';
+				if (nFit && PspVideoTextWidth(Line) > iW) break;
+				nFit = n;
+			}
+			if (!pText[n]) break;
+		}
+		if (!nFit) break;
+		memcpy(Line, pText, nFit);
+		Line[nFit] = '\0';
+		PspVideoText(iX, iY, uColor, Line);
+		iY += 9;
+		pText += nFit;
+		while (*pText == ' ') pText++;
+	}
+	return iY;
+}
+
+static const char *_CorePages[EMUOPTIONPAGE_NUM] = {"SNES", "Game Boy", "Game Boy Color"};
+
+// the rows of a page
+static Int32 _GetCoreItems(Int32 iPage, Int32 *piItems)
+{
+	Int32 nItems = 0;
+
+	piItems[nItems++] = CORE_FRAMESKIP;
+	piItems[nItems++] = CORE_CPU;
+	switch (iPage)
+	{
+	case EMUOPTIONPAGE_SNES: piItems[nItems++] = CORE_MEDIAENGINE; piItems[nItems++] = CORE_GPUPALETTE; break;
+	case EMUOPTIONPAGE_GB:   piItems[nItems++] = CORE_GBCOLOR;     piItems[nItems++] = CORE_SGBBORDER;  break;
+	default:                 piItems[nItems++] = CORE_GBCPALETTE;  piItems[nItems++] = CORE_GBCSCREEN;  break;
+	}
+	for (Int32 i = 0; i < EmuOptionGetNum(); i++) if (EmuOptionGet(i)->uPage == iPage) piItems[nItems++] = CORE_HACK + i;
+	piItems[nItems++] = CORE_DEFAULTS;
+	piItems[nItems++] = CORE_BACK;
+	return nItems;
+}
+
+#define CORE_MAXITEMS	20
+
+static void _ChangeCoreItem(Int32 iItem, Int32 iPage, int iStep)
+{
+	static const int _Clocks[] = {222, 266, 300, 333};
+	int i;
+
+	switch (iItem)
+	{
+	case CORE_FRAMESKIP:
+		_Settings.iFrameSkip += iStep;
+		if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
+		if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
+		return;
+	case CORE_CPU:
+		for (i = 0; i < 4 && _Clocks[i] != _Settings.iCpuMhz; i++) {}
+		_Settings.iCpuMhz = _Clocks[(i >= 4) ? 3 : (i + 4 + iStep) % 4];
+		return;
+	case CORE_MEDIAENGINE:
+		if (_pNoMe) return;
+		_Settings.iMediaEngine = (_Settings.iMediaEngine + PSPME_NUM + iStep) % PSPME_NUM;
+		if (_bRomLoaded) _ApplyMediaEngine();
+		return;
+	case CORE_GPUPALETTE:
+		_Settings.bGpuPalette = !_Settings.bGpuPalette;
+		PspVideoSetGpuPalette(_Settings.bGpuPalette);
+		return;
+	case CORE_GBCOLOR:
+		_Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
+		if (_Settings.iMenuTheme == MENU_THEME_FOLLOW) _UpdateTheme();
+		break;
+	case CORE_SGBBORDER:
+		_Settings.bSgbBorder = !_Settings.bSgbBorder;
+		break;
+	case CORE_GBCPALETTE:
+		_Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
+		break;
+	case CORE_GBCSCREEN:
+		_Settings.bGbcScreen = !_Settings.bGbcScreen;
+		break;
+	case CORE_BACK:
+		return;
+	case CORE_DEFAULTS:
+		_Settings.uHacks[iPage] = EmuOptionGetDefault(iPage);
+		if (_bRomLoaded) _SetHacks(_Settings.uHacks);
+		return;
+	default:
+		_Settings.uHacks[iPage] = EmuOptionStep(EmuOptionGet(iItem - CORE_HACK), _Settings.uHacks[iPage], iStep);
+		if (_bRomLoaded) _SetHacks(_Settings.uHacks);
+		return;
+	}
+	// Game Boy colours
+	_ApplyGbColors();
+	if (_bGb && _bRomLoaded) _Gb.Present(&_Surface);
+}
+
+static void _GetCoreValue(Int32 iItem, Int32 iPage, char *pOut, size_t nBytes)
+{
+	const char *pValue = "";
+
+	switch (iItem)
+	{
+	case CORE_FRAMESKIP:
+		if (_Settings.iFrameSkip < 0) pValue = "Auto";
+		else {snprintf(pOut, nBytes, "%d", _Settings.iFrameSkip); return;}
+		break;
+	case CORE_CPU:         snprintf(pOut, nBytes, "%d MHz", _Settings.iCpuMhz); return;
+	case CORE_MEDIAENGINE:
+		// (the engine is started once a game is loaded)
+		if (_pNoMe) pValue = "Off";
+		else if (!_bRomLoaded || _bGb) pValue = _MeNames[_Settings.iMediaEngine];
+		else pValue = PspMePpuUsingMe() ? "Picture" : PspMeAudioUsingMe() ? "Sound" : (_Settings.iMediaEngine != PSPME_OFF) ? "Unavail" : "Off";
+		break;
+	case CORE_GPUPALETTE:  pValue = _Settings.bGpuPalette ? "On" : "Off"; break;
+	case CORE_GBCOLOR:     pValue = GbSystem::GetShadeName(_Settings.iGbColors); break;
+	case CORE_SGBBORDER:   pValue = _Settings.bSgbBorder ? "On" : "Off"; break;
+	case CORE_GBCPALETTE:  pValue = GbSystem::GetPaletteName(_Settings.iGbcPalette); break;
+	case CORE_GBCSCREEN:   pValue = _Settings.bGbcScreen ? "LCD" : "Bright"; break;
+	case CORE_DEFAULTS:
+	case CORE_BACK:        break;
+	default:               pValue = EmuOptionGetValue(EmuOptionGet(iItem - CORE_HACK), _Settings.uHacks[iPage]); break;
+	}
+	snprintf(pOut, nBytes, "%s", pValue);
+}
+
+static void _RunEmulatorSettings()
+{
+	static int _iSels[EMUOPTIONPAGE_NUM];
+	Int32 iPage = !_bRomLoaded ? _Settings.iSystem : !_bGb ? EMUOPTIONPAGE_SNES : _Gb.IsCgb() ? EMUOPTIONPAGE_GBC : EMUOPTIONPAGE_GB;
+	Int32 Items[CORE_MAXITEMS];
+	char Battery[32], Status[48], Help[64], Value[32];
+	Uint32 uBatTick = 0;
+
+	_FormatBattery(Battery, sizeof(Battery));
+	_ReadButtons(NULL, NULL);
+
+	while (!_bExitRequested)
+	{
+		Uint32 uPressed = _ReadMenuButtons();
+		Int32 nItems = _GetCoreItems(iPage, Items);
+		Int32 iItem;
+		int iDelta = 0;
+
+		if ((++uBatTick % 60) == 0) _FormatBattery(Battery, sizeof(Battery));
+		if (uPressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))
+		{
+			iPage  = (iPage + ((uPressed & PSP_CTRL_RTRIGGER) ? 1 : EMUOPTIONPAGE_NUM - 1)) % EMUOPTIONPAGE_NUM;
+			nItems = _GetCoreItems(iPage, Items);
+			_PlayMenuSfx();
+		}
+		int &iSel = _iSels[iPage];
+		if (uPressed & PSP_CTRL_UP)    {iSel = (iSel + nItems - 1) % nItems; _PlayMenuSfx();}
+		if (uPressed & PSP_CTRL_DOWN)  {iSel = (iSel + 1) % nItems; _PlayMenuSfx();}
+		if (uPressed & PSP_CTRL_LEFT)  iDelta = -1;
+		if (uPressed & PSP_CTRL_RIGHT) iDelta = 1;
+		if (uPressed & _BtnOk())       iDelta = 2;
+		if (uPressed & (_BtnBack() | PSP_CTRL_SELECT)) break;
+
+		iItem = Items[iSel];
+		if (iDelta == 2 && iItem == CORE_BACK) break;
+		if (iDelta && (iItem != CORE_DEFAULTS || iDelta == 2))
+		{
+			_ChangeCoreItem(iItem, iPage, (iDelta < 0) ? -1 : 1);
+			_PlayMenuSfx();
+		}
+
+		const EmuOptionT *pOption = (iItem >= CORE_HACK) ? EmuOptionGet(iItem - CORE_HACK) : NULL;
+		snprintf(Status, sizeof(Status), "Emulator settings");
+		if (pOption && pOption->uPage == EMUOPTIONPAGE_SNES && (pOption->uMask & SNESHACK_PATCHES) && _bRomLoaded && !_bGb && (_Settings.uHacks[iPage] & pOption->uMask))
+		{
+			if (_pHackFileError) snprintf(Status, sizeof(Status), "%s", _pHackFileError);
+			else snprintf(Status, sizeof(Status), "File: %d loops, %d other patches", (int)_HackFile.GetMarkers(), (int)_HackFile.GetOthers());
+		}
+
+		Int32 iTx = 0, iTy = 0, iTw = 0, iTh = 0;
+		_BeginMenuFrame(TRUE, &iTx, &iTy, &iTw, &iTh);
+		snprintf(Help, sizeof(Help), "L/R:CONSOLE  LEFT/RIGHT:CHG  %s:BACK", _BackKey());
+		_DrawFrameChrome(Status, COLOR_TITLE, Help, Battery);
+		PspVideoFillRect(272, 22, 1, 226, COLOR_DIVIDER);
+
+		// the consoles
+		Int32 iX = 28;
+		for (Int32 i = 0; i < EMUOPTIONPAGE_NUM; i++)
+		{
+			Int32 iW = PspVideoTextWidth(_CorePages[i]);
+			if (i == iPage) PspVideoFillRect(iX - 4, 25, iW + 8, 12, COLOR_SLOT_BG);
+			PspVideoText(iX, 27, (i == iPage) ? COLOR_HILITE : COLOR_DIM, _CorePages[i]);
+			iX += iW + 14;
+		}
+		PspVideoFillRect(24, 39, 240, 1, COLOR_DIVIDER);
+
+		for (Int32 i = 0, iY = 45; i < nItems; i++, iY += 12)
+		{
+			Int32 iThis = Items[i];
+			const EmuOptionT *pThis = (iThis >= CORE_HACK) ? EmuOptionGet(iThis - CORE_HACK) : NULL;
+			Bool bDisabled = (iThis == CORE_MEDIAENGINE && _pNoMe);
+			Uint32 uColor = bDisabled ? COLOR_DIM : (i == iSel) ? COLOR_HILITE : COLOR_TEXT;
+
+			// a gap before the speed hacks and behind them
+			if (iThis == CORE_DEFAULTS || (pThis && Items[i - 1] < CORE_HACK)) iY += 5;
+			if (i == iSel) PspVideoText(18, iY, COLOR_TEXT, ">");
+			PspVideoText(28, iY, uColor, pThis ? pThis->pName : _CoreTexts[iThis].pName);
+			_GetCoreValue(iThis, iPage, Value, sizeof(Value));
+			if (pThis && (i != iSel) && !(_Settings.uHacks[iPage] & pThis->uMask)) uColor = COLOR_DIM;
+			if (iThis == CORE_GBCOLOR)
+			{
+				PspVideoText(112, iY, uColor, Value);
+				_DrawGbSwatches(226, iY, _Settings.iGbColors);
+			} else
+				PspVideoText(264 - PspVideoTextWidth(Value), iY, uColor, Value);
+		}
+
+		// what the option does and can break
+		const char *pWhat = pOption ? pOption->pWhat : _CoreTexts[iItem].pWhat;
+		const char *pRisk = pOption ? pOption->pRisk : _CoreTexts[iItem].pRisk;
+		Int32 iY = _DrawWrapped(280, 26, 182, COLOR_TEXT, pWhat) + 3;
+		if (iItem == CORE_MEDIAENGINE && _pNoMe) pRisk = _pNoMe;
+		if (*pRisk)
+		{
+			PspVideoText(280, iY, COLOR_TITLE, pOption && !pOption->bExact ? "Can break:" : "Side effects:");
+			_DrawWrapped(280, iY + 10, 182, COLOR_TEXT, pRisk);
+		}
 		PspVideoFillRect(278, 130, 182, 1, COLOR_DIVIDER);
 		_DrawCornerBox(iTx, iTy, iTw, iTh);
 		_EndUiFrame();
@@ -1843,7 +2219,7 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 	Uint32 uStatusColor = COLOR_DIM;
 	Uint32 uBatTick = 0;
 
-	if (!_bRomLoaded && _iSel <= MENU_DELETESTATE) _iSel = MENU_GBCOLOR;
+	if (!_bRomLoaded && _iSel <= MENU_DELETESTATE) _iSel = MENU_EMULATOR;
 
 	// the menu does not need full speed
 	scePowerSetClockFrequency(222, 222, 111);
@@ -1973,43 +2349,6 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 				case MENU_FILTER:
 					_Settings.bFilter = !_Settings.bFilter;
 					break;
-				case MENU_FRAMESKIP:
-					_Settings.iFrameSkip += iStep;
-					if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
-					if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
-					break;
-				case MENU_GBCOLOR:
-					_Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
-					_ApplyGbColors();
-					if (_Settings.iMenuTheme == MENU_THEME_FOLLOW) _UpdateTheme();
-					if (_bGb && _bRomLoaded) _Gb.Present(&_Surface);
-					snprintf(Status, sizeof(Status), "GB Color: %s", GbSystem::GetShadeName(_Settings.iGbColors));
-					uStatusColor = COLOR_DIM;
-					break;
-				case MENU_GPUPALETTE:
-					if (_bGb && _bRomLoaded)
-					{
-						if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
-						else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
-						else if (_Gb.IsSgb()) _Settings.bSgbBorder = !_Settings.bSgbBorder;
-						else break;
-						_ApplyGbColors();
-						_Gb.Present(&_Surface);
-					} else
-					{
-						_Settings.bGpuPalette = !_Settings.bGpuPalette;
-						PspVideoSetGpuPalette(_Settings.bGpuPalette);
-					}
-					break;
-				case MENU_CPU:
-					{
-						static const int _Clocks[] = {222, 266, 300, 333};
-						int i;
-						for (i = 0; i < 4 && _Clocks[i] != _Settings.iCpuMhz; i++) {}
-						i = (i >= 4) ? 3 : (i + 4 + iStep) % 4;
-						_Settings.iCpuMhz = _Clocks[i];
-					}
-					break;
 				case MENU_SOUND:
 					_Settings.bSound = !_Settings.bSound;
 					break;
@@ -2022,10 +2361,12 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 				case MENU_ANALOG:
 					_Settings.bAnalog = !_Settings.bAnalog;
 					break;
-				case MENU_MEAUDIO:
-					if (_bGb || _pNoMe) break;
-					_Settings.iMediaEngine = (_Settings.iMediaEngine + (iDelta < 0 ? PSPME_NUM - 1 : 1)) % PSPME_NUM;
-					_ApplyMediaEngine();
+				case MENU_EMULATOR:
+					if (iDelta == 2)
+					{
+						_RunEmulatorSettings();
+						_ReadButtons(NULL, NULL);
+					}
 					break;
 				case MENU_OPTIONS:
 					if (iDelta == 2)
@@ -2145,30 +2486,6 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 			case MENU_FILTER:
 				snprintf(Line, sizeof(Line), "SMOOTHING   : %s", _Settings.bFilter ? "On" : "Off");
 				break;
-			case MENU_FRAMESKIP:
-				if (_Settings.iFrameSkip < 0) snprintf(Line, sizeof(Line), "FRAME SKIP  : Auto");
-				else snprintf(Line, sizeof(Line), "FRAME SKIP  : %d", _Settings.iFrameSkip);
-				break;
-			case MENU_GBCOLOR:
-				snprintf(Line, sizeof(Line), "GB COL:");
-				break;
-			case MENU_GPUPALETTE:
-				if (_bGb && _bRomLoaded && _Gb.HasColors())
-					snprintf(Line, sizeof(Line), "GBC SCREEN  : %s", _Settings.bGbcScreen ? "LCD" : "Bright");
-				else if (_bGb && _bRomLoaded && _Gb.IsCgb())
-					snprintf(Line, sizeof(Line), "GBC PALETTE : %s", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else if (_bGb && _bRomLoaded && _Gb.IsSgb())
-					snprintf(Line, sizeof(Line), "SGB BORDER  : %s", _Settings.bSgbBorder ? "On" : "Off");
-				else if (_bGb && _bRomLoaded)
-				{
-					snprintf(Line, sizeof(Line), "GPU PALETTE : N/A");
-					bDisabled = TRUE;
-				} else
-					snprintf(Line, sizeof(Line), "GPU PALETTE : %s", _Settings.bGpuPalette ? "On" : "Off");
-				break;
-			case MENU_CPU:
-				snprintf(Line, sizeof(Line), "CPU CLOCK   : %d MHz", _Settings.iCpuMhz);
-				break;
 			case MENU_SOUND:
 				snprintf(Line, sizeof(Line), "SOUND       : %s", _Settings.bSound ? "On" : "Off");
 				break;
@@ -2181,22 +2498,8 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 			case MENU_ANALOG:
 				snprintf(Line, sizeof(Line), "ANALOG PAD  : %s", _Settings.bAnalog ? "On" : "Off");
 				break;
-			case MENU_MEAUDIO:
-				if (_bGb && _bRomLoaded)
-				{
-					snprintf(Line, sizeof(Line), "MEDIA ENG.  : N/A");
-					bDisabled = TRUE;
-				} else if (_pNoMe)
-				{
-					snprintf(Line, sizeof(Line), "MEDIA ENG.  : Off");
-					bDisabled = TRUE;
-				} else
-				{
-					// (the engine is started once a game is loaded)
-					const char *pMe = !_bRomLoaded ? _MeNames[_Settings.iMediaEngine] : PspMePpuUsingMe() ? "Picture" :
-						(PspMeAudioUsingMe() ? "Sound" : (_Settings.iMediaEngine != PSPME_OFF ? "Unavail" : "Off"));
-					snprintf(Line, sizeof(Line), "MEDIA ENG.  : %s", pMe);
-				}
+			case MENU_EMULATOR:
+				snprintf(Line, sizeof(Line), "EMULATOR SETTINGS >");
 				break;
 			case MENU_OPTIONS:
 				snprintf(Line, sizeof(Line), "MENU OPTIONS >");
@@ -2224,11 +2527,6 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 			Uint32 uColor = bDisabled ? COLOR_DIM : (bSel ? COLOR_HILITE : COLOR_TEXT);
 			if (bSel) PspVideoText(18, iY, COLOR_TEXT, ">");
 			PspVideoText(28, iY, uColor, Line);
-			if (i == MENU_GBCOLOR)
-			{
-				PspVideoText(88, iY, bSel ? COLOR_HILITE : COLOR_TEXT, GbSystem::GetShadeName(_Settings.iGbColors));
-				_DrawGbSwatches(222, iY, _Settings.iGbColors);
-			}
 		}
 
 		// right column top: State Save List (0..9)
@@ -2547,6 +2845,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE, bMePpu = FALSE;
 		GbModelE eModel = GBMODEL_GB;
 		int nFrames = 600;
+		const char *pHacks = "none";
 		char *p = Line;
 
 		// split into words
@@ -2568,6 +2867,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
 			else if (Args[i] == "--meppu") bMePpu = TRUE;
+			else if (Args[i] == "--hacks" && i + 1 < Args.size()) pHacks = Args[++i].c_str();
 			else if (Args[i] == "--sgb") eModel = GBMODEL_SGB;
 			else if (Args[i] == "--gbc") eModel = GBMODEL_GBC;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
@@ -2595,6 +2895,18 @@ static void _RunBenchmark(const std::string &ListFile)
 		}
 		snprintf(Text, sizeof(Text), "title: %.21s\n", _pRom->GetRomTitle() ? _pRom->GetRomTitle() : "?");
 		_BenchOut(pOut, Text);
+
+		{
+			// (without --hacks: as when nothing is set)
+			Uint32 uHacks[EMUOPTIONPAGE_NUM];
+			for (int iPage = 0; iPage < EMUOPTIONPAGE_NUM; iPage++)
+			{
+				if (!strcmp(pHacks, "none") || !EmuOptionParse(iPage, pHacks, &uHacks[iPage])) uHacks[iPage] = EmuOptionGetDefault(iPage);
+			}
+			_SetHacks(uHacks);
+			snprintf(Text, sizeof(Text), "hacks: 0x%x\n", (unsigned)(_bGb ? _Gb.GetHacks() : _Snes.GetHacks()));
+			_BenchOut(pOut, Text);
+		}
 
 		FrameRateT Rate = _GetFrameRate();
 		Uint32 uSampleFrac = 0;

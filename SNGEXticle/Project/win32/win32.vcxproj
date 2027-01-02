@@ -85,7 +85,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\..\Gep\Source\common\zlib;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>PROF_ENABLED=0;CODE_PLATFORM=1;CODE_DEBUG=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling />
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
@@ -108,7 +108,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\..\Gep\Source\common\zlib;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>PROF_ENABLED=0;CODE_PLATFORM=1;CODE_DEBUG=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -135,7 +135,7 @@
       <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <OmitFramePointers>true</OmitFramePointers>
-      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\..\Gep\Source\common\zlib;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>PROF_ENABLED=0;CODE_PLATFORM=1;CODE_DEBUG=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <ExceptionHandling />
@@ -162,7 +162,7 @@
       <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <OmitFramePointers>true</OmitFramePointers>
-      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\Gep\Include\win32;..\..\..\Gep\Include\common;..\..\..\Gep\Source\common\zlib;..\..\Source\common;..\..\Source\win32;..\..\Source\win32\Resource;..\..\Source\win32\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>PROF_ENABLED=0;CODE_PLATFORM=1;CODE_DEBUG=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <ExceptionHandling>
@@ -214,6 +214,9 @@
     <ClCompile Include="..\..\Source\common\gbppu.cpp" />
     <ClCompile Include="..\..\Source\common\gbrom.cpp" />
     <ClCompile Include="..\..\Source\common\gbsgb.cpp" />
+    <ClCompile Include="..\..\Source\common\sncpu_fast.c" />
+    <ClCompile Include="..\..\Source\common\snhackfile.cpp" />
+    <ClCompile Include="..\..\Source\common\emuoptions.cpp" />
     <ClCompile Include="..\..\Source\common\gbcgb.cpp" />
     <ClCompile Include="..\..\Source\common\gbsnes.cpp" />
     <ClCompile Include="..\..\Source\common\snrom.cpp" />
@@ -271,6 +274,8 @@
     <ClInclude Include="..\..\Source\common\gbsnes.h" />
     <ClInclude Include="..\..\Source\common\snrom.h" />
     <ClInclude Include="..\..\Source\common\snspc.h" />
+    <ClInclude Include="..\..\Source\common\snhackfile.h" />
+    <ClInclude Include="..\..\Source\common\emuoptions.h" />
     <ClInclude Include="..\..\Source\common\snspcbrr.h" />
     <ClInclude Include="..\..\Source\common\snspcdefs.h" />
     <ClInclude Include="..\..\Source\common\snspcdisasm.h" />

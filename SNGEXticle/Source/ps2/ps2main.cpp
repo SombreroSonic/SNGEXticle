@@ -38,6 +38,8 @@
 #include "rendersurface.h"
 #include "snes.h"
 #include "snrom.h"
+#include "emuoptions.h"
+#include "snhackfile.h"
 #include "gb.h"
 #include "gbrom.h"
 extern "C" {
@@ -114,11 +116,13 @@ struct SettingsT
 	int		bSgbBorder;		// show the Super Game Boy's border
 	int		iGbcPalette;	// Game Boy Color: the colours for games that have none
 	int		bGbcScreen;		// ... and colours as on its screen, for games that have their own
+	int		iHacks[EMUOPTIONPAGE_NUM];	// speed hacks (see emuoptions.h)
 };
 
 static SettingsT _Settings =
 {
-	-1, PS2SCALE_FIT, 1, -1, 1, 0, 1, 1, 0, {"", "", ""}, SYSTEM_SNES, 0, 1, 0, 1
+	-1, PS2SCALE_FIT, 1, -1, 1, 0, 1, 1, 0, {"", "", ""}, SYSTEM_SNES, 0, 1, 0, 1,
+	{SNESHACK_DEFAULT, 0, 0}
 };
 
 static std::string _AppDir;			// folder of the ELF, with a trailing slash
@@ -172,6 +176,9 @@ static const SettingT _SettingList[] =
 	{"sgbborder",	&_Settings.bSgbBorder,	0, 1},
 	{"gbcpalette",	&_Settings.iGbcPalette,	0, GBCGB_PALETTES - 1},
 	{"gbcscreen",	&_Settings.bGbcScreen,	0, 1},
+	{"hacks_snes",	&_Settings.iHacks[EMUOPTIONPAGE_SNES],	0, SNESHACK_ALL},
+	{"hacks_gb",	&_Settings.iHacks[EMUOPTIONPAGE_GB],	0, GBHACK_ALL},
+	{"hacks_gbc",	&_Settings.iHacks[EMUOPTIONPAGE_GBC],	0, GBHACK_ALL},
 	{"system",		&_Settings.iSystem,		0, SYSTEM_NUM - 1},
 };
 
@@ -328,6 +335,49 @@ static const SNMsu1FileOpsT _Ps2Msu1Ops =
 	_Ps2MsuOpen, _Ps2MsuClose, _Ps2MsuSize, _Ps2MsuSeek, _Ps2MsuRead, NULL
 };
 
+//
+// speed hacks
+//
+
+static SNHackFile _HackFile;
+static Bool _bHackFileRead;			// _HackFile is for the loaded game
+static const char *_pHackFileError;
+
+// reads the patches for the loaded game once they are needed
+static void _ReadHackFile()
+{
+	Uint32 nBytes = 0;
+	Uint8 *pText;
+
+	if (_bHackFileRead) return;
+	_bHackFileRead  = TRUE;
+	_pHackFileError = NULL;
+	pText = Ps2LoadFile((_AppDir + "snesadvance.dat").c_str(), &nBytes);
+	if (!pText) _pHackFileError = "snesadvance.dat not found";
+	else if (!_HackFile.Load((const Char *)pText, nBytes, _Rom.GetData(), _Rom.GetBytes())) _pHackFileError = "No patches for this game";
+	free(pText);
+}
+
+// gives the loaded game its set of speed hacks
+static void _SetHacks(const int *piHacks)
+{
+	if (_bGb)
+	{
+		int iPage = _Gb.IsCgb() ? EMUOPTIONPAGE_GBC : EMUOPTIONPAGE_GB;
+		_Gb.SetHacks((Uint32)piHacks[iPage] & EmuOptionGetAll(iPage));
+		_Snes.SetHacks(SNESHACK_DEFAULT);		// (the Super Game Boy's SNES has none)
+	} else
+	{
+		Uint32 uHacks = (Uint32)piHacks[EMUOPTIONPAGE_SNES] & EmuOptionGetAll(EMUOPTIONPAGE_SNES);
+		SNHackFileLevelE eLevel = (uHacks & SNESHACK_PATCHESALL) ? SNHACKFILE_ALL : (uHacks & SNESHACK_PATCHES) ? SNHACKFILE_SAFE : SNHACKFILE_OFF;
+
+		if (eLevel != SNHACKFILE_OFF) _ReadHackFile();
+		if (_bHackFileRead) _HackFile.Apply(_Rom.GetData(), eLevel);
+		if (!_HackFile.GetMarkers()) uHacks &= ~(SNESHACK_PATCHES | SNESHACK_PATCHESALL);	// (the plain cpu core will do)
+		_Snes.SetHacks(uHacks);
+	}
+}
+
 static void _InitCore()
 {
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
@@ -435,6 +485,8 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	CMemFileIO FileIO;
 	FileIO.Open(pData, nBytes);
 	Bool bGb = GbRom::IsGbFileName(pRomName) || GbRom::IsGbRom(pData, nBytes);
+	_HackFile.Clear();			// (it is for the rom that is replaced now)
+	_bHackFileRead = FALSE;
 	if ((bGb ? _GbRom.LoadRom(&FileIO) : _Rom.LoadRom(&FileIO)) != Emu::Rom::LOADERROR_NONE)
 	{
 		free(pData);
@@ -464,6 +516,7 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 		return FALSE;
 	}
 	_ApplyGbColors();
+	if (!_bBenchMode) _SetHacks(_Settings.iHacks);
 	_pSystem->Reset();
 	_UpdateView();
 	_RomPath = Path;
@@ -1115,14 +1168,12 @@ enum MenuItemE
 	MENU_SLOT,
 	MENU_SCALE,
 	MENU_FILTER,
-	MENU_FRAMESKIP,
 	MENU_MODE,
 	MENU_SOUND,
 	MENU_SHOWFPS,
 	MENU_VSYNC,
 	MENU_ANALOG,
-	MENU_SGBBORDER,
-	MENU_GBCOLORS,
+	MENU_EMULATOR,
 	MENU_RESET,
 	MENU_LOADROM,
 	MENU_EXIT,
@@ -1142,24 +1193,13 @@ enum MenuTabE
 static const char *_MenuTabNames[MENUTAB_NUM] = {"Game", "Video", "Options"};
 static const char *_ScaleNames[PS2SCALE_NUM] = {"Square pixels", "Stretch 4:3", "Sharp integer", "16:9 wide"};
 
-// some items are only for the Game Boy
-static Bool _IsMenuItemShown(int iItem)
-{
-	if (iItem == MENU_SGBBORDER) return _bGb && _Gb.IsSgb();
-	if (iItem == MENU_GBCOLORS) return _bGb;
-	return TRUE;
-}
-
 static int _MenuItemTab(int iItem)
 {
 	switch (iItem)
 	{
 	case MENU_SCALE:
 	case MENU_FILTER:
-	case MENU_FRAMESKIP:
 	case MENU_MODE:
-	case MENU_SGBBORDER:
-	case MENU_GBCOLORS:
 		return MENUTAB_VIDEO;
 	case MENU_SOUND:
 	case MENU_SHOWFPS:
@@ -1176,7 +1216,7 @@ static int _CollectTabItems(int iTab, int *pItems)
 	int nCount = 0;
 	for (int i = 0; i < MENU_NUM; i++)
 	{
-		if (_MenuItemTab(i) == iTab && _IsMenuItemShown(i)) pItems[nCount++] = i;
+		if (_MenuItemTab(i) == iTab) pItems[nCount++] = i;
 	}
 	return nCount;
 }
@@ -1192,6 +1232,210 @@ static Bool _ChooseRom()
 	if (_LoadRom(Path, eModel, &Error, iZipIndex)) return TRUE;
 	_MessageBox(Error.c_str(), COLOR_BAD);
 	return FALSE;
+}
+
+//
+// emulator settings: a page for each console, with its speed hacks and what they can break
+//
+
+enum CoreItemE
+{
+	CORE_FRAMESKIP,
+	CORE_GBCOLOR,			// Game Boy
+	CORE_SGBBORDER,			// Game Boy
+	CORE_GBCPALETTE,		// Game Boy Color
+	CORE_GBCSCREEN,			// Game Boy Color
+	CORE_DEFAULTS,
+
+	CORE_HACK				// + the number of the option
+};
+
+struct CoreTextT
+{
+	const char	*pName;
+	const char	*pWhat;
+	const char	*pRisk;
+};
+
+static const CoreTextT _CoreTexts[CORE_HACK] =
+{
+	{"Frame skip", "Frames that are computed but not drawn. Auto: as many as full speed needs. For all consoles.", "Motion is less smooth the more are skipped."},
+	{"Colours", "The four shades of Game Boy games.", "None. Games with their own Super Game Boy palette keep it."},
+	{"SGB border", "Shows the border of Super Game Boy games.", "None. The game's picture is smaller."},
+	{"GBC palette", "The colours for Game Boy games on a Game Boy Color.", "None."},
+	{"GBC screen", "LCD: colours as on the console's screen. Bright: the plain values.", "None."},
+	{"Restore defaults", "Turns all speed hacks of this page off. GSU idle-loop skip, which has no side effects, stays on.", ""},
+};
+
+// adds text with line breaks between words; returns the line after it
+static Int32 _DrawWrapped(Int32 iX, Int32 iY, Int32 iW, Uint32 uColor, const char *pText)
+{
+	size_t nMax = (size_t)(iW / PS2VIDEO_CHAR_W);
+
+	while (*pText)
+	{
+		size_t n = strlen(pText);
+		if (n > nMax)
+		{
+			for (n = nMax; n > 0 && pText[n] != ' '; n--) {}
+			if (!n) n = nMax;
+		}
+		Ps2VideoText(iX, iY, uColor, std::string(pText, n).c_str());
+		iY += PS2VIDEO_CHAR_H + 1;
+		pText += n;
+		while (*pText == ' ') pText++;
+	}
+	return iY;
+}
+
+static const char *_CorePages[EMUOPTIONPAGE_NUM] = {"SNES", "Game Boy", "GB Color"};
+
+#define CORE_MAXITEMS	20
+
+// the rows of a page
+static int _GetCoreItems(int iPage, int *piItems)
+{
+	int nItems = 0;
+
+	piItems[nItems++] = CORE_FRAMESKIP;
+	if (iPage == EMUOPTIONPAGE_GB)
+	{
+		piItems[nItems++] = CORE_GBCOLOR;
+		piItems[nItems++] = CORE_SGBBORDER;
+	} else
+	if (iPage == EMUOPTIONPAGE_GBC)
+	{
+		piItems[nItems++] = CORE_GBCPALETTE;
+		piItems[nItems++] = CORE_GBCSCREEN;
+	}
+	for (int i = 0; i < EmuOptionGetNum(); i++) if (EmuOptionGet(i)->uPage == iPage) piItems[nItems++] = CORE_HACK + i;
+	piItems[nItems++] = CORE_DEFAULTS;
+	return nItems;
+}
+
+static void _ChangeCoreItem(int iItem, int iPage, int iStep)
+{
+	switch (iItem)
+	{
+	case CORE_FRAMESKIP:
+		_Settings.iFrameSkip += iStep;
+		if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
+		if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
+		return;
+	case CORE_GBCOLOR:
+		_Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
+		break;
+	case CORE_SGBBORDER:
+		_Settings.bSgbBorder = !_Settings.bSgbBorder;
+		break;
+	case CORE_GBCPALETTE:
+		_Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
+		break;
+	case CORE_GBCSCREEN:
+		_Settings.bGbcScreen = !_Settings.bGbcScreen;
+		break;
+	case CORE_DEFAULTS:
+		_Settings.iHacks[iPage] = (int)EmuOptionGetDefault(iPage);
+		_SetHacks(_Settings.iHacks);
+		return;
+	default:
+		_Settings.iHacks[iPage] = (int)EmuOptionStep(EmuOptionGet(iItem - CORE_HACK), (Uint32)_Settings.iHacks[iPage], iStep);
+		_SetHacks(_Settings.iHacks);
+		return;
+	}
+	// Game Boy colours
+	_ApplyGbColors();
+	if (_bGb)
+	{
+		_Gb.Present(&_Surface);
+		Ps2VideoUpload();
+	}
+}
+
+static std::string _GetCoreValue(int iItem, int iPage)
+{
+	char Text[16];
+
+	switch (iItem)
+	{
+	case CORE_FRAMESKIP:
+		if (_Settings.iFrameSkip < 0) return "Auto";
+		snprintf(Text, sizeof(Text), "%d", _Settings.iFrameSkip);
+		return Text;
+	case CORE_GBCOLOR:    return GbSystem::GetShadeName(_Settings.iGbColors);
+	case CORE_SGBBORDER:  return _Settings.bSgbBorder ? "On" : "Off";
+	case CORE_GBCPALETTE: return GbSystem::GetPaletteName(_Settings.iGbcPalette);
+	case CORE_GBCSCREEN:  return _Settings.bGbcScreen ? "LCD" : "Bright";
+	case CORE_DEFAULTS:   return "";
+	default:              return EmuOptionGetValue(EmuOptionGet(iItem - CORE_HACK), (Uint32)_Settings.iHacks[iPage]);
+	}
+}
+
+static void _RunEmulatorSettings()
+{
+	static int _iRows[EMUOPTIONPAGE_NUM];
+	const Int32 iBoxX = 48, iBoxY = 34, iBoxW = 544, iBoxH = 412, iPitch = 18;
+	int iPage = !_bGb ? EMUOPTIONPAGE_SNES : _Gb.IsCgb() ? EMUOPTIONPAGE_GBC : EMUOPTIONPAGE_GB;
+	int Items[CORE_MAXITEMS];
+
+	_ReadButtons(NULL);
+	while (!_bExitRequested)
+	{
+		Uint32 uPressed = _ReadMenuButtons();
+		int nItems, iItem, iDelta = 0;
+
+		if (uPressed & (PS2BTN_L1 | PS2BTN_R1)) iPage = (iPage + ((uPressed & PS2BTN_R1) ? 1 : EMUOPTIONPAGE_NUM - 1)) % EMUOPTIONPAGE_NUM;
+		nItems = _GetCoreItems(iPage, Items);
+		int &iRow = _iRows[iPage];
+		if (uPressed & PS2BTN_UP)    iRow = (iRow + nItems - 1) % nItems;
+		if (uPressed & PS2BTN_DOWN)  iRow = (iRow + 1) % nItems;
+		if (uPressed & PS2BTN_LEFT)  iDelta = -1;
+		if (uPressed & PS2BTN_RIGHT) iDelta = 1;
+		if (uPressed & PS2BTN_CROSS) iDelta = 2;
+		if (uPressed & (PS2BTN_CIRCLE | PS2BTN_SELECT)) break;
+
+		iItem = Items[iRow];
+		if (iDelta && (iItem != CORE_DEFAULTS || iDelta == 2)) _ChangeCoreItem(iItem, iPage, (iDelta < 0) ? -1 : 1);
+
+		_BeginUiFrame(TRUE);
+		_DrawBox(iBoxX, iBoxY, iBoxW, iBoxH, COLOR_PANEL, COLOR_BORDER, 0x76);
+		_DrawTabBar(iBoxX + 14, iBoxY + 8, iBoxW - 28, 30, _CorePages, EMUOPTIONPAGE_NUM, iPage, FALSE);
+
+		for (int i = 0; i < nItems; i++)
+		{
+			Int32 iY = iBoxY + 48 + i * iPitch;
+			Bool bSel = (i == iRow);
+			const EmuOptionT *pThis = (Items[i] >= CORE_HACK) ? EmuOptionGet(Items[i] - CORE_HACK) : NULL;
+			Bool bOff = pThis && !((Uint32)_Settings.iHacks[iPage] & pThis->uMask);
+
+			if (bSel)
+			{
+				Ps2VideoFillRect(iBoxX + 14, iY - 1, iBoxW - 28, iPitch - 1, COLOR_ROW_SEL);
+				Ps2VideoFillRect(iBoxX + 14, iY - 1, 4, iPitch - 1, COLOR_HILITE);
+			}
+			Ps2VideoText(iBoxX + 28, iY, bSel ? COLOR_HILITE : COLOR_TEXT, pThis ? pThis->pName : _CoreTexts[Items[i]].pName);
+			_TextRight(iBoxX + iBoxW - 24, iY, bSel ? COLOR_HILITE : bOff ? COLOR_DIM : COLOR_TITLE, _GetCoreValue(Items[i], iPage).c_str());
+		}
+
+		// what the option does and can break
+		const EmuOptionT *pOption = (iItem >= CORE_HACK) ? EmuOptionGet(iItem - CORE_HACK) : NULL;
+		Int32 iY = iBoxY + 48 + 12 * iPitch + 4;
+		Ps2VideoFillRect(iBoxX + 14, iY, iBoxW - 28, 1, COLOR_BORDER);
+		iY = _DrawWrapped(iBoxX + 18, iY + 4, iBoxW - 36, COLOR_TEXT, pOption ? pOption->pWhat : _CoreTexts[iItem].pWhat);
+		std::string Risk = pOption ? pOption->pRisk : _CoreTexts[iItem].pRisk;
+		if (!Risk.empty()) _DrawWrapped(iBoxX + 18, iY, iBoxW - 36, COLOR_HILITE, ((pOption && !pOption->bExact ? "Can break: " : "Side effects: ") + Risk).c_str());
+
+		Ps2VideoFillRect(iBoxX + 2, iBoxY + iBoxH - 32, iBoxW - 4, 30, COLOR_HEADER);
+		if (pOption && iPage == EMUOPTIONPAGE_SNES && (pOption->uMask & SNESHACK_PATCHES) && !_bGb && (_Settings.iHacks[iPage] & pOption->uMask))
+		{
+			char Text[64];
+			if (_pHackFileError) snprintf(Text, sizeof(Text), "%s", _pHackFileError);
+			else snprintf(Text, sizeof(Text), "File: %d loops, %d other patches", (int)_HackFile.GetMarkers(), (int)_HackFile.GetOthers());
+			_TextCenter(PS2VIDEO_W / 2, iBoxY + iBoxH - 25, _pHackFileError ? COLOR_BAD : COLOR_GOOD, Text);
+		} else
+			_TextCenter(PS2VIDEO_W / 2, iBoxY + iBoxH - 25, COLOR_DIM, "L/R:Change  L1/R1:Console  O:Back");
+		_EndUiFrame();
+	}
 }
 
 // returns FALSE if the user chose to exit
@@ -1274,11 +1518,6 @@ static Bool _RunMenu()
 			case MENU_FILTER:
 				_Settings.bFilter = !_Settings.bFilter;
 				break;
-			case MENU_FRAMESKIP:
-				_Settings.iFrameSkip += iStep;
-				if (_Settings.iFrameSkip > 5) _Settings.iFrameSkip = -1;
-				if (_Settings.iFrameSkip < -1) _Settings.iFrameSkip = 5;
-				break;
 			case MENU_MODE:
 				_ChangeMode((_GetMode() + PS2MODE_NUM + iStep) % PS2MODE_NUM);
 				break;
@@ -1294,18 +1533,12 @@ static Bool _RunMenu()
 			case MENU_ANALOG:
 				_Settings.bAnalog = !_Settings.bAnalog;
 				break;
-			case MENU_SGBBORDER:
-				_Settings.bSgbBorder = !_Settings.bSgbBorder;
-				_Gb.Present(&_Surface);
-				Ps2VideoUpload();
-				break;
-			case MENU_GBCOLORS:
-				if (_Gb.HasColors()) _Settings.bGbcScreen = !_Settings.bGbcScreen;
-				else if (_Gb.IsCgb()) _Settings.iGbcPalette = (_Settings.iGbcPalette + GBCGB_PALETTES + iStep) % GBCGB_PALETTES;
-				else _Settings.iGbColors = (_Settings.iGbColors + GB_SHADES_NUM + iStep) % GB_SHADES_NUM;
-				_ApplyGbColors();
-				_Gb.Present(&_Surface);
-				Ps2VideoUpload();
+			case MENU_EMULATOR:
+				if (iDelta == 2)
+				{
+					_RunEmulatorSettings();
+					_ReadButtons(NULL);
+				}
 				break;
 			case MENU_RESET:
 				if (iDelta == 2)
@@ -1379,26 +1612,12 @@ static Bool _RunMenu()
 			case MENU_SLOT:      pLabel = "State slot"; snprintf(Value, sizeof(Value), "< %d >", _Settings.iSlot); break;
 			case MENU_SCALE:     pLabel = "Screen size"; snprintf(Value, sizeof(Value), "< %s >", _ScaleNames[_Settings.iScale]); break;
 			case MENU_FILTER:    pLabel = "Smoothing"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bFilter ? "On" : "Off"); break;
-			case MENU_FRAMESKIP:
-				pLabel = "Frame skip";
-				if (_Settings.iFrameSkip < 0) snprintf(Value, sizeof(Value), "< Auto >");
-				else snprintf(Value, sizeof(Value), "< %d >", _Settings.iFrameSkip);
-				break;
 			case MENU_MODE:      pLabel = "Video output"; snprintf(Value, sizeof(Value), "< %s >", Ps2VideoGetModeName(_GetMode())); break;
 			case MENU_SOUND:     pLabel = "Sound"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bSound ? "On" : "Off"); break;
 			case MENU_SHOWFPS:   pLabel = "Show FPS"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bShowFps ? "On" : "Off"); break;
 			case MENU_VSYNC:     pLabel = "Wait for VSync"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bVsync ? "On" : "Off"); break;
 			case MENU_ANALOG:    pLabel = "Analog as D-pad"; snprintf(Value, sizeof(Value), "< %s >", _Settings.bAnalog ? "On" : "Off"); break;
-			case MENU_SGBBORDER:
-				pLabel = "SGB border";
-				snprintf(Value, sizeof(Value), "< %s >", !_Settings.bSgbBorder ? "Off" : (_Gb.HasSgbBorder() ? "On" : "On (none)"));
-				break;
-			case MENU_GBCOLORS:
-				pLabel = _Gb.HasColors() ? "Colours" : "Game Boy colours";
-				if (_Gb.HasColors()) snprintf(Value, sizeof(Value), "< %s >", _Settings.bGbcScreen ? "LCD accurate" : "Bright");
-				else if (_Gb.IsCgb()) snprintf(Value, sizeof(Value), "< %s >", GbSystem::GetPaletteName(_Settings.iGbcPalette));
-				else snprintf(Value, sizeof(Value), "< %s >", GbSystem::GetShadeName(_Settings.iGbColors));
-				break;
+			case MENU_EMULATOR:  pLabel = "Emulator settings >"; break;
 			case MENU_RESET:     pLabel = "Reset game"; break;
 			case MENU_LOADROM:   pLabel = "Load another ROM"; break;
 			case MENU_EXIT:      pLabel = "Exit to PS2 browser"; break;
@@ -1676,6 +1895,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		Bool bHash = FALSE, bDraw = TRUE;
 		GbModelE eModel = GBMODEL_GB;
 		int nFrames = 600;
+		const char *pHacks = "none";
 
 		// split into words
 		while (*p)
@@ -1692,6 +1912,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		{
 			if (Args[i] == "--hash") bHash = TRUE;
 			else if (Args[i] == "--nodraw") bDraw = FALSE;
+			else if (Args[i] == "--hacks" && i + 1 < Args.size()) pHacks = Args[++i].c_str();
 			else if (Args[i] == "--sgb") eModel = GBMODEL_SGB;
 			else if (Args[i] == "--gbc") eModel = GBMODEL_GBC;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
@@ -1719,6 +1940,19 @@ static void _RunBenchmark(const std::string &ListFile)
 		}
 		snprintf(Text, sizeof(Text), "title: %.21s\n", _pRom->GetRomTitle() ? _pRom->GetRomTitle() : "?");
 		_BenchOut(Text);
+		{
+			// (without --hacks: as when nothing is set)
+			int iHacks[EMUOPTIONPAGE_NUM];
+			for (int iPage = 0; iPage < EMUOPTIONPAGE_NUM; iPage++)
+			{
+				Uint32 uHacks;
+				if (!strcmp(pHacks, "none") || !EmuOptionParse(iPage, pHacks, &uHacks)) uHacks = EmuOptionGetDefault(iPage);
+				iHacks[iPage] = (int)uHacks;
+			}
+			_SetHacks(iHacks);
+			snprintf(Text, sizeof(Text), "hacks: 0x%x\n", (unsigned)(_bGb ? _Gb.GetHacks() : _Snes.GetHacks()));
+			_BenchOut(Text);
+		}
 
 		FrameRateT Rate = _GetFrameRate();
 		Uint32 uSampleFrac = 0;

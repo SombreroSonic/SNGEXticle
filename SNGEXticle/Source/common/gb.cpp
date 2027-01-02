@@ -82,6 +82,7 @@ GbSystem::GbSystem()
 GbSystem::~GbSystem()
 {
 	free(m_pRam);
+	m_uHacks = 0;
 	SetModel(GBMODEL_GB);
 }
 

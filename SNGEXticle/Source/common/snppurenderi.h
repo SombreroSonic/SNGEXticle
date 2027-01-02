@@ -25,6 +25,7 @@ protected:
 
 public:
 	void SetUpdateFlags(Uint32 uFlags) {m_UpdateFlags |= uFlags;}
+	void ClearUpdateFlags(Uint32 uFlags) {m_UpdateFlags &= ~uFlags;}
 	void SetPPU(SnesPPU *pPPU) {m_pPPU = pPPU;}
 
 	void BeginFrame();

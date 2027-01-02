@@ -8,6 +8,10 @@
 #include "prof.h"
 #include "sntiming.h"
 #include "sndebug.h"
+#include "snes.h"
+
+// speed hacks that change the registers for each line
+#define SNPPU_LINEHACKS		(SNESHACK_WINDOWS | SNESHACK_COLORMATH | SNESHACK_MODE7)
 
 #define SNPPU_VERSION_5C77 (0x01)
 #define SNPPU_VERSION_5C78 (0x01)
@@ -19,6 +23,7 @@ void SnesPPU::WriteCGDATA(Uint8 uData)
 		// lower byte: only latched, the word is written with the upper byte
 		m_Regs.cglatch = uData;
 	} else
+	if (!(m_uHacks & SNESHACK_PALETTE) || !IsDrawing())
 	{
 		Uint32 uCGAddr = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
 		m_CGRAM[uCGAddr] = (SnesColor16T)(((uData & 0x7F) << 8) | m_Regs.cglatch);
@@ -548,7 +553,7 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		m_Regs.cgadsub = uData;
 		break;
 	case 0x2132:	// COLDATA 
-		//m_Regs.coldata = 0;
+		if ((m_uHacks & SNESHACK_FIXEDCOLOR) && IsDrawing()) break;
 		if (uData & 0x20)
 		{
 			// red
@@ -572,9 +577,9 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x2133:	// SETINI (screen mode)
-		if (m_Regs.setini != uData)
+		if (m_Regs.setini != (uData & ~SNESPPU_SETINI_HALFM7))
 			m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ | SNESPPURENDER_UPDATE_BGSCR);
-		m_Regs.setini = uData;
+		m_Regs.setini = uData & ~SNESPPU_SETINI_HALFM7;
 		break;
 
 	case 0x2134:
@@ -641,6 +646,19 @@ void SnesPPU::BeginFrame()
 {
 	m_uLine   = 0;
     m_bVBlank = FALSE;
+	if (m_uHacks & SNESHACK_WINDOWS)
+	{
+		// once in each frame, since the last one may not have been drawn
+		m_bWindowsOff = FALSE;
+		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_WINDOW);
+	}
+}
+
+void SnesPPU::SetHacks(Uint32 uHacks)
+{
+	m_uHacks = uHacks;
+	m_bWindowsOff = FALSE;
+	if (m_pRender) m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_WINDOW);
 }
 
 void SnesPPU::EndFrame()
@@ -666,6 +684,47 @@ Bool SnesPPU::EnqueueWrite(Uint32 uLine, Uint32 uAddr, Uint8 uData)
 	return m_Queue.Enqueue(uLine, uAddr, uData);
 }
 
+// Renders a line with some of the picture's features left out. The registers are changed for the
+// renderer only, which may run on another cpu that gets a copy of them with each line.
+void SnesPPU::RenderLineHacked()
+{
+	Uint8 w12sel = m_Regs.w12sel, w34sel = m_Regs.w34sel, wobjsel = m_Regs.wobjsel, tmw = m_Regs.tmw, tsw = m_Regs.tsw;
+	Uint8 cgadsub = m_Regs.cgadsub, cgwsel = m_Regs.cgwsel, tm = m_Regs.tm, setini = m_Regs.setini;
+
+	if (m_uHacks & SNESHACK_WINDOWS)
+	{
+		m_Regs.w12sel  = 0;
+		m_Regs.w34sel  = 0;
+		m_Regs.wobjsel = 0;
+		m_Regs.tmw     = 0;
+		m_Regs.tsw     = 0;
+		// what the game does with the windows makes no difference after the first visible line
+		if (m_bWindowsOff) m_pRender->ClearUpdateFlags(SNESPPURENDER_UPDATE_WINDOW);
+		else if (!(m_Regs.inidisp & 0x80) && (m_Regs.inidisp & 0x0F)) m_bWindowsOff = TRUE;
+	}
+	if (m_uHacks & SNESHACK_COLORMATH)
+	{
+		// not on any layer, and no part of the main screen is blacked out for it. A sub screen that is
+		// added to the backdrop is the background of the picture: it becomes part of the main screen
+		if ((m_Regs.cgadsub & 0x20) && (m_Regs.cgwsel & 2)) m_Regs.tm |= m_Regs.ts;
+		m_Regs.cgadsub = 0;
+		m_Regs.cgwsel &= 1;
+	}
+	if (m_uHacks & SNESHACK_MODE7) m_Regs.setini |= SNESPPU_SETINI_HALFM7;
+
+	m_pRender->RenderLine(m_uLine);
+
+	m_Regs.w12sel  = w12sel;
+	m_Regs.w34sel  = w34sel;
+	m_Regs.wobjsel = wobjsel;
+	m_Regs.tmw     = tmw;
+	m_Regs.tsw     = tsw;
+	m_Regs.cgadsub = cgadsub;
+	m_Regs.cgwsel  = cgwsel;
+	m_Regs.tm      = tm;
+	m_Regs.setini  = setini;
+}
+
 void SnesPPU::Sync(Uint32 uLine)
 {
 	SNQueueElementT *pElement;
@@ -687,7 +746,8 @@ void SnesPPU::Sync(Uint32 uLine)
 			{
                 // render a line
 				PROF_ENTER("PPURender");
-				m_pRender->RenderLine(m_uLine);;
+				if (m_uHacks & SNPPU_LINEHACKS) RenderLineHacked();
+				else m_pRender->RenderLine(m_uLine);
 				PROF_LEAVE("PPURender");
 			}
 
@@ -725,6 +785,8 @@ SnesPPU::SnesPPU()
 	static const Uint32 _nTiles[SNPPU_TILEFMT_NUM] = {4096, 2048, 1024};
 
 	m_pRender = NULL;
+	m_uHacks  = 0;
+	m_bWindowsOff = FALSE;
 	for (Uint32 uFmt = 0; uFmt < SNPPU_TILEFMT_NUM; uFmt++)
 	{
 		m_TileCache.pStale[uFmt]  = (Uint8 *)malloc(_nTiles[uFmt]);

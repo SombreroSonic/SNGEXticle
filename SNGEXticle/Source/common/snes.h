@@ -45,6 +45,28 @@ public:
 #define SNES_SRAMSIZE (256 * 1024)
 
 
+// speed hacks (texts for menus are in emuoptions.cpp)
+enum SnesHackE
+{
+	SNESHACK_IDLE       = 0x0001,	// skip passes of wait loops (exact)
+	SNESHACK_GSUIDLE    = 0x0002,	// skip passes of loops that wait for the super fx (exact)
+	SNESHACK_COARSESYNC = 0x0004,	// let the chips run for longer before they are brought up to date
+	SNESHACK_POINTERS   = 0x0008,	// keep the pointer to the code across i/o accesses
+	SNESHACK_PATCHES    = 0x0010,	// the rom has wait loop markers from a patch file (snhackfile.h)
+	SNESHACK_PATCHESALL = 0x0020,	// ... and all of its other patches
+
+	// picture
+	SNESHACK_PALETTE    = 0x0100,	// ignore colours written while the picture is drawn
+	SNESHACK_FIXEDCOLOR = 0x0200,	// the same for the fixed colour
+	SNESHACK_WINDOWS    = 0x0400,	// no windows
+	SNESHACK_COLORMATH  = 0x0800,	// no colour math
+	SNESHACK_MODE7      = 0x1000,	// mode 7 at half the horizontal resolution
+
+	SNESHACK_PICTURE    = 0x1F00,
+	SNESHACK_ALL        = 0x1F3F,
+	SNESHACK_DEFAULT    = SNESHACK_GSUIDLE
+};
+
 class SnesSystem : public Emu::System
 {
 public:
@@ -63,6 +85,11 @@ public:
     Uint32	GetFrame() {return m_uFrame;}
     Uint8	*GetSRAM() {return m_SRam;}
     Uint8	*GetRAM() {return m_Ram;}
+
+    // speed hacks: a set of SnesHackE. Takes effect at the next frame; not part of save states.
+    // Selects the cpu core for all consoles (the fast one runs the others without hacks)
+    void	SetHacks(Uint32 uHacks);
+    Uint32	GetHacks() {return m_uHacks;}
 
     // connects registers to the cartridge that was set last. SetRom removes them
     void	SetPort(ISnesPort *pPort);
@@ -122,6 +149,10 @@ private:
 	Int32		m_iCoprocTime;		// frame cycle the coprocessor has been run up to
 	SNGsu		m_Gsu;
 	SNSa1		m_Sa1;
+
+	Uint32		m_uHacks;			// SnesHackE
+	Int32		m_nSpcSync;			// the sound cpu and the coprocessor are not brought up to date
+	Int32		m_nCoprocSync;		// for less than this many cycles
 
 	// super fx wait loop skipping (see SkipGsuWait; not saved, reset every frame)
 	Uint32		m_uGsuWaitPC;		// pc of the last SFR read
@@ -189,6 +220,7 @@ private:
 	void	SyncSPC(Int32 uExtra = 0);
 	void	SyncPPU();
 	void	SyncCoproc();
+	void	SyncCoprocRead();
 	void	SkipGsuWait();
 	Bool	IsGsuWaitLoop(Uint32 uPC);
 	void	UpdateIRQ();

@@ -353,6 +353,17 @@ struct GbCgbT
 	Uint32	Table[0x8000];		// the pixel for each colour (16-bit pixels: two in each entry)
 };
 
+// speed hacks (texts for menus are in emuoptions.cpp)
+enum GbHackE
+{
+	GBHACK_IDLE    = 1,		// skip passes of wait loops (exact)
+	GBHACK_COARSE  = 2,		// fewer steps in a line; changes within a line are not seen
+	GBHACK_TONES   = 4,		// do not compute tones that are too high to hear
+	GBHACK_SINGLE  = 8,		// Game Boy Color: the cpu stays at normal speed
+
+	GBHACK_ALL     = 15
+};
+
 class GbSystem : public Emu::System
 {
 	GbRom		*m_pRom;
@@ -390,11 +401,13 @@ class GbSystem : public Emu::System
 	Uint32		m_uDouble;			// 1 at double speed
 	Uint8		*m_pVram;			// the video ram bank that the cpu sees
 	Uint32		m_uWindowBits;		// LCDC bits that have to be set for the window
+	Uint32		m_uHacks;			// GbHackE
 	Bool		m_bLcdColors;		// show colours as the Color's screen does
 
 private:
 	// gbcpu.cpp
 	void	Execute();
+	template <Bool FAST> void	ExecuteCpu();
 
 	// gb.cpp
 	void	Tick(Int32 iClocks);
@@ -541,6 +554,10 @@ public:
 
 	// writes the last finished picture again (ExecuteFrame does it for each frame)
 	void			Present(CRenderSurface *pTarget);
+
+	// speed hacks: a set of GbHackE. Not part of save states
+	void			SetHacks(Uint32 uHacks) {m_uHacks = uHacks;}
+	Uint32			GetHacks() {return m_uHacks;}
 
 	// for testing
 	GbCpuRegsT		*GetCpuRegs() {return &m_State.Cpu;}

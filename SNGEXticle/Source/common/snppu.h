@@ -158,6 +158,10 @@ struct SnesPPURegsT
 	SnesReg8T		        stat78;
 };
 
+// a bit of SETINI without a function: mode 7 at half the horizontal resolution. Only set while a line
+// is rendered (see SnesPPU::RenderLineHacked)
+#define SNESPPU_SETINI_HALFM7	0x20
+
 // Decoded tile cache. Background tiles are stored in VRAM as bit planes; decoding
 // a row of 8 pixels takes a table lookup per plane. The cache keeps every tile row
 // already decoded (one byte per pixel, not flipped) for each of the three formats
@@ -199,6 +203,9 @@ public:
 	void                    EndFrame();
 	void                    SetPPURender(ISnesPPURender *pPPURender)    {m_pRender=pPPURender;}
 
+	// speed hacks: the SNESHACK_PICTURE bits of SnesHackE
+	void                    SetHacks(Uint32 uHacks);
+
 	const SnesPPURegsT *    GetRegs() const                             {return &m_Regs;}
 	SnesOAMT *              GetOAM()                                    {return &m_OAM;}
 	Uint16 *                GetVramPtr(Uint32 uVramAddr)                {return &m_VRAM[uVramAddr & 0x7FFF];}
@@ -238,6 +245,8 @@ private:
 
     Uint32			        m_uLine;
     Bool                    m_bVBlank;
+    Uint32			        m_uHacks;
+    Bool                    m_bWindowsOff;      // this frame's windows were computed without the registers
 
     SnesPPURegsT	        m_Regs;
     SnesColor16T	        m_CGRAM[SNESPPU_CGRAM_NUM] _ALIGN(16);			// 16-bit palette
@@ -251,6 +260,9 @@ private:
     SNQueue			        m_Queue;	// write queue
 #endif
 
+    // is the picture being drawn?
+    Bool                    IsDrawing() const                           {return !m_bVBlank && !(m_Regs.inidisp & 0x80);}
+    void                    RenderLineHacked();
     void                    UpdateMatMul();
     void                    UpdateFirstOBJ();
     void                    WriteBGHOFS(SnesReg16T *pReg, Uint8 uData);

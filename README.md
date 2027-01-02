@@ -17,6 +17,7 @@ Compared with SNESticle, SNGEXticle adds:
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
 - a [PS2 port](#ps2-build);
+- optional [speed hacks](#emulator-settings-and-speed-hacks), each with a note on what it can break;
 - the original [Game Boy](#game-boy), the [Super Game Boy](#super-game-boy) and the
   [Game Boy Color](#game-boy-color).
 
@@ -72,7 +73,8 @@ PSP build uses. `--softreset N` presses the reset button before frame N; `--save
 `--loadstate N` save a state before frame N and load it before a later frame.
 
 `--rawcolors` writes screenshots with the console's own 5-bit colours, without the TV colour
-calibration, for comparison with reference pictures.
+calibration, for comparison with reference pictures. `--hacks LIST` turns on
+[speed hacks](#emulator-settings-and-speed-hacks), and `--hackfile FILE` names the patch file for them.
 
 ### Results with SNES test ROMs
 
@@ -144,10 +146,11 @@ ROMs may be in ZIP files on every platform; if one holds several, the PSP and th
 | Square / Triangle | Y / X | L + R + Select | Menu |
 
 The menu also opens with Select in the ROM browser. It has save states (10 slots with their dates; L and R change
-the slot), screen size (1x, fit, 4:3, full screen), smoothing, frame skip
-(auto or 0-5), the Game Boy's shades, CPU clock (222-333 MHz), sound, an FPS counter, VSync, analog stick as D-pad, the
-Media Engine (sound: sound mixing and colour math; picture (test), see below; or off), palette lookup (GPU or CPU) and
-reset / ROM list / exit. "Menu options" has 13 colour themes, the menu's sound, Cross and Circle swapped, the
+the slot), screen size (1x, fit, 4:3, full screen), smoothing, sound, an FPS counter, VSync, analog stick as D-pad and
+reset / ROM list / exit. "Emulator settings" has a page for each console (L and R change the page) with frame skip
+(auto or 0-5), CPU clock (222-333 MHz), the Media Engine (sound: sound mixing and colour math; picture (test), see
+below; or off), palette lookup (GPU or CPU), the Game Boy's colours and border, and the
+[speed hacks](#emulator-settings-and-speed-hacks). "Menu options" has 17 colour themes (the last one is Windows 3.1's Hot Dog Stand), the menu's sound, Cross and Circle swapped, the
 buttons that open the menu (five combinations), the small picture of the game, the questions before
 loading, deleting, resetting and leaving, and the battery display.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
@@ -238,7 +241,7 @@ In PPSSPP at 333 MHz, frames per second with the frames of the benchmark below:
 This has not been tried on a PS Vita or on a PSP with official firmware.
 
 **Benchmark mode.** If `BENCH.TXT` exists next to `EBOOT.PBP`, each line
-`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--meppu] [--sgb] [--shot N] [--input A-B:BUTTONS]...`
+`<rom> <frames> [--hash] [--nodraw] [--cpumix] [--cpumath] [--cpupalette] [--meppu] [--hacks LIST] [--sgb] [--shot N] [--input A-B:BUTTONS]...`
 is run as fast as possible and the results are written to `BENCH_RESULT.TXT`. `--hash` prints the
 same per-frame hashes and audio hash as `snheadless --detmode`, so the PSP build can be compared
 with a desktop build. For that line, `--cpumix` leaves the Media Engine off (sound mixing and colour
@@ -319,20 +322,73 @@ and Square for the Super Game Boy. Triangle goes up a folder, and from the top f
 | Square / Triangle | Y / X | L2 + R2 | Menu |
 
 The controller in port 2 is the second player. The menu has three pages (game, video and options; L1 and R1
-change the page) and, in place of the PSP's hardware settings, the video output: 480i, 240p, 480p, 576i or 288p. A mode that is not confirmed within ten
+change the page), "Emulator settings" as on the PSP, and, in place of the PSP's hardware settings, the video output: 480i, 240p, 480p, 576i or 288p. A mode that is not confirmed within ten
 seconds is undone. Holding Start while SNGEXticle starts goes back to the console's normal mode.
 
 Saves, save states and `SETTINGS.TXT` go next to the ELF. An ELF started from a memory card saves there;
 save states take 0.5 MB each. An ELF started from a disc reads games from USB and saves to
 the first memory card.
 
-`BENCH.TXT` works as on the PSP, with `--hash`, `--nodraw`, `--sgb`, `--gbc`, `--shot` and `--input`.
+`BENCH.TXT` works as on the PSP, with `--hash`, `--nodraw`, `--hacks`, `--sgb`, `--gbc`, `--shot` and `--input`.
 
 The port has only been run in the PS2 emulator Play!. There, the 13 SNES games of the PSP's table and eight Game Boy
 games (as Game Boy, Super Game Boy and Color) produce the same frames and sound as the desktop build, bit for bit, and the browser, the menu, saving and the video modes
 work. It has not been run on a PS2: USB drives, SD cards in a memory card adapter (MX4SIO) and the
 speed are untested. The main CPU's clock is lower than the PSP's (294 against 333 MHz) and the port does
 not use the vector units, so expect frame skipping, above all in Super FX and SA-1 games.
+
+## Emulator settings and speed hacks
+
+The menus of the PSP and the PS2 have a page for each console under "Emulator settings". The menu shows for every option
+what it does and what it can break. All speed hacks are off at first, except "GSU idle-loop skip", which was always part of
+the emulator and does not change what games do. "Restore defaults" goes back to that. Save states are the same with and without them.
+
+`snheadless` and `BENCH.TXT` take the names in the second column: `--hacks gsuidle,idle,patches`. `patches+` is
+the speed hack file's "All", and `all` turns on everything.
+
+| SNES | `--hacks` | What it does | What it can break |
+|---|---|---|---|
+| CPU idle-loop skip | `idle` | skips the rest of a loop that only waits for the next interrupt | nothing known: same picture and sound in all tests |
+| GSU idle-loop skip | `gsuidle` | the same for the loop that waits for the Super FX | nothing known |
+| Coarse-grain sync | `coarse` | the sound CPU, Super FX and SA-1 run in longer stretches | loading sound takes a different time, music can stutter, games can hang |
+| Cached ROM/RAM pointers | `pointers` | keeps the direct pointer to the running code across register accesses | switches of ROM speed or bank are seen late; crashes in SA-1 and S-DD1 games are possible |
+| Speed hack file | `patches` | patches from `snesadvance.dat`: marked wait loops (Safe), or everything (All) | black screens, hangs, missing sound. With All, Star Fox and F-Zero do not start |
+| Ignore palette writes | `palette` | ignores colours changed while the picture is drawn | gradients, water, status bars |
+| Ignore fixed colour | `fixedcolor` | the same for the fixed colour | skies, fades, light beams |
+| Ignore windows | `windows` | nothing is cut out by the windows | round fades, spotlights, text boxes |
+| Ignore add/sub | `colormath` | no transparency | fog, water, shadows; black skies |
+| Mode 7 hack | `mode7` | half the horizontal resolution in mode 7 | blocky tracks and maps |
+
+| Game Boy (and Color) | `--hacks` | What it does | What it can break |
+|---|---|---|---|
+| CPU idle-loop skip | `idle` | as for the SNES | nothing known |
+| Coarse display sync | `coarse` | the display takes fewer steps in each line | effects within a line; flicker in games that count cycles |
+| Skip inaudible tones | `tones` | tones above 14 kHz are not computed | very high effects; a pause in the music may click |
+| No double speed (Color only) | `single` | the CPU stays at normal speed | games that use double speed slow down |
+
+**The speed hack file.** `snesadvance.dat` is a text file with patches for several hundred games that other SNES emulators for
+handhelds use. It does not come with SNGEXticle; put it next to `EBOOT.PBP` or the ELF. A game is found by its CRC32, and the
+menu shows how many patches there are for it. Patches that do not fit the ROM are left out. The ROM file is never changed.
+
+The PSP build in PPSSPP, each game for its first 900 frames, in fps:
+
+| Game | No hacks | CPU idle | Coarse sync | Hack file (Safe) |
+|---|---|---|---|---|
+| Super Mario Kart | 111 | 122 | 116 | 134 |
+| Zelda: A Link to the Past | 195 | 199 | 209 | 200 |
+| Final Fantasy III | 119 | 123 | 132 | 132 |
+| Super Mario World | 119 | 128 | 125 | 138 |
+| Star Fox | 84 | 84 | 92 | 84 |
+| Super Mario RPG | 98 | 107 | 108 | 115 |
+| ActRaiser | 131 | 151 | 132 | 144 |
+| EarthBound | 166 | 188 | 177 | 215 |
+| F-Zero | 131 | 145 | 139 | 131 |
+| Yoshi's Island | 129 | 137 | 136 | 152 |
+
+Cached pointers add 0 to 4 %. The picture hacks only help games that use the feature (ignoring windows: Super Mario World
+from 119 to 159 fps); elsewhere they cost about half a percent. In Game Boy games the idle-loop skip is worth up to 12 %
+(Tetris) and costs 1 to 2 % in games without such loops. Skipping inaudible tones takes Frogger from 180 to 309 fps.
+"No double speed" has not been tried with a game that uses double speed.
 
 ## Game Boy
 
@@ -347,7 +403,7 @@ the Windows version).
 - Battery saves go to `<rom name>.sav`. The cartridge's clock is saved behind the RAM and goes on
   while the emulator is closed.
 - Save states: `.gst` files (`.gs0` to `.gs9` on the PSP), separate from the SNES's.
-- The shades can be chosen in the menus of the PSP ("GB COL") and the PS2 ("Game Boy colours"): GB Pocket (grey, the
+- The shades can be chosen in "Emulator settings" on the PSP and the PS2 ("Colours"): GB Pocket (grey, the
   default), DMG Pea Soup, Warm Paper, GB Light, Cherry Blossom, Virtual Boy, Amber CRT and Ice Blue. `snheadless`
   takes `--gbpalette 0` to `7`. The Media Engine is
   not used for Game Boy games. In PPSSPP at 333 MHz they run at about 150 to 330 fps.

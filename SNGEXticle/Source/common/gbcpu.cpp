@@ -21,6 +21,7 @@
 		const Uint8 *_p;									\
 		Tick(iCycle);									\
 		_p = m_pRead[_a >> 12];								\
+		if (FAST && !_p && !_IsSteady(_a)) uIdlePC = ~0u;	\
 		_dst = _p ? _p[_a & 0xFFF] : ReadSlow(_a);			\
 	}
 
@@ -31,6 +32,7 @@
 		Uint8 *_p;											\
 		Tick(iCycle);									\
 		_p = m_pWrite[_a >> 12];							\
+		if (FAST && !(_p && _p[_a & 0xFFF] == _d)) uIdlePC = ~0u;	\
 		if (_p) _p[_a & 0xFFF] = _d; else WriteSlow(_a, _d);	\
 	}
 
@@ -46,6 +48,22 @@
 	{														\
 		READ8(_lo, uSP); uSP = (uSP + 1) & 0xFFFF;			\
 		READ8(_hi, uSP); uSP = (uSP + 1) & 0xFFFF;			\
+	}
+
+// Idle loops (only with GBHACK_IDLE): if nothing in memory and no register differs from one pass of a
+// loop to the next, every following pass is the same too, until the next event. uIdlePC is the start
+// of the loop that is being watched; whatever may make the next pass different clears it.
+#define IDLELOOP(_back)										\
+	if (FAST && bIdle && (_back))							\
+	{														\
+		Uint32 _regs = uA | (uB << 8) | (uC << 16) | (uD << 24), _regs2 = uE | (uH << 8) | (uL << 16);	\
+		Uint32 _flags = uZero | (uSub << 8) | (uHalf << 9) | (uCarry << 10) | (uSP << 16);		\
+		if (uPC == uIdlePC && _regs == uIdleRegs && _regs2 == uIdleRegs2 && _flags == uIdleFlags && m_iNextEvent == iIdleEvent)	\
+		{													\
+			Int32 _period = S.iNow - iIdleTime, _left = m_iNextEvent - 1 - S.iNow;	\
+			if (_left >= _period && _period > 0) S.iNow += _left / _period * _period;	\
+		}													\
+		uIdlePC = uPC; uIdleRegs = _regs; uIdleRegs2 = _regs2; uIdleFlags = _flags; iIdleTime = S.iNow; iIdleEvent = m_iNextEvent;	\
 	}
 
 #define BC()			((uB << 8) | uC)
@@ -97,8 +115,8 @@
 #define INC16(_hi, _lo)	{Uint32 _r = ((_hi << 8) | _lo) + 1; _hi = (_r >> 8) & 0xFF; _lo = _r & 0xFF; IDLE();}
 #define DEC16(_hi, _lo)	{Uint32 _r = ((_hi << 8) | _lo) - 1; _hi = (_r >> 8) & 0xFF; _lo = _r & 0xFF; IDLE();}
 
-#define JR(_cond)	{Uint32 _x; FETCH8(_x); if (_cond) {uPC = (uPC + (Uint32)(Int32)(Int8)_x) & 0xFFFF; IDLE();}}
-#define JP(_cond)	{Uint32 _x; FETCH16(_x); if (_cond) {uPC = _x; IDLE();}}
+#define JR(_cond)	{Uint32 _x; FETCH8(_x); if (_cond) {uPC = (uPC + (Uint32)(Int32)(Int8)_x) & 0xFFFF; IDLE(); IDLELOOP(_x & 0x80);}}
+#define JP(_cond)	{Uint32 _x; FETCH16(_x); if (_cond) {Uint32 _back = uPC - _x; uPC = _x; IDLE(); IDLELOOP(_back < 128);}}
 #define CALL(_cond)	{Uint32 _x; FETCH16(_x); if (_cond) {IDLE(); PUSH16(uPC >> 8, uPC & 0xFF); uPC = _x;}}
 #define RET()		{Uint32 _lo, _hi; POP16(_hi, _lo); uPC = (_hi << 8) | _lo; IDLE();}
 #define RETCC(_cond) {IDLE(); if (_cond) RET();}
@@ -130,14 +148,31 @@
 #define DO_SUB(_v)	SUB8(_v, 0)
 #define DO_SBC(_v)	SUB8(_v, uCarry)
 
+// reads that give the same value until the next event, apart from memory with a pointer: video and
+// sprite ram, the display's and the interrupt registers, and the high ram
+static inline Bool _IsSteady(Uint32 uAddr)
+{
+	return uAddr >= 0xFF80 || (uAddr >= 0xFF40 && uAddr <= 0xFF4B) || uAddr == 0xFF0F || (uAddr >= 0x8000 && uAddr < 0xA000);
+}
+
 void GbSystem::Execute()
+{
+	if (m_uHacks & (GBHACK_IDLE | GBHACK_SINGLE)) ExecuteCpu<TRUE>(); else ExecuteCpu<FALSE>();
+}
+
+// FAST: with GBHACK_IDLE and GBHACK_SINGLE
+template <Bool FAST> void GbSystem::ExecuteCpu()
 {
 	GbStateT &S = m_State;
 	Uint32 uA = S.Cpu.A, uB = S.Cpu.B, uC = S.Cpu.C, uD = S.Cpu.D, uE = S.Cpu.E, uH = S.Cpu.H, uL = S.Cpu.L;
 	Uint32 uSP = S.Cpu.SP, uPC = S.Cpu.PC;
 	Uint32 uZero, uSub, uHalf, uCarry;
 	Uint32 uOp;
-	Int32 iCycle = m_iCycle;		// a machine cycle; shorter at double speed
+	Bool bSingle = FAST && (m_uHacks & GBHACK_SINGLE);
+	Bool bIdle = FAST && (m_uHacks & GBHACK_IDLE);
+	Int32 iCycle = bSingle ? GB_MCYCLE : m_iCycle;		// a machine cycle; shorter at double speed
+	Uint32 uIdlePC = ~0u, uIdleRegs = 0, uIdleRegs2 = 0, uIdleFlags = 0;
+	Int32 iIdleTime = 0, iIdleEvent = 0;
 
 	GBF_UNPACK(S.Cpu.F);
 
@@ -145,6 +180,7 @@ void GbSystem::Execute()
 	{
 		if (S.bHalt)
 		{
+			if (FAST) uIdlePC = ~0u;
 			// a stopped cpu looks at the interrupts half a machine cycle earlier than a running one,
 			// so its time is kept behind by that much
 			if (S.bHalt == 1)
@@ -376,8 +412,9 @@ void GbSystem::Execute()
 		ALUROW(0xB8, 0xFE, CP8)
 
 		// interrupts
-		case 0xF3: S.bIme = FALSE; break;
+		case 0xF3: S.bIme = FALSE; if (FAST) uIdlePC = ~0u; break;
 		case 0xFB:
+			if (FAST) uIdlePC = ~0u;
 			// takes effect after the next instruction
 			if (!S.bIme)
 			{
@@ -413,7 +450,7 @@ void GbSystem::Execute()
 				{
 					// the byte behind it is only skipped if the cpu stops for the change, which
 					// may last into the next frame
-					iCycle = m_iCycle;
+					iCycle = bSingle ? GB_MCYCLE : m_iCycle;
 					if (!(S.uIF & S.uIE)) uPC = CgbPause() ? (uPC + 1) & 0xFFFF : (uPC - 1) & 0xFFFF;
 					break;
 				}
