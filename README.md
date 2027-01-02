@@ -118,7 +118,7 @@ Tested on a PSP-2000. These games run at 60 FPS with no frame skip:
 - F-Zero
 - Earthworm Jim 2
 
-Super Mario Kart holds 60 FPS the majority of the time. The coin at the start of a race and the computer drivers cause a small
+Super Mario Kart holds 60 FPS the majority of the time. The coin in the intro and the computer drivers cause a small
 amount of frame skipping to keep full speed.
 
 Games with demanding chips, such as Star Fox (Super FX) and Super Mario RPG (SA-1), have frame rate problems. On original
