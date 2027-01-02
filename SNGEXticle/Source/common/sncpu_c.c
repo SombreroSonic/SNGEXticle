@@ -112,21 +112,21 @@
 // end of this cpu slice: nothing else can change memory before that. uIdlePC is the start of the loop
 // that is being watched. Whatever may make the next pass different clears it (SNCPU_BUSY): a write
 // that changes memory, and i/o accesses, except reads of the interrupt and blanking flags
-// ($4210-$4212), which stay as they are within a slice.
-//
-// Code pointer: uCodeDrop is 0 to keep it across i/o accesses.
+// ($4210-$4212), which stay as they are within a slice, and what the bus says is steady (uSteady).
+// Steady reads from another chip that runs at the same time are counted in nWaitReads; pWaitFunc then finds out when they change.
 //
 #if SNCPU_FAST
 #define SNCPU_BUSY()				uIdlePC = 0xFFFFFFFFu
 #define SNCPU_BUSYIF(_bTest)		{if (_bTest) uIdlePC = 0xFFFFFFFFu;}
-#define SNCPU_BUSYREAD(_uA)			SNCPU_BUSYIF((((_uA) & 0x40FFFFu) - 0x4210u) >= 3u)
-#define SNCPU_DROPCODE()			uCodeBank |= uCodeDrop
+#define SNCPU_TRAPSTART()			pCpu->uSteady = 0
+#define SNCPU_TRAPEND(_nReads, _uA)	SNCPU_BUSYIF((((_uA) & 0x40FFFFu) - 0x4210u) > 3u - (_nReads) && pCpu->uSteady < (_nReads))
 #else
 #define SNCPU_BUSY()
 #define SNCPU_BUSYIF(_bTest)
-#define SNCPU_BUSYREAD(_uA)
-#define SNCPU_DROPCODE()			uCodeBank = 0xFFFFFFFFu
+#define SNCPU_TRAPSTART()
+#define SNCPU_TRAPEND(_nReads, _uA)
 #endif
+#define SNCPU_DROPCODE()			uCodeBank = 0xFFFFFFFFu
 
 #define SNCPU_FETCH8(_Reg)  \
 	{ \
@@ -248,7 +248,7 @@
 		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
 		nCycles -= _pB->uBankCycle; \
 		if (SNCPU_LIKELY(_pB->pMem != NULL)) _x = _pB->pMem[_uA & SNCPU_BANK_MASK]; \
-		else {SNCPU_BUSYREAD(_uA); pCpu->Regs.rPC = rPC; pCpu->Cycles = nCycles; _x = _pB->pReadTrapFunc(pCpu, _uA); nCycles = pCpu->Cycles; SNCPU_DROPCODE();} \
+		else {SNCPU_TRAPSTART(); pCpu->Regs.rPC = rPC; pCpu->Cycles = nCycles; _x = _pB->pReadTrapFunc(pCpu, _uA); nCycles = pCpu->Cycles; SNCPU_TRAPEND(1, _uA); SNCPU_DROPCODE();} \
 	}
 #define SNCPU_READ16(_Addr, _x) \
 	{ \
@@ -263,8 +263,9 @@
 		{ \
 			pCpu->Regs.rPC = rPC; \
 			pCpu->Cycles = nCycles; \
+			SNCPU_TRAPSTART(); \
 			_x = _SNCPURead16(pCpu, _uA); \
-			SNCPU_BUSY(); \
+			SNCPU_TRAPEND(2, _uA); \
 			nCycles = pCpu->Cycles; \
 			SNCPU_DROPCODE(); \
 		} \
@@ -533,6 +534,7 @@
 			/* most loops change memory: store the registers from the second pass on */	\
 			uIdlePC = rPC;			\
 			uIdlePass = 0;			\
+			pCpu->nWaitReads = 0;	\
 			if (SNCPU_UNLIKELY(rPC == pCpu->uIdleLast)) nCycles = _SNCPUIdleLoop(pCpu, rPC, nCycles, fC, fN, fZ, uIdlePass++);	\
 		} else						\
 		if (uIdlePass < SNCPU_IDLEPASSES) nCycles = _SNCPUIdleLoop(pCpu, rPC, nCycles, fC, fN, fZ, uIdlePass++);	\
@@ -861,8 +863,14 @@ static SNCPU_NOINLINE Int32 _SNCPUIdleLoop(SNCpuT *pCpu, Uint32 uPC, Int32 nCycl
 		if (iPeriod > 0 && nCycles > iPeriod)
 		{
 			// (the last pass is left, to end the slice at the same instruction)
-			nCycles -= (nCycles - 1) / iPeriod * iPeriod;
-			pCpu->uIdleLast = uPC;
+			Int32 nPasses = (nCycles - 1) / iPeriod;
+			if (pCpu->nWaitReads > 0)
+			{
+				pCpu->Cycles = nCycles;
+				nPasses = pCpu->pWaitFunc(pCpu, uPC, iPeriod, nPasses);
+			}
+			nCycles -= nPasses * iPeriod;
+			if (nPasses > 0) pCpu->uIdleLast = uPC;
 		}
 	}
 
@@ -871,6 +879,7 @@ static SNCPU_NOINLINE Int32 _SNCPUIdleLoop(SNCpuT *pCpu, Uint32 uPC, Int32 nCycl
 	pCpu->uIdleFlags[1] = fN;
 	pCpu->uIdleFlags[2] = fZ;
 	pCpu->iIdleCycles   = nCycles;
+	pCpu->nWaitReads    = 0;
 	return nCycles;
 }
 
@@ -891,7 +900,6 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 #if SNCPU_FAST
 	Uint32 uIdlePC = 0xFFFFFFFFu;
 	Uint32 uIdlePass = 0;
-	Uint32 uCodeDrop = (pCpu->uHacks & SNCPUHACK_POINTERS) ? 0 : 0xFFFFFFFFu;
 	Bool bIdle = (pCpu->uHacks & SNCPUHACK_IDLE) ? TRUE : FALSE;
 #endif
 	

@@ -1,4 +1,5 @@
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,6 +53,9 @@ static Int32 _SNCPUDefaultExecuteFunc(SNCpuT *pCpu)
 //
 //
 
+
+// (see uPadBank)
+typedef char _SNCpuBankAligned[(sizeof(void *) != 4 || offsetof(SNCpuT, Bank) % 16 == 0) ? 1 : -1];
 
 void SNCPUNew(SNCpuT *pCpu)
 {

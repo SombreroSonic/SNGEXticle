@@ -158,15 +158,11 @@ struct SnesPPURegsT
 	SnesReg8T		        stat78;
 };
 
-// a bit of SETINI without a function: mode 7 at half the horizontal resolution. Only set while a line
-// is rendered (see SnesPPU::RenderLineHacked)
-#define SNESPPU_SETINI_HALFM7	0x20
-
 // Decoded tile cache. Background tiles are stored in VRAM as bit planes; decoding
 // a row of 8 pixels takes a table lookup per plane. The cache keeps every tile row
 // already decoded (one byte per pixel, not flipped) for each of the three formats
-// (2, 4 and 8 bits per pixel). A VRAM write marks the tiles it touches as stale in
-// every format, and the renderer decodes a stale tile the next time it draws it.
+// (2, 4 and 8 bits per pixel). A VRAM write that changes something marks its tiles as
+// stale in every format, and the renderer decodes a stale tile the next time it draws it.
 enum
 {
 	SNPPU_TILEFMT_2BPP,
@@ -260,8 +256,7 @@ private:
     SNQueue			        m_Queue;	// write queue
 #endif
 
-    // is the picture being drawn?
-    Bool                    IsDrawing() const                           {return !m_bVBlank && !(m_Regs.inidisp & 0x80);}
+    void                    VramChanged(Uint32 uVramAddr);
     void                    RenderLineHacked();
     void                    UpdateMatMul();
     void                    UpdateFirstOBJ();

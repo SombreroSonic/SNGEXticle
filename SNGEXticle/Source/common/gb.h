@@ -357,11 +357,10 @@ struct GbCgbT
 enum GbHackE
 {
 	GBHACK_IDLE    = 1,		// skip passes of wait loops (exact)
-	GBHACK_COARSE  = 2,		// fewer steps in a line; changes within a line are not seen
 	GBHACK_TONES   = 4,		// do not compute tones that are too high to hear
 	GBHACK_SINGLE  = 8,		// Game Boy Color: the cpu stays at normal speed
 
-	GBHACK_ALL     = 15
+	GBHACK_ALL     = 13		// (2 was used once: settings may still have it)
 };
 
 class GbSystem : public Emu::System

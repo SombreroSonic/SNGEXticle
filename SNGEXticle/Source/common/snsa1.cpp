@@ -330,6 +330,10 @@ Uint8 SNCPU_TRAPFUNC SNSa1::Sa1Read(SNCpuT *pCpu, Uint32 uAddr)
 	Uint32 uBank = (uAddr >> 16) & 0xFF;
 	Uint32 uLo = uAddr & 0xFFFF;
 
+	// The SNES cpu and the timer stand still while this cpu runs, so reading again gives the same. Only
+	// $230D moves the bit reader on
+	if (uLo != 0x230D) pCpu->uSteady++;
+
 	if ((uBank & 0x40) == 0)
 	{
 		if (uLo >= 0x3000 && uLo < 0x3800) return pSa1->m_IRam[uLo & 0x7FF];

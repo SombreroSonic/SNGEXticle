@@ -682,11 +682,10 @@ enum
 	SNPPU_M7_TILE0			// tile 0
 };
 
-// STEP: 2 for every other pixel, which are then drawn twice as wide
-template <Uint32 OUTSIDE, Int32 STEP>
+template <Uint32 OUTSIDE>
 static void _FetchMode7Pixels(Uint8 *pLine, const Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
 {
-	for (Int32 i = 0; i < 256; i += STEP, x += dx * STEP, y += dy * STEP)
+	for (Int32 i = 0; i < 256; i++, x += dx, y += dy)
 	{
 		Uint32 uTile;
 
@@ -695,7 +694,6 @@ static void _FetchMode7Pixels(Uint8 *pLine, const Uint8 *pVram, Int32 x, Int32 y
 			if (OUTSIDE == SNPPU_M7_BLANK)
 			{
 				pLine[i] = 0;
-				if (STEP == 2) pLine[i + 1] = 0;
 				continue;
 			}
 			uTile = 0;
@@ -704,7 +702,6 @@ static void _FetchMode7Pixels(Uint8 *pLine, const Uint8 *pVram, Int32 x, Int32 y
 			uTile = pVram[(((y >> 4) & 0x3F80) | ((x >> 11) & 0x7F)) * 2];
 		}
 		pLine[i] = pVram[((uTile << 6) | ((y >> 5) & 0x38) | ((x >> 8) & 7)) * 2 + 1];
-		if (STEP == 2) pLine[i + 1] = pLine[i];
 	}
 }
 
@@ -764,22 +761,11 @@ void SnesPPURender::FetchMode7(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 		uOutside = 0;
 	}
 
-	if (pRegs->setini & SNESPPU_SETINI_HALFM7)
+	switch (uOutside)
 	{
-		switch (uOutside)
-		{
-		default: _FetchMode7Pixels<SNPPU_M7_REPEAT, 2>(pLine, pVram, x, y, dx, dy); break;
-		case 2:  _FetchMode7Pixels<SNPPU_M7_BLANK, 2>(pLine, pVram, x, y, dx, dy); break;
-		case 3:  _FetchMode7Pixels<SNPPU_M7_TILE0, 2>(pLine, pVram, x, y, dx, dy); break;
-		}
-	} else
-	{
-		switch (uOutside)
-		{
-		default: _FetchMode7Pixels<SNPPU_M7_REPEAT, 1>(pLine, pVram, x, y, dx, dy); break;
-		case 2:  _FetchMode7Pixels<SNPPU_M7_BLANK, 1>(pLine, pVram, x, y, dx, dy); break;
-		case 3:  _FetchMode7Pixels<SNPPU_M7_TILE0, 1>(pLine, pVram, x, y, dx, dy); break;
-		}
+	default: _FetchMode7Pixels<SNPPU_M7_REPEAT>(pLine, pVram, x, y, dx, dy); break;
+	case 2:  _FetchMode7Pixels<SNPPU_M7_BLANK>(pLine, pVram, x, y, dx, dy); break;
+	case 3:  _FetchMode7Pixels<SNPPU_M7_TILE0>(pLine, pVram, x, y, dx, dy); break;
 	}
 
 	if (pRegs->setini & 0x40)

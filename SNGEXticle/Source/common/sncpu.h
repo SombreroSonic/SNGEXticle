@@ -22,9 +22,8 @@ enum SNCpuCounterE
 // what SNCPUExecute_Fast may do. Without any it gives the same results as SNCPUExecute_C
 enum SNCpuHackE
 {
-	SNCPUHACK_IDLE     = 1,		// skip passes of loops that change nothing
-	SNCPUHACK_POINTERS = 2,		// keep the pointer to the code across i/o accesses
-	SNCPUHACK_WDM      = 4,		// WDM is the branch of a wait loop (see snhackfile.h)
+	SNCPUHACK_IDLE = 1,		// skip passes of loops that change nothing
+	SNCPUHACK_WDM  = 4,		// WDM is the branch of a wait loop (see snhackfile.h)
 };
 
 struct SNCpu_t;
@@ -32,6 +31,10 @@ struct SNCpu_t;
 typedef Uint8 (SNCPU_TRAPFUNC *SNCpuReadTrapFuncT)(struct SNCpu_t *pCpu, Uint32 addr);
 typedef void (SNCPU_TRAPFUNC *SNCpuWriteTrapFuncT)(struct SNCpu_t *pCpu, Uint32 addr, Uint8 data);
 typedef Int32 (*SNCpuExecuteFuncT)(struct SNCpu_t *pCpu);
+
+// How many of the next nPasses passes of the loop at uPC would read the same from another chip as the
+// last one did? iPeriod is the length of a pass in cycles
+typedef Int32 (*SNCpuWaitFuncT)(struct SNCpu_t *pCpu, Uint32 uPC, Int32 iPeriod, Int32 nPasses);
 //typedef void (*SNCpuAbortFuncT)(struct SNCpu_t *pCpu);
 
 typedef union
@@ -90,6 +93,11 @@ typedef struct SNCpu_t
 	Int32				iIdleCycles;					// cycles left at the time of IdleRegs
 	SNCpuRegsT			IdleRegs;						// registers at the start of a pass (rPC unused)
 	Uint32				uIdleFlags[3];
+	Uint32				uSteady;						// counted up by a read trap if reading again in this slice gives the same
+	Uint32				nWaitReads;						// ... unless another chip changes it: such reads in this pass
+	SNCpuWaitFuncT		pWaitFunc;						// for loops with such reads
+	Uint32				uPadBank;						// Bank at a multiple of 16 bytes (its entries are 16 bytes with 32-bit
+														// pointers) saves the cpu core an instruction for each access
 
 	SNCpuBankT			Bank[SNCPU_BANK_NUM];			// cpu memory banks
 

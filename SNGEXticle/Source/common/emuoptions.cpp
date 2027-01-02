@@ -10,8 +10,6 @@
 #include "emuoptions.h"
 
 #define GBIDLE_WHAT		"Skips the rest of a loop in which the game only waits for the display or an interrupt."
-#define GBCOARSE_WHAT	"The display takes fewer steps in each line, and each line is drawn in one go."
-#define GBCOARSE_RISK	"Effects within a line are lost, and games that count cycles in a line may flicker or show torn lines."
 #define GBTONES_WHAT	"Tones above 14 kHz are not computed. Some games use them as silence (Frogger)."
 #define GBTONES_RISK	"Very high effects are missing, and a pause in the music may click."
 #define EXACT_RISK		"None known: the game runs exactly the same. Turn it off first if a game hangs."
@@ -19,7 +17,7 @@
 static const EmuOptionT _EmuOption_List[] =
 {
 	{EMUOPTIONPAGE_SNES, TRUE, SNESHACK_IDLE, "idle", "CPU idle-loop skip",
-		"Skips the rest of a loop in which the game only waits for the next interrupt.",
+		"Skips the rest of a loop in which the CPU or the SA-1 waits for an interrupt or for the other one.",
 		EXACT_RISK},
 	{EMUOPTIONPAGE_SNES, TRUE, SNESHACK_GSUIDLE, "gsuidle", "GSU idle-loop skip",
 		"Super FX games: skips the loop in which the CPU waits for the chip to finish. On at first.",
@@ -27,34 +25,20 @@ static const EmuOptionT _EmuOption_List[] =
 	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_COARSESYNC, "coarse", "Coarse-grain sync",
 		"The sound CPU, Super FX and SA-1 run in longer stretches before the main CPU looks at them.",
 		"Loading sound takes a different time. Music can stutter, and a game can hang when it waits for a chip."},
-	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_POINTERS, "pointers", "Cached ROM/RAM pointers",
-		"Keeps the direct pointer to the running code instead of looking it up after each register access.",
-		"Switches of ROM speed or bank are seen late: wrong timing, or a crash in SA-1 and S-DD1 games."},
 	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_PATCHES | SNESHACK_PATCHESALL, "patches", "Speed hack file",
 		"Uses snesadvance.dat from the emulator's folder. Safe: marked wait loops. All: also its other patches.",
 		"Black screens, hangs and missing sound, above all with All: Star Fox and F-Zero do not start."},
-	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_PALETTE, "palette", "Ignore palette writes",
-		"Colours that the game changes while the picture is drawn are ignored.",
-		"Gradients, water and status bars with colours of their own are wrong."},
-	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_FIXEDCOLOR, "fixedcolor", "Ignore fixed colour",
-		"Changes of the fixed colour while the picture is drawn are ignored.",
-		"Skies, fades and light beams become one flat colour."},
 	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_WINDOWS, "windows", "Ignore windows",
 		"Nothing is cut out by the two windows.",
 		"Round fades, spotlights and text boxes disappear, or cover the whole screen."},
 	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_COLORMATH, "colormath", "Ignore add/sub",
 		"No transparency: layers are drawn solid instead of blended.",
 		"Fog, water, shadows and glass are solid or missing and can hide the game. Skies can be black."},
-	{EMUOPTIONPAGE_SNES, FALSE, SNESHACK_MODE7, "mode7", "Mode 7 hack",
-		"Draws rotated and zoomed backgrounds at half the horizontal resolution.",
-		"The track or map looks blocky. Nothing else changes."},
 
 	{EMUOPTIONPAGE_GB, TRUE, GBHACK_IDLE, "idle", "CPU idle-loop skip", GBIDLE_WHAT, EXACT_RISK},
-	{EMUOPTIONPAGE_GB, FALSE, GBHACK_COARSE, "coarse", "Coarse display sync", GBCOARSE_WHAT, GBCOARSE_RISK},
 	{EMUOPTIONPAGE_GB, FALSE, GBHACK_TONES, "tones", "Skip inaudible tones", GBTONES_WHAT, GBTONES_RISK},
 
 	{EMUOPTIONPAGE_GBC, TRUE, GBHACK_IDLE, "idle", "CPU idle-loop skip", GBIDLE_WHAT, EXACT_RISK},
-	{EMUOPTIONPAGE_GBC, FALSE, GBHACK_COARSE, "coarse", "Coarse display sync", GBCOARSE_WHAT, GBCOARSE_RISK},
 	{EMUOPTIONPAGE_GBC, FALSE, GBHACK_TONES, "tones", "Skip inaudible tones", GBTONES_WHAT, GBTONES_RISK},
 	{EMUOPTIONPAGE_GBC, FALSE, GBHACK_SINGLE, "single", "No double speed",
 		"Games that switch the CPU to double speed run it at normal speed.",

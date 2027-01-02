@@ -48,22 +48,18 @@ public:
 // speed hacks (texts for menus are in emuoptions.cpp)
 enum SnesHackE
 {
-	SNESHACK_IDLE       = 0x0001,	// skip passes of wait loops (exact)
+	SNESHACK_IDLE       = 0x0001,	// skip passes of wait loops of the cpu and the sa-1 (exact)
 	SNESHACK_GSUIDLE    = 0x0002,	// skip passes of loops that wait for the super fx (exact)
 	SNESHACK_COARSESYNC = 0x0004,	// let the chips run for longer before they are brought up to date
-	SNESHACK_POINTERS   = 0x0008,	// keep the pointer to the code across i/o accesses
 	SNESHACK_PATCHES    = 0x0010,	// the rom has wait loop markers from a patch file (snhackfile.h)
 	SNESHACK_PATCHESALL = 0x0020,	// ... and all of its other patches
 
 	// picture
-	SNESHACK_PALETTE    = 0x0100,	// ignore colours written while the picture is drawn
-	SNESHACK_FIXEDCOLOR = 0x0200,	// the same for the fixed colour
 	SNESHACK_WINDOWS    = 0x0400,	// no windows
 	SNESHACK_COLORMATH  = 0x0800,	// no colour math
-	SNESHACK_MODE7      = 0x1000,	// mode 7 at half the horizontal resolution
 
-	SNESHACK_PICTURE    = 0x1F00,
-	SNESHACK_ALL        = 0x1F3F,
+	SNESHACK_PICTURE    = 0x0C00,
+	SNESHACK_ALL        = 0x0C37,	// (the bits in between were used once: settings may still have them)
 	SNESHACK_DEFAULT    = SNESHACK_GSUIDLE
 };
 
@@ -159,6 +155,19 @@ private:
 	Int32		m_iGsuWaitTime;		// frame cycle of that read
 	Int32		m_iGsuWaitPeriod;	// cycles between the last two reads from that pc
 
+	// loops that wait for the SA-1, with SNESHACK_IDLE (not part of the state)
+	enum {SA1WAITREADS = 4};
+	struct Sa1WaitReadT
+	{
+		Uint32	uAddr;
+		Int32	iTime;				// frame cycle
+		Uint8	uData;
+	};
+	Sa1WaitReadT m_Sa1Wait[SA1WAITREADS];	// what this pass of the loop read from the SA-1
+	Sa1WaitReadT m_Sa1Replay[SA1WAITREADS];	// reads of the next pass, which the SA-1 is already past
+	Uint32		m_nSa1Replay;
+	Bool		m_bSa1WaitIRQ;		// the SA-1's interrupt line has changed, and the cpu does not know yet
+
 	// cartridge chips without their own clock
 	Bool		m_bSdd1;
 	SNSdd1		m_Sdd1;
@@ -223,6 +232,10 @@ private:
 	void	SyncCoprocRead();
 	void	SkipGsuWait();
 	Bool	IsGsuWaitLoop(Uint32 uPC);
+	Uint8	ReadSa1Wait(Uint32 uAddr, Uint8 uData);
+	Bool	ReplaySa1Wait(Uint32 uAddr, Uint8 *puData);
+	Bool	IsSa1WaitLoop(Uint32 uPC);
+	static Int32 SkipSa1Wait(SNCpuT *pCpu, Uint32 uPC, Int32 iPeriod, Int32 nPasses);
 	void	UpdateIRQ();
 	void	ExecuteLine();
     void    ExecuteWithIRQ(Int32 nCycles, Int32 &nIRQCycles);

@@ -176,9 +176,9 @@ static const SettingT _SettingList[] =
 	{"sgbborder",	&_Settings.bSgbBorder,	0, 1},
 	{"gbcpalette",	&_Settings.iGbcPalette,	0, GBCGB_PALETTES - 1},
 	{"gbcscreen",	&_Settings.bGbcScreen,	0, 1},
-	{"hacks_snes",	&_Settings.iHacks[EMUOPTIONPAGE_SNES],	0, SNESHACK_ALL},
-	{"hacks_gb",	&_Settings.iHacks[EMUOPTIONPAGE_GB],	0, GBHACK_ALL},
-	{"hacks_gbc",	&_Settings.iHacks[EMUOPTIONPAGE_GBC],	0, GBHACK_ALL},
+	{"hacks_snes",	&_Settings.iHacks[EMUOPTIONPAGE_SNES],	0, 0xFFFF},	// (_SetHacks leaves out what does not exist)
+	{"hacks_gb",	&_Settings.iHacks[EMUOPTIONPAGE_GB],	0, 0xFFFF},
+	{"hacks_gbc",	&_Settings.iHacks[EMUOPTIONPAGE_GBC],	0, 0xFFFF},
 	{"system",		&_Settings.iSystem,		0, SYSTEM_NUM - 1},
 };
 

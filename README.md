@@ -150,7 +150,7 @@ the slot), screen size (1x, fit, 4:3, full screen), smoothing, sound, an FPS cou
 reset / ROM list / exit. "Emulator settings" has a page for each console (L and R change the page) with frame skip
 (auto or 0-5), CPU clock (222-333 MHz), the Media Engine (sound: sound mixing and colour math; picture (test), see
 below; or off), palette lookup (GPU or CPU), the Game Boy's colours and border, and the
-[speed hacks](#emulator-settings-and-speed-hacks). "Menu options" has 17 colour themes (the last one is Windows 3.1's Hot Dog Stand), the menu's sound, Cross and Circle swapped, the
+[speed hacks](#emulator-settings-and-speed-hacks). "Menu settings" has 17 colour themes (the last one is Windows 3.1's Hot Dog Stand), the menu's sound, Cross and Circle swapped, the
 buttons that open the menu (five combinations), the small picture of the game, the questions before
 loading, deleting, resetting and leaving, and the battery display.
 Battery saves and save states are written to `SAVES/` next to `EBOOT.PBP`; settings to `SETTINGS.TXT`.
@@ -348,21 +348,16 @@ the speed hack file's "All", and `all` turns on everything.
 
 | SNES | `--hacks` | What it does | What it can break |
 |---|---|---|---|
-| CPU idle-loop skip | `idle` | skips the rest of a loop that only waits for the next interrupt | nothing known: same picture and sound in all tests |
+| CPU idle-loop skip | `idle` | skips the rest of a loop that only waits for the next interrupt. In SA-1 games both CPUs: also loops in which they wait for each other | nothing known: same picture and sound in all tests |
 | GSU idle-loop skip | `gsuidle` | the same for the loop that waits for the Super FX | nothing known |
 | Coarse-grain sync | `coarse` | the sound CPU, Super FX and SA-1 run in longer stretches | loading sound takes a different time, music can stutter, games can hang |
-| Cached ROM/RAM pointers | `pointers` | keeps the direct pointer to the running code across register accesses | switches of ROM speed or bank are seen late; crashes in SA-1 and S-DD1 games are possible |
 | Speed hack file | `patches` | patches from `snesadvance.dat`: marked wait loops (Safe), or everything (All) | black screens, hangs, missing sound. With All, Star Fox and F-Zero do not start |
-| Ignore palette writes | `palette` | ignores colours changed while the picture is drawn | gradients, water, status bars |
-| Ignore fixed colour | `fixedcolor` | the same for the fixed colour | skies, fades, light beams |
 | Ignore windows | `windows` | nothing is cut out by the windows | round fades, spotlights, text boxes |
 | Ignore add/sub | `colormath` | no transparency | fog, water, shadows; black skies |
-| Mode 7 hack | `mode7` | half the horizontal resolution in mode 7 | blocky tracks and maps |
 
 | Game Boy (and Color) | `--hacks` | What it does | What it can break |
 |---|---|---|---|
 | CPU idle-loop skip | `idle` | as for the SNES | nothing known |
-| Coarse display sync | `coarse` | the display takes fewer steps in each line | effects within a line; flicker in games that count cycles |
 | Skip inaudible tones | `tones` | tones above 14 kHz are not computed | very high effects; a pause in the music may click |
 | No double speed (Color only) | `single` | the CPU stays at normal speed | games that use double speed slow down |
 
@@ -385,10 +380,16 @@ The PSP build in PPSSPP, each game for its first 900 frames, in fps:
 | F-Zero | 131 | 145 | 139 | 131 |
 | Yoshi's Island | 129 | 137 | 136 | 152 |
 
-Cached pointers add 0 to 4 %. The picture hacks only help games that use the feature (ignoring windows: Super Mario World
-from 119 to 159 fps); elsewhere they cost about half a percent. In Game Boy games the idle-loop skip is worth up to 12 %
+The picture hacks only help games that use the feature (ignoring windows: Super Mario World from 119 to 159 fps);
+elsewhere they cost about half a percent. In Game Boy games the idle-loop skip is worth up to 12 %
 (Tetris) and costs 1 to 2 % in games without such loops. Skipping inaudible tones takes Frogger from 180 to 309 fps.
 "No double speed" has not been tried with a game that uses double speed.
+
+Decoding tiles lazily is not an option but always on: a tile is decoded when it is first drawn, and again only when a write
+has really changed it. In the games above 98 to 100 % of what is decoded is also drawn.
+
+Hacks that were tried and taken out again, since they gained too little for what they broke: cached ROM/RAM pointers,
+ignoring palette and fixed colour writes, mode 7 at half the resolution, and a coarser display sync for the Game Boy.
 
 ## Game Boy
 

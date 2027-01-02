@@ -1728,7 +1728,7 @@ static void _RunMenuOptions()
 	Uint32 uBatTick = 0;
 
 	_FormatBattery(Battery, sizeof(Battery));
-	snprintf(Status, sizeof(Status), "Menu Options");
+	snprintf(Status, sizeof(Status), "Menu Settings");
 	_ReadButtons(NULL, NULL);
 
 	while (!_bExitRequested)
@@ -1797,7 +1797,7 @@ static void _RunMenuOptions()
 		_DrawFrameChrome(Status, COLOR_TITLE, Help, Battery);
 		PspVideoFillRect(272, 22, 1, 226, COLOR_DIVIDER);
 
-		PspVideoText(28, 28, COLOR_TITLE, "Menu Options");
+		PspVideoText(28, 28, COLOR_TITLE, "Menu Settings");
 		PspVideoFillRect(24, 39, 240, 1, COLOR_DIVIDER);
 
 		for (int i = 0; i < MOPT_NUM; i++)
@@ -2502,7 +2502,7 @@ static MenuResultE _RunMenu(Bool bFromBrowser)
 				snprintf(Line, sizeof(Line), "EMULATOR SETTINGS >");
 				break;
 			case MENU_OPTIONS:
-				snprintf(Line, sizeof(Line), "MENU OPTIONS >");
+				snprintf(Line, sizeof(Line), "MENU SETTINGS >");
 				break;
 			case MENU_ABOUT:
 				snprintf(Line, sizeof(Line), "ABOUT >");

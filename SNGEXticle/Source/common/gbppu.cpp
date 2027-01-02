@@ -109,12 +109,6 @@ void GbSystem::PpuEvent()
 		if (S.Io[GBREG_WY] == S.uLine) S.bWindowY = TRUE;
 		S.uPhase    = GBPHASE_DRAW;
 		S.iPpuEvent = S.iLineStart + 80 * GB_DOT;
-		if (m_uHacks & GBHACK_COARSE)
-		{
-			// straight to mode 3
-			S.uPhase    = GBPHASE_DRAWSTAT;
-			S.iPpuEvent = S.iLineStart + 84 * GB_DOT;
-		}
 		break;
 
 	case GBPHASE_DRAW:
@@ -134,7 +128,7 @@ void GbSystem::PpuEvent()
 			S.bWindowOn   = FALSE;
 			S.uLineScroll = S.Io[GBREG_SCX] & 7;
 			PpuScanObjs();
-			nDots = (m_uHacks & GBHACK_COARSE) ? 172 : PpuMode3Dots();
+			nDots = PpuMode3Dots();
 			S.iDrawStart  = S.iLineStart + (84 + 11 + S.uLineScroll) * GB_DOT;
 			S.uPhase      = GBPHASE_HBLANK;
 			S.iPpuEvent   = S.iLineStart + (81 + nDots) * GB_DOT;
@@ -149,9 +143,7 @@ void GbSystem::PpuEvent()
 		S.uVramLock = 0;
 		S.uPhase    = GBPHASE_HBLANKIRQ;
 		S.iPpuEvent += GB_DOT;
-		if (!(m_uHacks & GBHACK_COARSE)) break;
-		// the interrupt at the same time
-		// fall through
+		break;
 
 	case GBPHASE_HBLANKIRQ:
 		S.uIrqMode  = 0;
@@ -410,7 +402,7 @@ Int32 GbSystem::PpuMode3Dots()
 void GbSystem::PpuCatchUp()
 {
 	GbStateT &S = m_State;
-	if (S.uPhase == GBPHASE_HBLANK && !(m_uHacks & GBHACK_COARSE))
+	if (S.uPhase == GBPHASE_HBLANK)
 	{
 		Int32 iX = (S.iNow - S.iDrawStart) / GB_DOT;
 

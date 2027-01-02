@@ -136,14 +136,18 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 
 	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
 	{
+		Uint8 uReplay;
+		if (pSnes->m_nSa1Replay > 0 && pSnes->ReplaySa1Wait(uAddr, &uReplay)) return pSnes->ReadSa1Wait(uAddr, uReplay);
+
 		if (uAddr >= 0x3000 && uAddr < 0x3800 && pSnes->m_pCoproc == &pSnes->m_Sa1)
 		{
-			if (!pSnes->m_Sa1.IsIRamIdle())
+			if (!pSnes->m_Sa1.IsIRamIdle() || pSnes->m_bSa1WaitIRQ)
 			{
 				pSnes->SyncCoprocRead();
 				pSnes->UpdateIRQ();
+				pSnes->m_bSa1WaitIRQ = FALSE;
 			}
-			return pSnes->m_Sa1.ReadIRam(uAddr);
+			return pSnes->ReadSa1Wait(uAddr, pSnes->m_Sa1.ReadIRam(uAddr));
 		}
 		if (uAddr == 0x3030 && pSnes->m_pCoproc == &pSnes->m_Gsu && (pSnes->m_uHacks & SNESHACK_GSUIDLE))
 		{
@@ -152,7 +156,8 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		pSnes->SyncCoprocRead();
 		Uint8 uData = pSnes->m_pCoproc->ReadIO(uAddr);
 		pSnes->UpdateIRQ();
-		return uData;
+		pSnes->m_bSa1WaitIRQ = FALSE;
+		return (uAddr == 0x2300 && pSnes->m_pCoproc == &pSnes->m_Sa1) ? pSnes->ReadSa1Wait(uAddr, uData) : uData;
 	}
 
 /*	if (uAddr < 0x2140)
@@ -793,6 +798,8 @@ SnesSystem::SnesSystem()
 	m_pCoproc		= NULL;
 	m_iCoprocTime	= 0;
 	m_uHacks		= SNESHACK_DEFAULT;
+	m_bSa1WaitIRQ	= FALSE;
+	m_nSa1Replay	= 0;
 	m_nSpcSync		= SNSPC_CYCLE * SNES_SPCMINCYCLES;
 	m_nCoprocSync	= 0;
 	m_uGsuWaitPC	= 0xFFFFFFFF;
@@ -889,6 +896,8 @@ void SnesSystem::ResetChips()
 		m_pCoproc->Reset();
 	}
 	m_iCoprocTime = 0;
+	m_bSa1WaitIRQ = FALSE;
+	m_nSa1Replay = 0;
 	m_uGsuWaitPC = 0xFFFFFFFF;
 	m_iGsuWaitTime = 0;
 	m_iGsuWaitPeriod = 0;
@@ -992,14 +1001,14 @@ void SnesSystem::SetHacks(Uint32 uHacks)
 	Bool bCoarse = (uHacks & SNESHACK_COARSESYNC) ? TRUE : FALSE;
 	Uint32 uCpu = 0;
 
-	if (uHacks & SNESHACK_IDLE)     uCpu |= SNCPUHACK_IDLE;
-	if (uHacks & SNESHACK_POINTERS) uCpu |= SNCPUHACK_POINTERS;
+	if (uHacks & SNESHACK_IDLE) uCpu |= SNCPUHACK_IDLE;
 	if (uHacks & (SNESHACK_PATCHES | SNESHACK_PATCHESALL)) uCpu |= SNCPUHACK_WDM;
 
 	m_uHacks      = uHacks;
 	m_nSpcSync    = bCoarse ? SNES_COARSESPCSYNC : SNSPC_CYCLE * SNES_SPCMINCYCLES;
 	m_nCoprocSync = bCoarse ? SNES_COARSECOPROCSYNC : 0;
 	m_Cpu.uHacks  = uCpu;
+	m_Cpu.pWaitFunc = SkipSa1Wait;
 	m_Sa1.GetCpu()->uHacks = uCpu;
 	m_PPU.SetHacks(uHacks & SNESHACK_PICTURE);
 	SNCPUSetExecuteFunc(uCpu ? SNCPUExecute_Fast : SNCPUExecute_C);
@@ -1121,6 +1130,140 @@ void SnesSystem::SkipGsuWait()
 	iNow += nPasses * iPeriod;
 	m_iCoprocTime  = iNow;
 	m_iGsuWaitTime = iNow;
+}
+
+//
+// Loops that wait for the SA-1
+//
+// The cpu waits for the SA-1 in short loops that read a byte or a word of the I-RAM, or the SA-1's
+// flags at $2300. The cpu core finds out that two passes were the same (see SNCPU_IDLECHECK in
+// sncpu_c.c). SkipSa1Wait then runs the SA-1 from read to read as those passes would have, in the
+// same steps, until one of them reads something else. The cpu makes that pass itself. If it has more
+// than one read, the earlier ones get what they would have got at their time (m_Sa1Replay).
+//
+
+// a read that SkipSa1Wait has already gone past
+Bool SnesSystem::ReplaySa1Wait(Uint32 uAddr, Uint8 *puData)
+{
+	Int32 iNow = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	for (Uint32 i = 0; i < m_nSa1Replay; i++)
+	{
+		if (m_Sa1Replay[i].uAddr == uAddr && m_Sa1Replay[i].iTime == iNow)
+		{
+			*puData = m_Sa1Replay[i].uData;
+			return TRUE;
+		}
+	}
+	m_nSa1Replay = 0;
+	return FALSE;
+}
+
+// notes a read for the loop that the cpu may be in
+Uint8 SnesSystem::ReadSa1Wait(Uint32 uAddr, Uint8 uData)
+{
+	if ((m_uHacks & SNESHACK_IDLE) && m_Cpu.nWaitReads < SA1WAITREADS)
+	{
+		Sa1WaitReadT *pRead = &m_Sa1Wait[m_Cpu.nWaitReads++];
+		pRead->uAddr = uAddr;
+		pRead->iTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+		pRead->uData = uData;
+		m_Cpu.uSteady++;
+	}
+	return uData;
+}
+
+// Does the loop at uPC only test values, none of them in the BW-RAM? The SA-1 may change that
+// without the cpu core's knowledge.
+Bool SnesSystem::IsSa1WaitLoop(Uint32 uPC)
+{
+	SNCpuT *pCpu = &m_Cpu;
+	Uint32 uBank = uPC & 0xFF0000, uPos = uPC & 0xFFFF;
+	Uint32 uEnd  = uPos + 32;
+	Uint32 nA    = (!pCpu->Regs.rE && !(pCpu->Regs.rP & SNCPU_FLAG_M)) ? 2 : 1;
+
+	while (uPos < uEnd && uPos < 0xFFF0)
+	{
+		Uint32 uOp = SNCPUPeek8(pCpu, uBank | uPos);
+		Uint32 uB1 = SNCPUPeek8(pCpu, uBank | (uPos + 1));
+		Uint32 uB2 = SNCPUPeek8(pCpu, uBank | (uPos + 2));
+		Uint32 uAddr = 0;
+
+		switch (uOp)
+		{
+		case 0xA5: case 0x24: case 0xC5: case 0x25:				// LDA, BIT, CMP, AND direct page
+		case 0xA6: case 0xA4: case 0xE4: case 0xC4:				// LDX, LDY, CPX, CPY direct page
+			uAddr = (pCpu->Regs.rDP + uB1) & 0xFFFF;
+			uPos += 2;
+			break;
+		case 0xAD: case 0x2C: case 0xCD: case 0x2D:				// the same, absolute
+		case 0xAE: case 0xAC: case 0xEC: case 0xCC:
+			uAddr = pCpu->Regs.rDB | uB1 | (uB2 << 8);
+			uPos += 3;
+			break;
+		case 0xAF: case 0xCF: case 0x2F:						// LDA, CMP, AND long
+			uAddr = uB1 | (uB2 << 8) | ((Uint32)SNCPUPeek8(pCpu, uBank | (uPos + 3)) << 16);
+			uPos += 4;
+			break;
+		case 0x29: case 0x89: case 0xC9:						// AND, BIT, CMP immediate
+			uPos += 1 + nA;
+			break;
+		case 0x10: case 0x30: case 0x50: case 0x70: case 0x80: case 0x90: case 0xB0: case 0xD0: case 0xF0:	// branches
+			uPos += 2;
+			if (((uPos + (Int8)uB1) & 0xFFFF) == (uPC & 0xFFFF)) return TRUE;
+			if (uB1 & 0x80) return FALSE;
+			break;
+		case 0xEA:												// NOP
+			uPos++;
+			break;
+		default:
+			return FALSE;
+		}
+		// registers, I-RAM, or the main ram. (Reading $4211 updates the interrupt line)
+		if ((uAddr & 0x40FFFF) == 0x4211 || (uAddr & 0x40FFFF) == 0x4210) return FALSE;
+		if ((uAddr & 0xFE0000) != 0x7E0000 && ((uAddr & 0x400000) || (uAddr & 0xFFFF) >= 0x5FFF)) return FALSE;
+	}
+	return FALSE;
+}
+
+Int32 SnesSystem::SkipSa1Wait(SNCpuT *pCpu, Uint32 uPC, Int32 iPeriod, Int32 nPasses)
+{
+	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+	SNSa1 *pSa1 = &pSnes->m_Sa1;
+	const Sa1WaitReadT *pRead = pSnes->m_Sa1Wait;
+	Uint32 nReads = pCpu->nWaitReads;
+	Bool bIRQ = pSa1->GetIRQ();
+
+	if (!pSnes->IsSa1WaitLoop(uPC)) return 0;
+
+	for (Int32 iPass = 1; iPass <= nPasses; iPass++)
+	{
+		Bool bIdle = pSa1->IsIRamIdle();
+		for (Uint32 i = 0; i < nReads; i++)
+		{
+			Int32 iTime = pRead[i].iTime + iPass * iPeriod;
+
+			if (!pSa1->IsIRamIdle() && iTime > pSnes->m_iCoprocTime && iTime - pSnes->m_iCoprocTime >= pSnes->m_nCoprocSync)
+			{
+				pSa1->Run(iTime - pSnes->m_iCoprocTime);
+				pSnes->m_iCoprocTime = iTime;
+				if (pSa1->GetIRQ() != bIRQ) pSnes->m_bSa1WaitIRQ = TRUE;
+			}
+			if (pSnes->m_bSa1WaitIRQ || pSa1->ReadIO(pRead[i].uAddr) != pRead[i].uData)
+			{
+				// The cpu makes this pass itself. Its reads before this one were the same as in the last
+				// pass, whatever the SA-1 has written since
+				for (Uint32 j = 0; j < i; j++)
+				{
+					pSnes->m_Sa1Replay[j] = pRead[j];
+					pSnes->m_Sa1Replay[j].iTime += iPass * iPeriod;
+				}
+				pSnes->m_nSa1Replay = i;
+				return iPass - 1;
+			}
+		}
+		if (bIdle) break;		// the SA-1 waits for the cpu: nothing changes any more
+	}
+	return nPasses;
 }
 
 // the cpu irq line is the OR of the timer irq and the coprocessor irq
@@ -1329,6 +1472,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
     SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 	m_uGsuWaitPC = 0xFFFFFFFF;
+	m_nSa1Replay = 0;		// (its times are those of a frame)
 	SNSPCResetCounter(&m_Spc, SNSPC_COUNTER_FRAME);
 
 #if SNES_DEBUG

@@ -11,7 +11,7 @@
 #include "snes.h"
 
 // speed hacks that change the registers for each line
-#define SNPPU_LINEHACKS		(SNESHACK_WINDOWS | SNESHACK_COLORMATH | SNESHACK_MODE7)
+#define SNPPU_LINEHACKS		(SNESHACK_WINDOWS | SNESHACK_COLORMATH)
 
 #define SNPPU_VERSION_5C77 (0x01)
 #define SNPPU_VERSION_5C78 (0x01)
@@ -23,7 +23,6 @@ void SnesPPU::WriteCGDATA(Uint8 uData)
 		// lower byte: only latched, the word is written with the upper byte
 		m_Regs.cglatch = uData;
 	} else
-	if (!(m_uHacks & SNESHACK_PALETTE) || !IsDrawing())
 	{
 		Uint32 uCGAddr = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
 		m_CGRAM[uCGAddr] = (SnesColor16T)(((uData & 0x7F) << 8) | m_Regs.cglatch);
@@ -85,6 +84,14 @@ static Uint32 _SwizzleVramAddr(Uint32 uVramAddr, Uint32 uFullGraphic)
 }
 
 
+// Games often write what is already there. Tiles are decoded when they are drawn, and only those that
+// have really changed are decoded again.
+_INLINE void SnesPPU::VramChanged(Uint32 uVramAddr)
+{
+	StaleTiles(uVramAddr);
+	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
+}
+
 void SnesPPU::WriteVMDATAL(Uint8 uData)
 {
 	SnesReg16T *pVram = (SnesReg16T *)m_VRAM;
@@ -94,13 +101,14 @@ void SnesPPU::WriteVMDATAL(Uint8 uData)
 	uVramAddr = _SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3);
 
 	// write to vram
-	pVram[uVramAddr].b.l = uData;
-	StaleTiles(uVramAddr);
+	if (pVram[uVramAddr].b.l != uData)
+	{
+		pVram[uVramAddr].b.l = uData;
+		VramChanged(uVramAddr);
+	}
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[0];
-
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 void SnesPPU::WriteVMDATAH(Uint8 uData)
@@ -112,13 +120,14 @@ void SnesPPU::WriteVMDATAH(Uint8 uData)
 	uVramAddr = _SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3);
 
 	// write to vram
-	pVram[uVramAddr].b.h = uData;
-	StaleTiles(uVramAddr);
+	if (pVram[uVramAddr].b.h != uData)
+	{
+		pVram[uVramAddr].b.h = uData;
+		VramChanged(uVramAddr);
+	}
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
-
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 
@@ -132,8 +141,11 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 	uVramAddr = _SwizzleVramAddr(m_Regs.vmaddr.w, (m_Regs.vmain >> 2) & 3);
 
 	// write to vram
-	pVram[uVramAddr].b.l = uDataL;
-	StaleTiles(uVramAddr);
+	if (pVram[uVramAddr].b.l != uDataL)
+	{
+		pVram[uVramAddr].b.l = uDataL;
+		VramChanged(uVramAddr);
+	}
 
 	if (m_Regs.vminc[0])
 	{
@@ -145,13 +157,14 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 	}
 
 	// write to vram
-	pVram[uVramAddr].b.h = uDataH;
-	StaleTiles(uVramAddr);
+	if (pVram[uVramAddr].b.h != uDataH)
+	{
+		pVram[uVramAddr].b.h = uDataH;
+		VramChanged(uVramAddr);
+	}
 
 	// increment vram addr
 	m_Regs.vmaddr.w += m_Regs.vminc[1];
-
-	m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 }
 
 
@@ -165,18 +178,24 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nWords)
 	{
 		Uint32 uInc = m_Regs.vminc[1];
 		Uint16 uAddr = m_Regs.vmaddr.w;
+		Bool bChanged = FALSE;
 
 		while (nWords > 0)
 		{
 			Uint32 uVramAddr = uAddr & 0x7FFF;
-			m_VRAM[uVramAddr] = (Uint16)(pData[0] | (pData[1] << 8));
-			StaleTiles(uVramAddr);
+			Uint16 uData = (Uint16)(pData[0] | (pData[1] << 8));
+			if (m_VRAM[uVramAddr] != uData)
+			{
+				m_VRAM[uVramAddr] = uData;
+				StaleTiles(uVramAddr);
+				bChanged = TRUE;
+			}
 			uAddr = (Uint16)(uAddr + uInc);
 			pData += 2;
 			nWords--;
 		}
 		m_Regs.vmaddr.w = uAddr;
-		m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
+		if (bChanged) m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_BGSCR | SNESPPURENDER_UPDATE_VRAM);
 	}
 	else
 	{
@@ -553,7 +572,6 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		m_Regs.cgadsub = uData;
 		break;
 	case 0x2132:	// COLDATA 
-		if ((m_uHacks & SNESHACK_FIXEDCOLOR) && IsDrawing()) break;
 		if (uData & 0x20)
 		{
 			// red
@@ -577,9 +595,9 @@ void SnesPPU::Write8(Uint32 uAddr, Uint8 uData)
 		break;
 
 	case 0x2133:	// SETINI (screen mode)
-		if (m_Regs.setini != (uData & ~SNESPPU_SETINI_HALFM7))
+		if (m_Regs.setini != uData)
 			m_pRender->SetUpdateFlags(SNESPPURENDER_UPDATE_OBJ | SNESPPURENDER_UPDATE_BGSCR);
-		m_Regs.setini = uData & ~SNESPPU_SETINI_HALFM7;
+		m_Regs.setini = uData;
 		break;
 
 	case 0x2134:
@@ -689,7 +707,7 @@ Bool SnesPPU::EnqueueWrite(Uint32 uLine, Uint32 uAddr, Uint8 uData)
 void SnesPPU::RenderLineHacked()
 {
 	Uint8 w12sel = m_Regs.w12sel, w34sel = m_Regs.w34sel, wobjsel = m_Regs.wobjsel, tmw = m_Regs.tmw, tsw = m_Regs.tsw;
-	Uint8 cgadsub = m_Regs.cgadsub, cgwsel = m_Regs.cgwsel, tm = m_Regs.tm, setini = m_Regs.setini;
+	Uint8 cgadsub = m_Regs.cgadsub, cgwsel = m_Regs.cgwsel, tm = m_Regs.tm;
 
 	if (m_uHacks & SNESHACK_WINDOWS)
 	{
@@ -710,7 +728,6 @@ void SnesPPU::RenderLineHacked()
 		m_Regs.cgadsub = 0;
 		m_Regs.cgwsel &= 1;
 	}
-	if (m_uHacks & SNESHACK_MODE7) m_Regs.setini |= SNESPPU_SETINI_HALFM7;
 
 	m_pRender->RenderLine(m_uLine);
 
@@ -722,7 +739,6 @@ void SnesPPU::RenderLineHacked()
 	m_Regs.cgadsub = cgadsub;
 	m_Regs.cgwsel  = cgwsel;
 	m_Regs.tm      = tm;
-	m_Regs.setini  = setini;
 }
 
 void SnesPPU::Sync(Uint32 uLine)
