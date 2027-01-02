@@ -1,6 +1,6 @@
 //
-// PSP sound: a ring buffer filled by the emulator at 32 kHz (the SNES output rate)
-// and played by a thread.
+// PSP sound: a ring buffer filled by the emulator and played by a thread on a
+// 32 kHz hardware channel (the SNES output rate, so no resampling is needed).
 //
 
 #ifndef _PSPSOUND_H

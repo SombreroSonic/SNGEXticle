@@ -1,46 +1,10 @@
 #include <stdio.h>
 #include "../psp/pspsoundqueue.h"
-#include "../psp/pspresample.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed at line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
-// a ramp on the left and its negative on the right, block after block
-struct RampT
-{
-	Int32 next, blocks;
-	void operator()(Uint32 *block)
-	{
-		for (int i = 0; i < 64; ++i, ++next) block[i] = (Uint16)(next * 4) | ((Uint32)(Uint16)(-next * 4) << 16);
-		blocks++;
-	}
-};
-
-static int TestResampler()
-{
-	static PspResampler<64> r;
-	static Uint32 out[4410];
-	RampT ramp = {0, 0};
-	Int32 prev = 0;
-	r.Reset();
-	// uneven output sizes: the phase must carry over between calls
-	for (Uint32 n = 0, size = 1; n < 4410; n += size, size = size % 700 + 97)
-		r.Render(out + n, size < 4410 - n ? size : 4410 - n, ramp);
-	// 4410 output frames use 3200 source frames (50 blocks)
-	CHECK(ramp.blocks == 50);
-	for (int i = 3; i < 4410; ++i)
-	{
-		Int32 l = (Int16)out[i], rr = (Int16)(out[i] >> 16);
-		// output i lies at source position i*320/441, minus the two frames of delay
-		Int32 expect = (Int32)((long long)i * 1280 / 441) - 8;
-		CHECK(l >= expect - 2 && l <= expect + 2 && l + rr >= -1 && l + rr <= 1 && l >= prev);
-		prev = l;
-	}
-	return 0;
-}
-
 int main()
 {
-	if (TestResampler()) return 1;
 	static PspSoundQueue q;
 	static Int16 left[PspSoundQueue::Capacity], right[PspSoundQueue::Capacity];
 	Uint32 out[PspSoundQueue::Chunk];
@@ -98,6 +62,6 @@ int main()
 	q.Push(right, right, q.Prime);
 	q.Render(out, true);
 	CHECK((Int16)out[0] == right[0] && (Int16)(out[0] >> 16) == right[0]);
-	puts("PSP prefill, stereo, starvation, re-prime, overflow, wrap and flush and resampling passed");
+	puts("PSP prefill, stereo, starvation, re-prime, overflow, wrap and flush passed");
 	return 0;
 }

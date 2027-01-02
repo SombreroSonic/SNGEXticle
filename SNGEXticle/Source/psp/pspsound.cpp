@@ -1,8 +1,6 @@
 //
-// PSP sound: a ring buffer filled by the emulator and played by a thread on an
-// ordinary hardware channel. Those play at 44.1 kHz, so the thread resamples from
-// the 32 kHz of the emulator. (The SRC channel, which takes 32 kHz directly, was
-// silent on a real console.)
+// PSP sound: a ring buffer filled by the emulator and played by a thread on a
+// 32 kHz hardware channel (the SNES output rate, so no resampling is needed).
 //
 
 #include <string.h>
@@ -12,17 +10,15 @@
 #include "pspmenusfx.h"
 
 #include "pspsoundqueue.h"
-#include "pspresample.h"
 
-#define CHUNK_FRAMES	PspSoundQueue::Chunk
-#define OUTPUT_FRAMES	512		// per hardware output (a multiple of 64), ~12ms
+#define CHUNK_FRAMES PspSoundQueue::Chunk
 
 static PspSoundQueue _Queue;
 static volatile Bool _bRunning, _bEnabled = TRUE;
 static volatile Int32 _iSfxPos = -1;
 static Int16 _MenuSfx[PSP_MENUSFX_FRAMES];
 static SceUID _ThreadId = -1;
-static int _iChannel = -1;
+static Bool _bHaveChannel;
 
 static inline Int16 _Clamp16(Int32 iVal)
 {
@@ -31,11 +27,14 @@ static inline Int16 _Clamp16(Int32 iVal)
 	return (Int16)iVal;
 }
 
-// one block at 32 kHz: the queued samples and the menu click
-struct SourceT
+static int _SoundThread(SceSize args, void *argp)
 {
-	void operator()(Uint32 *pOut)
+	static Uint32 _ALIGN(64) Chunk[2][CHUNK_FRAMES];
+	int iBuffer = 0;
+
+	while (_bRunning)
 	{
+		Uint32 *pOut = Chunk[iBuffer];
 		Uint32 i;
 		_Queue.Render(pOut, _bEnabled);
 
@@ -54,24 +53,9 @@ struct SourceT
 			// only commit if PspSoundPlayMenuSfx() didn't restart us mid-chunk
 			if (_iSfxPos == iSfxStart) _iSfxPos = (iSfx < PSP_MENUSFX_FRAMES) ? iSfx : -1;
 		}
-	}
-};
-
-static PspResampler<CHUNK_FRAMES> _Resampler;
-
-static int _SoundThread(SceSize args, void *argp)
-{
-	static Uint32 _ALIGN(64) Chunk[2][OUTPUT_FRAMES];
-	SourceT Source;
-	int iBuffer = 0;
-
-	while (_bRunning)
-	{
-		Uint32 *pOut = Chunk[iBuffer];
-		_Resampler.Render(pOut, OUTPUT_FRAMES, Source);
 
 		sceKernelDcacheWritebackRange(pOut, sizeof(Chunk[0]));
-		if (sceAudioOutputPannedBlocking(_iChannel, PSP_AUDIO_VOLUME_MAX, PSP_AUDIO_VOLUME_MAX, pOut) < 0)
+		if (sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, pOut) < 0)
 		{
 			// A failed blocking call may return immediately. Never starve the emulator.
 			sceKernelDelayThread(16000);
@@ -88,9 +72,8 @@ Bool PspSoundInit()
 	_iSfxPos = -1;
 	PspMenuSfxBuild(_MenuSfx);
 	_bEnabled = FALSE;
-	_Resampler.Reset();
-	_iChannel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, OUTPUT_FRAMES, PSP_AUDIO_FORMAT_STEREO);
-	if (_iChannel < 0) return FALSE;
+	_bHaveChannel = sceAudioSRCChReserve(CHUNK_FRAMES, PSPSOUND_RATE, 2) >= 0;
+	if (!_bHaveChannel) return FALSE;
 
 	_bRunning = TRUE;
 	// higher priority than the emulation thread (lower number) so output never starves
@@ -99,8 +82,8 @@ Bool PspSoundInit()
 	_bRunning = FALSE;
 	if (_ThreadId >= 0) sceKernelDeleteThread(_ThreadId);
 	_ThreadId = -1;
-	sceAudioChRelease(_iChannel);
-	_iChannel = -1;
+	sceAudioSRCChRelease();
+	_bHaveChannel = FALSE;
 	return FALSE;
 }
 
@@ -113,11 +96,11 @@ void PspSoundShutdown()
 		sceKernelDeleteThread(_ThreadId);
 		_ThreadId = -1;
 	}
-	if (_iChannel >= 0)
+	if (_bHaveChannel)
 	{
 		sceKernelDelayThread(50000);	// let the last chunk finish playing
-		sceAudioChRelease(_iChannel);
-		_iChannel = -1;
+		sceAudioSRCChRelease();
+		_bHaveChannel = FALSE;
 	}
 }
 
@@ -133,13 +116,13 @@ void PspSoundFlush()
 
 void PspSoundSetEnabled(Bool bEnabled)
 {
-	_bEnabled = bEnabled && _iChannel >= 0;
+	_bEnabled = bEnabled && _bHaveChannel;
 	if (!_bEnabled) _Queue.Flush();
 }
 
 void PspSoundPlayMenuSfx()
 {
-	if (_iChannel < 0) return;
+	if (!_bHaveChannel) return;
 	_iSfxPos = 0;
 }
 
