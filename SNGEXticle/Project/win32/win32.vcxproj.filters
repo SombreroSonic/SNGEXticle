@@ -80,9 +80,6 @@
     <ClCompile Include="..\..\Source\common\sncpu_fast.c">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Source\common\snhackfile.cpp">
-      <Filter>Source Files\Snes</Filter>
-    </ClCompile>
     <ClCompile Include="..\..\Source\common\emuoptions.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
@@ -248,9 +245,6 @@
       <Filter>Source Files\Snes\SPC700</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\snspc_c.h">
-      <Filter>Source Files\Snes\SPC700</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Source\common\snhackfile.h">
       <Filter>Source Files\Snes\SPC700</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\emuoptions.h">

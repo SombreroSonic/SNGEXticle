@@ -50,17 +50,8 @@ enum SnesHackE
 {
 	SNESHACK_IDLE       = 0x0001,	// skip passes of wait loops of the cpu and the sa-1 (exact)
 	SNESHACK_GSUIDLE    = 0x0002,	// skip passes of loops that wait for the super fx (exact)
-	SNESHACK_COARSESYNC = 0x0004,	// let the chips run for longer before they are brought up to date
-	SNESHACK_PATCHES    = 0x0010,	// the rom has wait loop markers from a patch file (snhackfile.h)
-	SNESHACK_PATCHESALL = 0x0020,	// ... and all of its other patches
-	SNESHACK_GSUBATCH   = 0x0040,	// run the super fx to the end of its program at once
 
-	// picture
-	SNESHACK_WINDOWS    = 0x0400,	// no windows
-	SNESHACK_COLORMATH  = 0x0800,	// no colour math
-
-	SNESHACK_PICTURE    = 0x0C00,
-	SNESHACK_ALL        = 0x0C77,	// (the bits in between were used once: settings may still have them)
+	SNESHACK_ALL        = 0x0003,	// (other bits were used once: settings may still have them)
 	SNESHACK_DEFAULT    = SNESHACK_GSUIDLE
 };
 
@@ -148,18 +139,11 @@ private:
 	SNSa1		m_Sa1;
 
 	Uint32		m_uHacks;			// SnesHackE
-	Int32		m_nSpcSync;			// the sound cpu and the coprocessor are not brought up to date
-	Int32		m_nCoprocSync;		// for less than this many cycles
 
 	// super fx wait loop skipping (see SkipGsuWait; not saved, reset every frame)
 	Uint32		m_uGsuWaitPC;		// pc of the last SFR read
 	Int32		m_iGsuWaitTime;		// frame cycle of that read
 	Int32		m_iGsuWaitPeriod;	// cycles between the last two reads from that pc
-
-	// with SNESHACK_GSUBATCH (not part of the state)
-	Bool		m_bGsuPending;		// the super fx has stopped, but at a time that the cpu has not reached
-	Int32		m_iGsuStop;			// frame cycle of the last read that still sees it running
-	Int32		m_nFrameCycles;		// length of this frame
 
 	// loops that wait for the SA-1, with SNESHACK_IDLE (not part of the state)
 	enum {SA1WAITREADS = 4};
@@ -235,9 +219,7 @@ private:
 	void	SyncSPC(Int32 uExtra = 0);
 	void	SyncPPU();
 	void	SyncCoproc();
-	void	SyncCoprocRead();
 	void	SkipGsuWait();
-	void	RunGsuBatch(Int32 iEnd);
 	Bool	IsGsuWaitLoop(Uint32 uPC);
 	Uint8	ReadSa1Wait(Uint32 uAddr, Uint8 uData);
 	Bool	ReplaySa1Wait(Uint32 uAddr, Uint8 *puData);

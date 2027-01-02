@@ -17,7 +17,7 @@ Compared with SNESticle, SNGEXticle adds:
 - a portable CMake build with an SDL2 frontend, and a headless runner for testing and benchmarking;
 - a PSP port that runs the sound mixer and the colour math on the PSP's second CPU, the Media Engine;
 - a [PS2 port](#ps2-build);
-- optional [speed hacks](#emulator-settings-and-speed-hacks), each with a note on what it can break;
+- optional [idle-loop skips](#emulator-settings-and-speed-hacks), which do not change what a game does;
 - the original [Game Boy](#game-boy), the [Super Game Boy](#super-game-boy) and the
   [Game Boy Color](#game-boy-color).
 
@@ -74,7 +74,7 @@ PSP build uses. `--softreset N` presses the reset button before frame N; `--save
 
 `--rawcolors` writes screenshots with the console's own 5-bit colours, without the TV colour
 calibration, for comparison with reference pictures. `--hacks LIST` turns on
-[speed hacks](#emulator-settings-and-speed-hacks), and `--hackfile FILE` names the patch file for them.
+[speed hacks](#emulator-settings-and-speed-hacks).
 
 ### Results with SNES test ROMs
 
@@ -355,62 +355,47 @@ not use the vector units, so expect frame skipping, above all in Super FX and SA
 
 ## Emulator settings and speed hacks
 
-The menus of the PSP and the PS2 have a page for each console under "Emulator settings". The menu shows for every option
-what it does and what it can break. All speed hacks are off at first, except "GSU idle-loop skip", which was always part of
-the emulator and does not change what games do. "Restore defaults" goes back to that. Save states are the same with and without them.
+The menus of the PSP and the PS2 have a page for each console under "Emulator settings". The speed hacks there skip loops
+in which a game only waits. The picture and the sound are the same with and without them, and so are save states. "GSU
+idle-loop skip" is on at first, the others are off. "Restore defaults" goes back to that.
 
-`snheadless` and `BENCH.TXT` take the names in the second column: `--hacks gsuidle,idle,patches`. `patches+` is
-the speed hack file's "All", and `all` turns on everything.
+`snheadless` and `BENCH.TXT` take the names in the second column: `--hacks gsuidle,idle`. `all` turns on everything,
+`none` nothing.
 
-| SNES | `--hacks` | What it does | What it can break |
+| Console | `--hacks` | Option | What it does |
 |---|---|---|---|
-| CPU idle-loop skip | `idle` | skips the rest of a loop that only waits for the next interrupt. In SA-1 games both CPUs: also loops in which they wait for each other | nothing known: same picture and sound in all tests |
-| GSU idle-loop skip | `gsuidle` | the same for the loop that waits for the Super FX | nothing known |
-| GSU batch execution | `gsubatch` | the Super FX runs its whole program at once, not in pieces between the steps of the CPU. The CPU still sees it stop at the right time | torn or flickering pictures, or hangs, in a game whose CPU uses the chip's RAM while it runs. Star Fox and Yoshi's Island stayed the same in all tests |
-| Coarse-grain sync | `coarse` | the sound CPU, Super FX and SA-1 run in longer stretches | loading sound takes a different time, music can stutter, games can hang |
-| Speed hack file | `patches` | patches from `snesadvance.dat`: marked wait loops (Safe), or everything (All) | black screens, hangs, missing sound. With All, Star Fox and F-Zero do not start |
-| Ignore windows | `windows` | nothing is cut out by the windows | round fades, spotlights, text boxes |
-| Ignore add/sub | `colormath` | no transparency | fog, water, shadows; black skies |
+| SNES | `idle` | CPU idle-loop skip | skips the rest of a loop that only waits for the next interrupt. In SA-1 games both CPUs: also loops in which they wait for each other |
+| SNES | `gsuidle` | GSU idle-loop skip | the same for the loop in which the CPU waits for the Super FX |
+| Game Boy (and Color) | `idle` | CPU idle-loop skip | as for the SNES |
 
-| Game Boy (and Color) | `--hacks` | What it does | What it can break |
-|---|---|---|---|
-| CPU idle-loop skip | `idle` | as for the SNES | nothing known |
-| Skip inaudible tones | `tones` | tones above 14 kHz are not computed | very high effects; a pause in the music may click |
-| No double speed (Color only) | `single` | the CPU stays at normal speed | games that use double speed slow down |
+None of them is known to break a game: picture and sound are the same in all tests. Turn them off first if a game hangs.
 
-**The speed hack file.** `snesadvance.dat` is a text file with patches for several hundred games that other SNES emulators for
-handhelds use. It does not come with SNGEXticle; put it next to `EBOOT.PBP` or the ELF. A game is found by its CRC32, and the
-menu shows how many patches there are for it. Patches that do not fit the ROM are left out. The ROM file is never changed.
+The PSP build in PPSSPP (without the Media Engine), each game for its first 900 frames, in fps:
 
-The PSP build in PPSSPP, each game for its first 900 frames, in fps:
+| Game | Default | With CPU idle-loop skip |
+|---|---|---|
+| Super Mario Kart | 101 | 109 |
+| Zelda: A Link to the Past | 159 | 162 |
+| Final Fantasy III | 109 | 112 |
+| Super Mario World | 91 | 96 |
+| Star Fox | 82 | 82 |
+| Super Mario RPG | 93 | 103 |
+| ActRaiser | 116 | 132 |
+| EarthBound | 140 | 156 |
+| F-Zero | 113 | 123 |
+| Yoshi's Island | 117 | 124 |
 
-| Game | No hacks | CPU idle | Coarse sync | Hack file (Safe) |
-|---|---|---|---|---|
-| Super Mario Kart | 111 | 122 | 116 | 134 |
-| Zelda: A Link to the Past | 195 | 199 | 209 | 200 |
-| Final Fantasy III | 119 | 123 | 132 | 132 |
-| Super Mario World | 119 | 128 | 125 | 138 |
-| Star Fox | 84 | 84 | 92 | 84 |
-| Super Mario RPG | 98 | 107 | 108 | 115 |
-| ActRaiser | 131 | 151 | 132 | 144 |
-| EarthBound | 166 | 188 | 177 | 215 |
-| F-Zero | 131 | 145 | 139 | 131 |
-| Yoshi's Island | 129 | 137 | 136 | 152 |
-
-The picture hacks only help games that use the feature (ignoring windows: Super Mario World from 119 to 159 fps);
-elsewhere they cost about half a percent. In Game Boy games the idle-loop skip is worth up to 12 %
-(Tetris) and costs 1 to 2 % in games without such loops. Skipping inaudible tones takes Frogger from 180 to 309 fps.
-"No double speed" has not been tried with a game that uses double speed.
-
-GSU batch execution makes Star Fox about 5 % faster (77 to 81 fps over 1500 frames in PPSSPP) and Yoshi's Island about 1 %.
+In Game Boy games the idle-loop skip is worth up to 12 % (Tetris) and costs 1 to 2 % in games without such loops.
 The SA-1 also runs in batches, as part of "CPU idle-loop skip": while the main CPU waits for it, it goes on without a stop at
 each of the main CPU's reads, as long as those would read the same. That gives less than 1 % and changes nothing in the games.
 
 Decoding tiles lazily is not an option but always on: a tile is decoded when it is first drawn, and again only when a write
 has really changed it. In the games above 98 to 100 % of what is decoded is also drawn.
 
-Hacks that were tried and taken out again, since they gained too little for what they broke: cached ROM/RAM pointers,
-ignoring palette and fixed colour writes, mode 7 at half the resolution, and a coarser display sync for the Game Boy.
+Hacks that were tried and taken out again, since they broke games or gained too little for what they broke: running the
+Super FX ahead of the CPU, longer stretches between the CPU and the other chips, a file of patches for single games,
+ignoring windows or colour math, cached ROM/RAM pointers, ignoring palette and fixed colour writes, mode 7 at half the
+resolution, and for the Game Boy a coarser display sync, skipped high tones and no double speed.
 
 ## Game Boy
 
@@ -526,12 +511,23 @@ Of the commercial games only Pokemon Yellow has been tested in colour. Test ROMs
 
 The coprocessor implementations are original code written from public hardware documentation.
 
-Super FX games start the GSU and then spin on its status register until it stops. Once the CPU has
-made two identical passes through such a loop, the passes left in the current slice are skipped:
-the GSU is run forward, and the CPU clock moves on by whole passes to the first read that would see
-the GSU stopped. The CPU reads the same values at the same times as without skipping, so the output
-is unchanged; on the PSP this, together with a cheaper instruction fetch and less work per GSU
-instruction, takes Star Fox from 54 to 65 fps.
+**The Super FX core** is an interpreter:
+
+- The prefixes (ALT1, ALT2, ALT3 and WITH) select one of eight opcode tables, so every variant of an instruction has its
+  own code and none of them tests the prefixes while it runs.
+- Registers and flags are held in the host's registers. With GCC and Clang the instructions jump to each other directly
+  (computed goto); other compilers use a `switch`.
+- Code is read through a pointer to the current 16-byte line. The memory map is only consulted when execution leaves it.
+- PLOT collects a row of eight pixels in two words and writes it to the RAM in one go, in all colour depths. Where a row is
+  in memory comes from two tables that are rebuilt when the screen's size or depth changes.
+
+The chip runs in stretches of up to a scanline, and is brought up to date before the CPU touches it. There is no
+recompiler.
+
+Super FX games start the GSU and then spin on its status register until it stops. Once the CPU has made two identical
+passes through such a loop, the passes left in the current slice are skipped: the GSU is run forward, and the CPU clock
+moves on by whole passes to the first read that would see the GSU stopped. The CPU reads the same values at the same times
+as without skipping, so the output is unchanged.
 
 ## MSU-1
 

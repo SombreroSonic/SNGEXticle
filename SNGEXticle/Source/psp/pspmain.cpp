@@ -50,7 +50,6 @@
 #include "snrom.h"
 #include "snppucolor.h"
 #include "emuoptions.h"
-#include "snhackfile.h"
 #include "gb.h"
 #include "gbrom.h"
 extern "C" {
@@ -691,25 +690,6 @@ static const SNMsu1FileOpsT _PspMsu1Ops =
 // speed hacks
 //
 
-static SNHackFile _HackFile;
-static Bool _bHackFileRead;			// _HackFile is for the loaded game
-static const char *_pHackFileError;
-
-// reads the patches for the loaded game once they are needed
-static void _ReadHackFile()
-{
-	Uint32 nBytes = 0;
-	Uint8 *pText;
-
-	if (_bHackFileRead) return;
-	_bHackFileRead  = TRUE;
-	_pHackFileError = NULL;
-	pText = _LoadFile((_AppDir + "snesadvance.dat").c_str(), &nBytes);
-	if (!pText) _pHackFileError = "snesadvance.dat not found";
-	else if (!_HackFile.Load((const Char *)pText, nBytes, _Rom.GetData(), _Rom.GetBytes())) _pHackFileError = "No patches for this game";
-	free(pText);
-}
-
 // gives the loaded game its set of speed hacks
 static void _SetHacks(const Uint32 *puHacks)
 {
@@ -719,17 +699,7 @@ static void _SetHacks(const Uint32 *puHacks)
 		_Snes.SetHacks(SNESHACK_DEFAULT);		// (the Super Game Boy's SNES has none)
 	} else
 	{
-		Uint32 uHacks = puHacks[EMUOPTIONPAGE_SNES];
-		SNHackFileLevelE eLevel = (uHacks & SNESHACK_PATCHESALL) ? SNHACKFILE_ALL : (uHacks & SNESHACK_PATCHES) ? SNHACKFILE_SAFE : SNHACKFILE_OFF;
-
-		if (eLevel != SNHACKFILE_OFF) _ReadHackFile();
-		if (_bHackFileRead)
-		{
-			_HackFile.Apply(_Rom.GetData(), eLevel);
-			sceKernelDcacheWritebackAll();
-		}
-		if (!_HackFile.GetMarkers()) uHacks &= ~(SNESHACK_PATCHES | SNESHACK_PATCHESALL);	// (the plain cpu core will do)
-		_Snes.SetHacks(uHacks);
+		_Snes.SetHacks(puHacks[EMUOPTIONPAGE_SNES]);
 	}
 }
 
@@ -830,8 +800,6 @@ static Bool _LoadRom(const std::string &Path, GbModelE eModel, std::string *pErr
 	CMemFileIO FileIO;
 	FileIO.Open(pData, nBytes);
 	Bool bGb = GbRom::IsGbFileName(pRomName) || GbRom::IsGbRom(pData, nBytes);
-	_HackFile.Clear();			// (it is for the rom that is replaced now)
-	_bHackFileRead = FALSE;
 	if ((bGb ? _GbRom.LoadRom(&FileIO) : _Rom.LoadRom(&FileIO)) != Emu::Rom::LOADERROR_NONE)
 	{
 		free(pData);
@@ -2089,11 +2057,6 @@ static void _RunEmulatorSettings()
 
 		const EmuOptionT *pOption = (iItem >= CORE_HACK) ? EmuOptionGet(iItem - CORE_HACK) : NULL;
 		snprintf(Status, sizeof(Status), "Emulator settings");
-		if (pOption && pOption->uPage == EMUOPTIONPAGE_SNES && (pOption->uMask & SNESHACK_PATCHES) && _bRomLoaded && !_bGb && (_Settings.uHacks[iPage] & pOption->uMask))
-		{
-			if (_pHackFileError) snprintf(Status, sizeof(Status), "%s", _pHackFileError);
-			else snprintf(Status, sizeof(Status), "File: %d loops, %d other patches", (int)_HackFile.GetMarkers(), (int)_HackFile.GetOthers());
-		}
 
 		Int32 iTx = 0, iTy = 0, iTw = 0, iTh = 0;
 		_BeginMenuFrame(TRUE, &iTx, &iTy, &iTw, &iTh);
@@ -2140,7 +2103,7 @@ static void _RunEmulatorSettings()
 		if (iItem == CORE_MEDIAENGINE && _pNoMe) pRisk = _pNoMe;
 		if (*pRisk)
 		{
-			PspVideoText(280, iY, COLOR_TITLE, pOption && !pOption->bExact ? "Can break:" : "Side effects:");
+			PspVideoText(280, iY, COLOR_TITLE, "Side effects:");
 			_DrawWrapped(280, iY + 10, 182, COLOR_TEXT, pRisk);
 		}
 		PspVideoFillRect(278, 130, 182, 1, COLOR_DIVIDER);

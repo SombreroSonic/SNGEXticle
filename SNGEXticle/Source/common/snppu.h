@@ -199,8 +199,6 @@ public:
 	void                    EndFrame();
 	void                    SetPPURender(ISnesPPURender *pPPURender)    {m_pRender=pPPURender;}
 
-	// speed hacks: the SNESHACK_PICTURE bits of SnesHackE
-	void                    SetHacks(Uint32 uHacks);
 
 	const SnesPPURegsT *    GetRegs() const                             {return &m_Regs;}
 	SnesOAMT *              GetOAM()                                    {return &m_OAM;}
@@ -241,8 +239,6 @@ private:
 
     Uint32			        m_uLine;
     Bool                    m_bVBlank;
-    Uint32			        m_uHacks;
-    Bool                    m_bWindowsOff;      // this frame's windows were computed without the registers
 
     SnesPPURegsT	        m_Regs;
     SnesColor16T	        m_CGRAM[SNESPPU_CGRAM_NUM] _ALIGN(16);			// 16-bit palette
@@ -257,7 +253,6 @@ private:
 #endif
 
     void                    VramChanged(Uint32 uVramAddr);
-    void                    RenderLineHacked();
     void                    UpdateMatMul();
     void                    UpdateFirstOBJ();
     void                    WriteBGHOFS(SnesReg16T *pReg, Uint8 uData);

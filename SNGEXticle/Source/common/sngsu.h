@@ -32,10 +32,6 @@ public:
 
 	Bool	IsRunning() const {return m_bGo;}
 
-	// for a caller that has run it to its STOP ahead of time: until then
-	Uint8	ReadIOBusy(Uint32 uAddr);
-	void	ClearIRQ() {m_bIRQ = FALSE;}
-
 	// after a Run call in which the GSU stopped: how many of that call's master
 	// cycles must pass before a read of SFR sees it stopped (a read at offset x
 	// from the start of the call sees GO clear exactly when x > this value)
@@ -50,51 +46,17 @@ private:
 	Uint16	ReadRamWord(Uint32 uAddr) {return (Uint16)(ReadRam(uAddr) | (ReadRam(uAddr ^ 1) << 8));}
 	void	WriteRamWord(Uint32 uAddr, Uint16 uData) {WriteRam(uAddr, (Uint8)uData); WriteRam(uAddr ^ 1, (Uint8)(uData >> 8));}
 
-	// instruction fetch: a code cache hit or a read from the program bank outside
-	// the cache is inlined, everything else goes to FetchByteSlow
-#if defined(__GNUC__)
-	__attribute__((always_inline)) inline
-#endif
-	Uint8	FetchByte()
-	{
-		Uint16 uAddr = m_R[15];
-		Uint32 uIndex = uAddr & (SNGSU_CACHE_SIZE - 1);
-		if ((Uint16)(uAddr - m_uCBR) < SNGSU_CACHE_SIZE)
-		{
-			if (m_uCacheValid & (1u << (uIndex >> 4)))
-			{
-				m_R[15] = (Uint16)(uAddr + 1);
-				m_nCycles += 1;
-				return m_Cache[uIndex];
-			}
-		} else
-		if (m_pFetch)
-		{
-			m_R[15] = (Uint16)(uAddr + 1);
-			m_nCycles += m_nMemCycles;
-			return m_pFetch[uAddr & m_uFetchMask];
-		}
-		return FetchByteSlow();
-	}
-	Uint8	FetchByteSlow();
+	// instruction fetch
+	Uint32	FetchLine(Uint32 uAddr);
 	void	UpdateFetch();
-	void	UpdatePlot();
-	void	FetchPipe();
 	void	Start();
-	void	Stop();
 	void	FlushCache(Uint16 uBase);
 
-	// execution
-	void	Step();
-	void	SetReg(Uint32 iReg, Uint16 uValue);
-	void	SetSZ(Uint16 uValue);
-	void	EndOp();
-
 	// bitmap
-	Uint32	PixelRowAddr(Uint32 x, Uint32 y, Uint32 *pBpp);
-	void	Plot();
+	void	UpdatePlot();
+	void	FlushPlot(Uint32 uAddr, Uint32 uLow, Uint32 uHigh, Uint32 uMask);
 	Uint8	ReadPixel();
-	void	SetColor(Uint8 uData);
+	void	SetColor(Uint32 uData);
 
 	// registers
 	Uint16	m_R[16];
@@ -141,8 +103,13 @@ private:
 	Uint32		m_uPlotBase;
 	Uint32		m_uPlotBpp;		// 2, 4 or 8
 	Uint32		m_uPlotHeight;	// 0..3
+	Uint32		m_PlotX[32], m_PlotY[256];	// see UpdatePlot
 
-	Int32		m_nStopCycles;	// m_nCycles when STOP ran (within the current Run call)
+	// the code line that FetchLine found
+	const Uint8	*m_pLine;
+	Uint32		m_uLine;		// its address
+	Int32		m_nLineCost;	// gsu cycles per byte from it
+
 	Int32		m_iStopOffset;	// see GetStopOffset
 };
 

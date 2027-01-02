@@ -18,8 +18,7 @@ enum EmuOptionPageE
 struct EmuOptionT
 {
 	Uint8		uPage;			// EmuOptionPageE
-	Bool		bExact;			// it does not change what the game does
-	Uint32		uMask;			// bits of SnesHackE or GbHackE. With two: off, the first, both
+	Uint32		uMask;			// a bit of SnesHackE or GbHackE
 	const Char	*pArg;			// for command lines and lists
 	const Char	*pName;
 	const Char	*pWhat;			// what it does
@@ -36,7 +35,7 @@ Uint32				EmuOptionGetDefault(Int32 iPage);
 const Char			*EmuOptionGetValue(const EmuOptionT *pOption, Uint32 uHacks);
 Uint32				EmuOptionStep(const EmuOptionT *pOption, Uint32 uHacks, Int32 iStep);
 
-// "idle,coarse,patches+,..." (+: the highest value), "all", "none" or a number. Returns FALSE if a name is unknown
+// "idle,gsuidle", "all", "none" or a number. Returns FALSE if a name is unknown
 Bool				EmuOptionParse(Int32 iPage, const Char *pText, Uint32 *puHacks);
 
 #endif

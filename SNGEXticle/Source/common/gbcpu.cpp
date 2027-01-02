@@ -157,10 +157,10 @@ static inline Bool _IsSteady(Uint32 uAddr)
 
 void GbSystem::Execute()
 {
-	if (m_uHacks & (GBHACK_IDLE | GBHACK_SINGLE)) ExecuteCpu<TRUE>(); else ExecuteCpu<FALSE>();
+	if (m_uHacks & GBHACK_IDLE) ExecuteCpu<TRUE>(); else ExecuteCpu<FALSE>();
 }
 
-// FAST: with GBHACK_IDLE and GBHACK_SINGLE
+// FAST: with GBHACK_IDLE
 template <Bool FAST> void GbSystem::ExecuteCpu()
 {
 	GbStateT &S = m_State;
@@ -168,9 +168,8 @@ template <Bool FAST> void GbSystem::ExecuteCpu()
 	Uint32 uSP = S.Cpu.SP, uPC = S.Cpu.PC;
 	Uint32 uZero, uSub, uHalf, uCarry;
 	Uint32 uOp;
-	Bool bSingle = FAST && (m_uHacks & GBHACK_SINGLE);
-	Bool bIdle = FAST && (m_uHacks & GBHACK_IDLE);
-	Int32 iCycle = bSingle ? GB_MCYCLE : m_iCycle;		// a machine cycle; shorter at double speed
+	Bool bIdle = FAST;
+	Int32 iCycle = m_iCycle;		// a machine cycle; shorter at double speed
 	Uint32 uIdlePC = ~0u, uIdleRegs = 0, uIdleRegs2 = 0, uIdleFlags = 0;
 	Int32 iIdleTime = 0, iIdleEvent = 0;
 
@@ -450,7 +449,7 @@ template <Bool FAST> void GbSystem::ExecuteCpu()
 				{
 					// the byte behind it is only skipped if the cpu stops for the change, which
 					// may last into the next frame
-					iCycle = bSingle ? GB_MCYCLE : m_iCycle;
+					iCycle = m_iCycle;
 					if (!(S.uIF & S.uIE)) uPC = CgbPause() ? (uPC + 1) & 0xFFFF : (uPC - 1) & 0xFFFF;
 					break;
 				}

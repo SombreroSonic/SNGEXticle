@@ -1174,31 +1174,6 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 			// WDM: two-byte no-op
 			Uint32 uDestBank;
 			SNCPU_FETCH8(uDestBank);
-#if SNCPU_FAST
-			if (pCpu->uHacks & SNCPUHACK_WDM)
-			{
-				// $42 $XY: the branch with opcode $X0 and displacement $FY, at the end of a wait loop.
-				// If it goes back there is nothing to do until the end of this slice
-				Bool bTaken = FALSE;
-				switch (uDestBank >> 4)
-				{
-				case 0x1: bTaken = !(fN & 0x8000); break;
-				case 0x3: bTaken = (fN & 0x8000) != 0; break;
-				case 0x5: bTaken = !(R_P & SNCPU_FLAG_V); break;
-				case 0x7: bTaken = (R_P & SNCPU_FLAG_V) != 0; break;
-				case 0x8: bTaken = TRUE; break;
-				case 0x9: bTaken = fC == 0; break;
-				case 0xB: bTaken = fC != 0; break;
-				case 0xD: bTaken = (fZ & 0xFFFF) != 0; break;
-				case 0xF: bTaken = !(fZ & 0xFFFF); break;
-				}
-				if (bTaken)
-				{
-					rPC = (rPC & 0xFF0000u) | ((rPC - 16 + (uDestBank & 15)) & 0xFFFFu);
-					if (nCycles > 0) nCycles = 0;
-				}
-			}
-#endif
 			(void)uDestBank;
 		}
 		SNCPU_SUBCYCLES(2);

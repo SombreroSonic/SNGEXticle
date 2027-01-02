@@ -43,7 +43,6 @@
 #include "snes.h"
 #include "snrom.h"
 #include "emuoptions.h"
-#include "snhackfile.h"
 #include "gb.h"
 #include "gbrom.h"
 #include "snppucolor.h"
@@ -205,14 +204,14 @@ int main(int argc, char **argv)
 	Bool bSerial = FALSE, bRegs = FALSE, bRawColors = FALSE;
 	GbModelE eModel = GBMODEL_GB;
 	int iGbPalette = 0;
-	const char *pHacks = NULL, *pHackFile = NULL;
+	const char *pHacks = NULL;
 	unsigned uPeekAddr = 0, uPeekBytes = 0;
 	Uint32 uUnixTime = 0;
 	int i, iArg = 2;
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--rawcolors] [--hacks LIST] [--hackfile FILE] [--sgb] [--serial] [--regs] [--peek ADDR,BYTES] [--time N]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode] [--softreset N] [--savestate N] [--loadstate N] [--rawcolors] [--hacks LIST] [--sgb] [--serial] [--regs] [--peek ADDR,BYTES] [--time N]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
@@ -234,7 +233,6 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--sgb")) eModel = GBMODEL_SGB;
 		else if (!strcmp(argv[i], "--gbc")) eModel = GBMODEL_GBC;
 		else if (!strcmp(argv[i], "--hacks") && i + 1 < argc) pHacks = argv[++i];
-		else if (!strcmp(argv[i], "--hackfile") && i + 1 < argc) pHackFile = argv[++i];
 		else if (!strcmp(argv[i], "--gbpalette") && i + 1 < argc) iGbPalette = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--peek") && i + 1 < argc)
 		{
@@ -368,16 +366,6 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		if (bGb) Gb.SetHacks(uHacks); else Snes.SetHacks(uHacks);
-	}
-	if (pHackFile && !bGb && (Snes.GetHacks() & (SNESHACK_PATCHES | SNESHACK_PATCHESALL)))
-	{
-		static SNHackFile HackFile;
-		Uint32 nHackBytes = 0;
-		Uint8 *pText = _LoadFile(pHackFile, &nHackBytes);
-		HackFile.Load((const Char *)pText, nHackBytes, Rom.GetData(), Rom.GetBytes());
-		HackFile.Apply(Rom.GetData(), (Snes.GetHacks() & SNESHACK_PATCHESALL) ? SNHACKFILE_ALL : SNHACKFILE_SAFE);
-		printf("hack file: %d wait loops, %d other patches, %d do not fit\n", HackFile.GetMarkers(), HackFile.GetOthers(), HackFile.GetRejected());
-		free(pText);
 	}
 	if (!bGb && Snes.OpenMsu1(pRomFile, ZipEntryName)) printf("msu1: active\n");
 	Gb.SetUnixTime(uUnixTime);		// repeatable runs

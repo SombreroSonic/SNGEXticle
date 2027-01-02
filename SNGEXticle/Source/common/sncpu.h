@@ -23,7 +23,6 @@ enum SNCpuCounterE
 enum SNCpuHackE
 {
 	SNCPUHACK_IDLE = 1,		// skip passes of loops that change nothing
-	SNCPUHACK_WDM  = 4,		// WDM is the branch of a wait loop (see snhackfile.h)
 };
 
 struct SNCpu_t;

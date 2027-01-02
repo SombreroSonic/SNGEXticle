@@ -1,4 +1,3 @@
-
 //
 // Super FX (GSU) coprocessor
 //
@@ -12,6 +11,15 @@
 // takes effect after that fetch. This gives the one-byte delay slot that
 // follows every GSU jump and branch.
 //
+// Interpreter:
+//  - ALT1, ALT2 and the B flag of WITH are not tested by the instructions. They
+//    select one of eight opcode tables, so every variant has its own handler.
+//  - Code is read through a pointer to the current 16-byte line, which is in the
+//    code cache, in rom or in ram. Only leaving the line looks at the memory map.
+//  - PLOT collects the pixels of one 8-pixel tile row in two words (one byte per
+//    bitplane) and writes the row when another one is needed, or something else
+//    is about to use the ram.
+//
 
 #include <string.h>
 #include "types.h"
@@ -21,15 +29,110 @@
 #define SNGSU_MEMCYCLES_SLOW	3
 #define SNGSU_MEMCYCLES_FAST	5
 
-// m_nCycles value that ends the Run loop after STOP
-#define SNGSU_CYCLES_STOPPED	0x40000000
+// no code line and no plot row
+#define SNGSU_NONE				0xFFFFFFFFu
+
+#if defined(__GNUC__)
+#define SNGSU_THREADED		1
+#define SNGSU_LIKELY(x)		__builtin_expect(!!(x), 1)
+#define SNGSU_UNLIKELY(x)	__builtin_expect(!!(x), 0)
+#define SNGSU_NOINLINE		__attribute__((noinline))
+#else
+#define SNGSU_THREADED		0
+#define SNGSU_LIKELY(x)		(x)
+#define SNGSU_UNLIKELY(x)	(x)
+#define SNGSU_NOINLINE		__declspec(noinline)
+#endif
+
+// every instruction variant, in the order of the handlers
+#define SNGSU_OPS(X) \
+	X(STOP) X(NOP) X(CACHE) X(LSR) X(ROL) \
+	X(BRA) X(BGE) X(BLT) X(BNE) X(BEQ) X(BPL) X(BMI) X(BCC) X(BCS) X(BVC) X(BVS) \
+	X(TO) X(MOVE) X(WITH) X(STW) X(STB) X(LOOP) X(ALT1) X(ALT2) X(ALT3) \
+	X(LDW) X(LDB) X(PLOT) X(RPIX) X(SWAP) X(COLOR) X(CMODE) X(NOT) \
+	X(ADD) X(ADC) X(ADDI) X(ADCI) X(SUB) X(SBC) X(SUBI) X(CMP) \
+	X(MERGE) X(AND) X(BIC) X(ANDI) X(BICI) X(MULT) X(UMULT) X(MULTI) X(UMULTI) \
+	X(SBK) X(LINK) X(SEX) X(ASR) X(DIV2) X(ROR) X(JMP) X(LJMP) X(LOB) X(FMULT) X(LMULT) \
+	X(IBT) X(LMS) X(SMS) X(FROM) X(MOVES) X(HIB) X(OR) X(XOR) X(ORI) X(XORI) \
+	X(INC) X(GETC) X(RAMB) X(ROMB) X(DEC) X(GETB) X(GETBH) X(GETBL) X(GETBS) \
+	X(IWT) X(LM) X(SM)
+
+enum
+{
+#define SNGSU_ENUM(_n) GSUOP_##_n,
+	SNGSU_OPS(SNGSU_ENUM)
+#undef SNGSU_ENUM
+	GSUOP_NUM
+};
+
+// opcode tables: state (ALT1 = 1, ALT2 = 2, B = 4) << 8 | opcode
+static Uint8 _GsuOps[8 * 256];
+
+// bit n of a colour to bit 7 of byte n
+static const Uint32 _GsuSpread[16] =
+{
+	0x00000000, 0x00000080, 0x00008000, 0x00008080, 0x00800000, 0x00800080, 0x00808000, 0x00808080,
+	0x80000000, 0x80000080, 0x80008000, 0x80008080, 0x80800000, 0x80800080, 0x80808000, 0x80808080,
+};
+
+static Uint8 _GsuDecode(Uint32 uState, Uint32 uOp)
+{
+	Uint32 n = uOp & 15;
+	Uint32 uAlt = uState & 3;
+	Bool bAlt1 = (uState & 1) != 0;
+	Bool bB = (uState & 4) != 0;
+
+	switch (uOp >> 4)
+	{
+	case 0x0: return (Uint8)(GSUOP_STOP + n);		// STOP, NOP, CACHE, LSR, ROL and the branches
+	case 0x1: return bB ? GSUOP_MOVE : GSUOP_TO;
+	case 0x2: return GSUOP_WITH;
+	case 0x3:
+		if (n < 12) return bAlt1 ? GSUOP_STB : GSUOP_STW;
+		return (Uint8)(GSUOP_LOOP + (n - 12));		// LOOP, ALT1, ALT2, ALT3
+	case 0x4:
+		if (n < 12) return bAlt1 ? GSUOP_LDB : GSUOP_LDW;
+		if (n == 12) return bAlt1 ? GSUOP_RPIX : GSUOP_PLOT;
+		if (n == 13) return GSUOP_SWAP;
+		if (n == 14) return bAlt1 ? GSUOP_CMODE : GSUOP_COLOR;
+		return GSUOP_NOT;
+	case 0x5: return (Uint8)(GSUOP_ADD + uAlt);
+	case 0x6: return (Uint8)(GSUOP_SUB + uAlt);
+	case 0x7: return (Uint8)(n ? GSUOP_AND + uAlt : GSUOP_MERGE);
+	case 0x8: return (Uint8)(GSUOP_MULT + uAlt);
+	case 0x9:
+		if (n == 0) return GSUOP_SBK;
+		if (n <= 4) return GSUOP_LINK;
+		if (n == 5) return GSUOP_SEX;
+		if (n == 6) return bAlt1 ? GSUOP_DIV2 : GSUOP_ASR;
+		if (n == 7) return GSUOP_ROR;
+		if (n <= 13) return bAlt1 ? GSUOP_LJMP : GSUOP_JMP;
+		if (n == 14) return GSUOP_LOB;
+		return bAlt1 ? GSUOP_LMULT : GSUOP_FMULT;
+	case 0xA: return bAlt1 ? GSUOP_LMS : (uAlt & 2) ? GSUOP_SMS : GSUOP_IBT;
+	case 0xB: return bB ? GSUOP_MOVES : GSUOP_FROM;
+	case 0xC: return (Uint8)(n ? GSUOP_OR + uAlt : GSUOP_HIB);
+	case 0xD:
+		if (n < 15) return GSUOP_INC;
+		return (uAlt == 2) ? GSUOP_RAMB : (uAlt == 3) ? GSUOP_ROMB : GSUOP_GETC;
+	case 0xE:
+		if (n < 15) return GSUOP_DEC;
+		return (Uint8)(GSUOP_GETB + uAlt);
+	default:  return bAlt1 ? GSUOP_LM : (uAlt & 2) ? GSUOP_SM : GSUOP_IWT;
+	}
+}
 
 SNGsu::SNGsu()
 {
+	if (_GsuOps[1 << 8] == 0)
+	{
+		for (Uint32 i = 0; i < sizeof(_GsuOps); i++) _GsuOps[i] = _GsuDecode(i >> 8, i & 0xFF);
+	}
 	m_pRom = NULL;
 	m_uRomBytes = 0;
 	m_pRam = NULL;
 	m_uRamMask = 0;
+	m_uPlotBpp = m_uPlotHeight = 0;		// (no tables yet)
 	Reset();
 }
 
@@ -89,8 +192,10 @@ void SNGsu::Reset()
 	m_uCacheValid = 0;
 	m_iBudget = 0;
 	m_nCycles = 0;
-	m_nStopCycles = 0;
 	m_iStopOffset = 0;
+	m_pLine = NULL;
+	m_uLine = SNGSU_NONE;
+	m_nLineCost = 0;
 	UpdateFetch();
 	UpdatePlot();
 }
@@ -108,7 +213,7 @@ Uint8 SNGsu::ReadRom(Uint32 uBank, Uint32 uAddr)
 	if (uBank < 0x40)
 	{
 		// lorom: 32k per bank (the lower half mirrors the upper half)
-		uOffset = ((uBank & 0x3F) << 15) | (uAddr & 0x7FFF);
+		uOffset = (uBank << 15) | (uAddr & 0x7FFF);
 	} else
 	{
 		// hirom: linear 64k banks
@@ -134,7 +239,7 @@ Uint8 SNGsu::ReadBus(Uint32 uBank, Uint32 uAddr)
 }
 
 //
-// instruction fetch (through the code cache)
+// instruction fetch
 //
 
 void SNGsu::FlushCache(Uint16 uBase)
@@ -158,7 +263,7 @@ void SNGsu::UpdateFetch()
 		Uint32 uBase, uSpan;
 		if (uBank < 0x40)
 		{
-			uBase = (uBank & 0x3F) << 15;
+			uBase = uBank << 15;
 			uSpan = 0x8000;
 		} else
 		{
@@ -178,53 +283,49 @@ void SNGsu::UpdateFetch()
 	}
 }
 
-Uint8 SNGsu::FetchByteSlow()
+// fetches the byte at uAddr, which is not in the current line, and makes its
+// line the current one if that has a pointer. Returns the byte and, in the
+// upper bits, the cycles it took
+SNGSU_NOINLINE Uint32 SNGsu::FetchLine(Uint32 uAddr)
 {
-	Uint16 uAddr = m_R[15];
-	Uint8 uData;
-	Uint32 uOffset = (Uint16)(uAddr - m_uCBR);
+	Uint32 uBase = uAddr & 0xFFF0;
 
-	m_R[15] = (Uint16)(uAddr + 1);
-
-	if (uOffset < SNGSU_CACHE_SIZE)
+	m_uLine = SNGSU_NONE;
+	if ((Uint16)(uAddr - m_uCBR) < SNGSU_CACHE_SIZE)
 	{
 		Uint32 uIndex = uAddr & (SNGSU_CACHE_SIZE - 1);
-		Uint32 uLine  = uIndex >> 4;
+		Uint32 uBit = 1u << (uIndex >> 4);
+		Uint32 nCycles = 1;
 
-		if (m_uCacheValid & (1u << uLine))
+		if (!(m_uCacheValid & uBit))
 		{
-			m_nCycles += 1;
-			return m_Cache[uIndex];
-		}
-
-		// load the whole line
-		Uint16 uLineAddr = (Uint16)(uAddr & 0xFFF0);
-		Uint32 uLineIndex = uIndex & ~15u;
-		if (m_pFetch && m_uFetchMask >= 15)
-		{
-			// a line never crosses the end of the (16-byte aligned) mirror
-			memcpy(&m_Cache[uLineIndex], m_pFetch + (uLineAddr & m_uFetchMask), 16);
-		} else
-		{
-			for (Uint32 i = 0; i < 16; i++)
+			// load the whole line
+			Uint8 *pDest = &m_Cache[uIndex & ~15u];
+			if (m_pFetch && m_uFetchMask >= 15)
 			{
-				m_Cache[uLineIndex + i] = ReadBus(m_uPBR, (Uint16)(uLineAddr + i));
+				// a line never crosses the end of the (16-byte aligned) mirror
+				memcpy(pDest, m_pFetch + (uBase & m_uFetchMask), 16);
+			} else
+			{
+				for (Uint32 i = 0; i < 16; i++) pDest[i] = ReadBus(m_uPBR, uBase + i);
 			}
+			m_uCacheValid |= uBit;
+			nCycles = m_nMemCycles;
 		}
-		m_uCacheValid |= 1u << uLine;
-		uData = m_Cache[uIndex];
-	} else
-	{
-		uData = ReadBus(m_uPBR, uAddr);
+		m_uLine = uBase;
+		m_pLine = &m_Cache[uIndex & ~15u];
+		m_nLineCost = 1;
+		return m_Cache[uIndex] | (nCycles << 8);
 	}
 
-	m_nCycles += m_nMemCycles;
-	return uData;
-}
-
-void SNGsu::FetchPipe()
-{
-	m_uPipe = FetchByte();
+	if (m_pFetch && m_uFetchMask >= 15)
+	{
+		m_uLine = uBase;
+		m_pLine = m_pFetch + (uBase & m_uFetchMask);
+		m_nLineCost = m_nMemCycles;
+		return m_pLine[uAddr & 15] | ((Uint32)m_nMemCycles << 8);
+	}
+	return ReadBus(m_uPBR, uAddr) | ((Uint32)m_nMemCycles << 8);
 }
 
 void SNGsu::Start()
@@ -234,156 +335,57 @@ void SNGsu::Start()
 	m_bB = FALSE;
 	m_uSreg = m_uDreg = 0;
 	m_bJump = FALSE;
-	FetchPipe();
-}
-
-void SNGsu::Stop()
-{
-	m_bGo = FALSE;
-	m_bIRQ = TRUE;
-}
-
-//
-// registers and flags
-//
-
-void SNGsu::SetReg(Uint32 iReg, Uint16 uValue)
-{
-	if (iReg == 15)
-	{
-		m_uJumpTarget = uValue;
-		m_bJump = TRUE;
-	} else
-	{
-		m_R[iReg] = uValue;
-	}
-}
-
-void SNGsu::SetSZ(Uint16 uValue)
-{
-	m_bS = (uValue & 0x8000) != 0;
-	m_bZ = (uValue == 0);
-}
-
-void SNGsu::EndOp()
-{
-	m_uAlt = 0;
-	m_bB = FALSE;
-	m_uSreg = m_uDreg = 0;
+	m_uPipe = (Uint8)FetchLine(m_R[15]);
+	m_R[15]++;
 }
 
 //
 // bitmap
 //
 
+// the layout of the screen in ram: the row of eight pixels at x,y starts at
+// base + m_PlotX[x / 8] + m_PlotY[y]
 void SNGsu::UpdatePlot()
 {
+	Uint32 uBpp, uHeight;
+
 	switch (m_uSCMR & 3)
 	{
-	case 0:  m_uPlotBpp = 2; break;
-	case 3:  m_uPlotBpp = 8; break;
-	default: m_uPlotBpp = 4; break;
+	case 0:  uBpp = 2; break;
+	case 3:  uBpp = 8; break;
+	default: uBpp = 4; break;
 	}
-	m_uPlotHeight = ((m_uSCMR >> 2) & 1) | ((m_uSCMR >> 4) & 2);
-	if (m_uPOR & 0x10) m_uPlotHeight = 3;
+	uHeight = ((m_uSCMR >> 2) & 1) | ((m_uSCMR >> 4) & 2);
+	if (m_uPOR & 0x10) uHeight = 3;
 	m_uPlotBase = (Uint32)m_uSCBR << 10;
+
+	if (uBpp == m_uPlotBpp && uHeight == m_uPlotHeight) return;
+	m_uPlotBpp = uBpp;
+	m_uPlotHeight = uHeight;
+
+	Uint32 uTile = uBpp * 8;		// bytes
+	Uint32 uColumn = (uHeight == 0) ? 16 : (uHeight == 1) ? 20 : 24;	// tiles
+	for (Uint32 c = 0; c < 32; c++)
+	{
+		m_PlotX[c] = ((uHeight == 3) ? ((c & 16) << 4) + (c & 15) : c * uColumn) * uTile;
+	}
+	for (Uint32 y = 0; y < 256; y++)
+	{
+		m_PlotY[y] = ((uHeight == 3) ? ((y & 0x80) << 2) + ((y & 0x78) << 1) : y >> 3) * uTile + (y & 7) * 2;
+	}
 }
 
-// returns the ram address of the plane 0/1 byte pair for the row containing pixel x,y
-Uint32 SNGsu::PixelRowAddr(Uint32 x, Uint32 y, Uint32 *pBpp)
+// writes the collected pixels (uMask) of a row: planes 0-3 in uLow, 4-7 in uHigh
+SNGSU_NOINLINE void SNGsu::FlushPlot(Uint32 uAddr, Uint32 uLow, Uint32 uHigh, Uint32 uMask)
 {
-	Uint32 uBpp = m_uPlotBpp;
-	Uint32 uTile;
-
-	*pBpp = uBpp;
-
-	switch (m_uPlotHeight)
+	for (Uint32 uPlane = 0; uPlane < m_uPlotBpp; uPlane += 2)
 	{
-	case 0:  uTile = ((x >> 3) << 4) + (y >> 3); break;
-	case 1:  uTile = (x >> 3) * 0x14 + (y >> 3); break;
-	case 2:  uTile = (x >> 3) * 0x18 + (y >> 3); break;
-	default: uTile = ((y & 0x80) << 2) + ((x & 0x80) << 1) + ((y & 0x78) << 1) + ((x >> 3) & 0xF); break;
-	}
+		Uint32 uBits = ((uPlane < 4) ? uLow : uHigh) >> ((uPlane & 2) * 8);
+		Uint32 uByte = (uAddr + uPlane * 8) & m_uRamMask;
+		Uint32 uNext = (uAddr + uPlane * 8 + 1) & m_uRamMask;
 
-	return m_uPlotBase + uTile * (uBpp << 3) + ((y & 7) << 1);
-}
-
-void SNGsu::Plot()
-{
-	Uint32 x = m_R[1] & 0xFF;
-	Uint32 y = m_R[2] & 0xFF;
-	Uint32 uBpp = m_uPlotBpp;
-	Uint32 uColor = m_uCOLR;
-	Uint32 uTest;
-
-	m_R[1]++;
-	m_nCycles += 1;
-
-	if (uBpp != 8)
-	{
-		// dither: odd pixels use the high nibble
-		if ((m_uPOR & 0x02) && ((x ^ y) & 1)) uColor >>= 4;
-		uColor &= (uBpp == 2) ? 0x03 : 0x0F;
-		uTest = uColor;
-	} else
-	{
-		uTest = (m_uPOR & 0x08) ? (uColor & 0x0F) : uColor;
-	}
-
-	// transparent: color 0 is not plotted
-	if (!(m_uPOR & 0x01) && uTest == 0)
-	{
-		return;
-	}
-
-	if (!m_pRam) return;
-
-	Uint32 uTile;
-	switch (m_uPlotHeight)
-	{
-	case 0:  uTile = ((x >> 3) << 4) + (y >> 3); break;
-	case 1:  uTile = (x >> 3) * 0x14 + (y >> 3); break;
-	case 2:  uTile = (x >> 3) * 0x18 + (y >> 3); break;
-	default: uTile = ((y & 0x80) << 2) + ((x & 0x80) << 1) + ((y & 0x78) << 1) + ((x >> 3) & 0xF); break;
-	}
-
-	Uint32 uAddr = (m_uPlotBase + uTile * (uBpp << 3) + ((y & 7) << 1)) & m_uRamMask;
-	Uint8 uBit = (Uint8)(0x80u >> (x & 7));
-	Uint8 uInv = (Uint8)~uBit;
-
-	if (m_uRamMask >= 0x3F)
-	{
-		Uint8 *p = m_pRam + uAddr;
-		if (uBpp == 4)
-		{
-			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
-			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
-			p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04) ? uBit : 0));
-			p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08) ? uBit : 0));
-		} else
-		if (uBpp == 8)
-		{
-			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
-			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
-			p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04) ? uBit : 0));
-			p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08) ? uBit : 0));
-			p[0x20] = (Uint8)((p[0x20] & uInv) | ((uColor & 0x10) ? uBit : 0));
-			p[0x21] = (Uint8)((p[0x21] & uInv) | ((uColor & 0x20) ? uBit : 0));
-			p[0x30] = (Uint8)((p[0x30] & uInv) | ((uColor & 0x40) ? uBit : 0));
-			p[0x31] = (Uint8)((p[0x31] & uInv) | ((uColor & 0x80) ? uBit : 0));
-		} else
-		{
-			p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01) ? uBit : 0));
-			p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02) ? uBit : 0));
-		}
-		return;
-	}
-
-	for (Uint32 uPlane = 0; uPlane < uBpp; uPlane++)
-	{
-		Uint32 uByteAddr = uAddr + (uPlane >> 1) * 0x10 + (uPlane & 1);
-		Uint8 uByte = ReadRam(uByteAddr);
-		WriteRam(uByteAddr, (Uint8)((uByte & uInv) | ((uColor & (1u << uPlane)) ? uBit : 0)));
+		m_pRam[uByte] = (Uint8)((m_pRam[uByte] & ~uMask) | (uBits & uMask));
+		m_pRam[uNext] = (Uint8)((m_pRam[uNext] & ~uMask) | ((uBits >> 8) & uMask));
 	}
 }
 
@@ -391,59 +393,29 @@ Uint8 SNGsu::ReadPixel()
 {
 	Uint32 x = m_R[1] & 0xFF;
 	Uint32 y = m_R[2] & 0xFF;
-	Uint32 uBpp;
-	Uint32 uAddr = PixelRowAddr(x, y, &uBpp);
+	Uint32 uAddr = m_uPlotBase + m_PlotX[x >> 3] + m_PlotY[y];
 	Uint32 uBit = 0x80 >> (x & 7);
 	Uint32 uColor = 0;
 
-	for (Uint32 uPlane = 0; uPlane < uBpp; uPlane++)
+	for (Uint32 uPlane = 0; uPlane < m_uPlotBpp; uPlane++)
 	{
 		if (ReadRam(uAddr + (uPlane >> 1) * 0x10 + (uPlane & 1)) & uBit)
 			uColor |= 1u << uPlane;
 	}
-	m_nCycles += 20;
 	return (Uint8)uColor;
 }
 
-void SNGsu::SetColor(Uint8 uData)
+void SNGsu::SetColor(Uint32 uData)
 {
-	if (m_uPOR & 0x04)
-	{
-		// high nibble: replace the low nibble with the high nibble
-		uData = (Uint8)((uData & 0xF0) | (uData >> 4));
-	}
-	if (m_uPOR & 0x08)
-	{
-		// freeze high: only the low nibble changes
-		m_uCOLR = (Uint8)((m_uCOLR & 0xF0) | (uData & 0x0F));
-	} else
-	{
-		m_uCOLR = uData;
-	}
+	uData &= 0xFF;
+	if (m_uPOR & 0x04) uData = (uData & 0xF0) | (uData >> 4);			// high nibble
+	if (m_uPOR & 0x08) uData = (m_uCOLR & 0xF0) | (uData & 0x0F);		// freeze high
+	m_uCOLR = (Uint8)uData;
 }
 
 //
 // execution
 //
-
-#if defined(__GNUC__) || defined(__clang__)
-#define SNGSU_LIKELY(x)   __builtin_expect(!!(x), 1)
-#define SNGSU_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#else
-#define SNGSU_LIKELY(x)   (x)
-#define SNGSU_UNLIKELY(x) (x)
-#endif
-
-static inline Uint32 _GsuTileIndex(Uint32 uPlotHeight, Uint32 x, Uint32 y)
-{
-	switch (uPlotHeight)
-	{
-	case 0:  return ((x & 0xF8u) << 1) + (y >> 3);
-	case 1:  return ((x & 0xF8u) << 1) + ((x & 0xF8u) >> 1) + (y >> 3);
-	case 2:  return ((x & 0xF8u) << 1) + (x & 0xF8u) + (y >> 3);
-	default: return ((y & 0x80u) << 2) + ((x & 0x80u) << 1) + ((y & 0x78u) << 1) + ((x >> 3) & 0x0Fu);
-	}
-}
 
 void SNGsu::Run(Int32 nCyclesBudget)
 {
@@ -456,1424 +428,617 @@ void SNGsu::Run(Int32 nCyclesBudget)
 	Int32 iCarry = m_iBudget;		// budget left over from the previous call
 	m_iBudget += nCyclesBudget;
 
-	Int32 iClockShift = (m_uCLSR & 1) ? 0 : 1;	// master clocks per gsu cycle: 2 at 10.7MHz
-
 	if (m_iBudget <= 0) return;
 
-	// m_nCycles counts gsu cycles across the whole slice; stop once they cover the
-	// budget (rounded up to a whole gsu cycle). Every instruction that leaves the
-	// gsu running fetches the next opcode, so each one adds at least one cycle.
+	// master clocks per gsu cycle: 2 at 10.7MHz
+	Int32 iClockShift = (m_uCLSR & 1) ? 0 : 1;
+
+	// stop once the cycles cover the budget (rounded up to a whole gsu cycle).
+	// Every instruction that leaves the gsu running fetches the next opcode, so
+	// each one takes at least one cycle
 	Int32 nTarget = (m_iBudget + (1 << iClockShift) - 1) >> iClockShift;
 
-	// registerize hot GSU state (local R[] avoids aliasing reloads with pRam/pCache)
-	Uint16 R[16];
-	memcpy(R, m_R, sizeof(R));
-	Uint32 r15 = R[15];
-	Int32  nCycles = 0;
-	Uint32 uPipe = m_uPipe;
-	Uint32 uCBR = m_uCBR;
-	Uint32 uCacheValid = m_uCacheValid;
-	Uint8 * const pCache = m_Cache;
+	Uint16 * const R = m_R;			// R15 always holds r15 between instructions
+	Uint32 r15 = m_R[15];
+	Int32  nLeft = nTarget;
+	Uint32 uOp = m_uPipe;			// the prefetched opcode
+	Uint32 uState = (Uint32)((m_uAlt & 3) | (m_bB ? 4 : 0)) << 8;
+	Uint32 s = m_uSreg, d = m_uDreg;
+
+	// flags: Z is set when vZ is 0, S and OV are bit 15 of vS and vOV
+	Uint32 vZ = m_bZ ? 0 : 1, vS = m_bS ? 0x8000 : 0, vOV = m_bOV ? 0x8000 : 0;
+	Uint32 uCY = m_bCY ? 1 : 0;
+
+	// the code line
 	const Uint8 *pLine = NULL;
-	Uint32 uLineBase = 0xFFFFFFFFu;
-	const Uint8 *pFetch = m_pFetch;
-	Uint32 uFetchMask = m_uFetchMask;
-	Int32  nMemCycles = m_nMemCycles;
-	Uint8 * const pRam = m_pRam;
-	const Uint32 uRamMask = m_uRamMask;
+	Uint32 uLine = SNGSU_NONE;
+	Int32  nLineCost = 0;
 
-	Uint32 bZ = m_bZ, bCY = m_bCY, bS = m_bS, bOV = m_bOV;
-	Uint32 uAlt = m_uAlt, bB = m_bB, uSreg = m_uSreg, uDreg = m_uDreg;
-	Uint32 uJumpTarget = m_uJumpTarget;
-	Bool   bJump = m_bJump;
-	Uint32 uPBR = m_uPBR, uROMBR = m_uROMBR, uRAMBR = m_uRAMBR;
-	Uint32 uRamAddr = m_uRamAddr;
-	Uint32 uPOR = m_uPOR, uCOLR = m_uCOLR;
-	Uint32 uPlotBase = m_uPlotBase, uPlotBpp = m_uPlotBpp, uPlotHeight = m_uPlotHeight;
-	const Uint32 uMultExtra = (m_uCFGR & 0x20) ? 0 : 1;
-	const Uint32 uFmultExtra = (m_uCFGR & 0x20) ? 3 : 7;
+	// the plot row
+	Uint32 uRow = SNGSU_NONE, uRowLow = 0, uRowHigh = 0, uRowMask = 0;
 
-	// 1-row write cache for 4bpp PLOT (covers 100% of Star Fox and Vortex pixels)
-	Uint8 *pPlotPtr = NULL;
-	Uint32 uPlotKey = 0xFFFFFFFFu;
-	Uint8  pb0 = 0, pb1 = 0, pb2 = 0, pb3 = 0;
-	Bool   bPlotDirty = FALSE;
+	Uint32 uTemp, uValue;
 
-#define GSU_FLUSH_PLOT() \
+#define GSU_FETCH(_out) \
 	do { \
-		if (SNGSU_UNLIKELY(bPlotDirty)) { \
-			pPlotPtr[0x00] = pb0; pPlotPtr[0x01] = pb1; \
-			pPlotPtr[0x10] = pb2; pPlotPtr[0x11] = pb3; \
-			bPlotDirty = FALSE; \
+		if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLine)) \
+		{ \
+			_out = pLine[r15 & 15]; \
+			nLeft -= nLineCost; \
+		} else \
+		{ \
+			/* code in ram may be what a plot row is about to change */ \
+			if (SNGSU_UNLIKELY(m_uPBR >= 0x70)) GSU_FLUSH(); \
+			Uint32 _uFetched = FetchLine(r15); \
+			_out = _uFetched & 0xFF; \
+			nLeft -= (Int32)(_uFetched >> 8); \
+			pLine = m_pLine; uLine = m_uLine; nLineCost = m_nLineCost; \
 		} \
+		r15 = (r15 + 1) & 0xFFFF; \
+		R[15] = (Uint16)r15; \
 	} while (0)
 
-#define GSU_INVALIDATE_PLOT() \
+#define GSU_FLUSH() \
 	do { \
-		GSU_FLUSH_PLOT(); \
-		uPlotKey = 0xFFFFFFFFu; \
+		if (SNGSU_UNLIKELY(uRowMask != 0)) { FlushPlot(uRow, uRowLow, uRowHigh, uRowMask); uRowMask = 0; } \
+		uRow = SNGSU_NONE; \
 	} while (0)
 
-#define GSU_SET_REG(_i, _v) \
+#if SNGSU_THREADED
+#define GSU_LABEL(_n)	&&op_##_n,
+	static const void * const kLabels[GSUOP_NUM] = { SNGSU_OPS(GSU_LABEL) };
+#undef GSU_LABEL
+#define GSU_CASE(_n)	op_##_n:
+#define GSU_DISPATCH()	goto *kLabels[_GsuOps[uState | uOp]]
+#else
+#define GSU_CASE(_n)	case GSUOP_##_n:
+#define GSU_DISPATCH()	goto dispatch
+#endif
+
+	// fetch the next opcode and go on; the prefix state stays
+#define GSU_NEXT_PREFIXED() \
 	do { \
-		Uint32 _ri = (_i); \
-		Uint16 _rv = (Uint16)(_v); \
-		if (SNGSU_UNLIKELY(_ri == 15)) { uJumpTarget = _rv; bJump = TRUE; } \
-		else { R[_ri] = _rv; } \
+		GSU_FETCH(uOp); \
+		if (SNGSU_UNLIKELY(nLeft <= 0)) goto done; \
+		GSU_DISPATCH(); \
 	} while (0)
 
-#define GSU_SET_SZ(_v) \
-	do { Uint16 _sv = (Uint16)(_v); bS = (_sv & 0x8000u) != 0; bZ = (_sv == 0); } while (0)
-
-#define GSU_READ_RAM(_addr, _out) \
+	// ... and the prefix state ends, as after every other instruction
+#define GSU_NEXT() \
 	do { \
-		GSU_FLUSH_PLOT(); \
-		_out = pRam ? pRam[(_addr) & uRamMask] : 0; \
+		uState = 0; s = 0; d = 0; \
+		GSU_NEXT_PREFIXED(); \
 	} while (0)
 
-#define GSU_READ_RAM_WORD(_addr, _out) \
+	// ... after writing register _r, which may be a jump
+#define GSU_NEXT_WROTE(_r) \
 	do { \
-		GSU_FLUSH_PLOT(); \
-		if (SNGSU_LIKELY(pRam != NULL && uRamMask >= 1)) { \
-			Uint32 _ra = (_addr) & uRamMask; \
-			const Uint8 *_rp = pRam + _ra; \
-			_out = (Uint16)(_rp[0] | (_rp[(_ra & 1u) ? -1 : 1] << 8)); \
-		} else { \
-			_out = ReadRamWord(_addr); \
+		if (SNGSU_UNLIKELY((_r) == 15)) goto jump; \
+		GSU_NEXT(); \
+	} while (0)
+
+#define GSU_RS			((Uint32)R[s])
+#define GSU_RN			((Uint32)R[uOp & 15])
+#define GSU_SZ(_v)		(vZ = (_v) & 0xFFFF, vS = (_v))
+#define GSU_RAMADDR(_a)	(((Uint32)m_uRAMBR << 16) | (_a))
+
+	// an instruction with result uValue in the destination register, and S and Z from it
+#define GSU_RESULT(_v) \
+	do { \
+		uValue = (_v); \
+		R[d] = (Uint16)uValue; \
+		GSU_SZ(uValue); \
+		GSU_NEXT_WROTE(d); \
+	} while (0)
+
+#define GSU_ADD(_op2, _carry) \
+	do { \
+		Uint32 _a = GSU_RS, _b = (_op2), _r = _a + _b + (_carry); \
+		vOV = ~(_a ^ _b) & (_b ^ _r); \
+		uCY = _r >> 16; \
+		GSU_RESULT(_r); \
+	} while (0)
+
+#define GSU_SUB_FLAGS(_op2, _borrow) \
+	Uint32 _a = GSU_RS, _b = (_op2), _r = _a - _b - (_borrow); \
+	vOV = (_a ^ _b) & (_a ^ _r); \
+	uCY = (_r >> 31) ^ 1;
+
+#define GSU_SUB(_op2, _borrow) \
+	do { GSU_SUB_FLAGS(_op2, _borrow) GSU_RESULT(_r); } while (0)
+
+#define GSU_READ_WORD(_addr, _out) \
+	do { \
+		GSU_FLUSH(); \
+		Uint32 _a = (_addr); \
+		_out = m_pRam ? (Uint32)m_pRam[_a & m_uRamMask] | ((Uint32)m_pRam[(_a ^ 1) & m_uRamMask] << 8) : 0; \
+	} while (0)
+
+#define GSU_WRITE_WORD(_addr, _val) \
+	do { \
+		GSU_FLUSH(); \
+		Uint32 _a = (_addr), _v = (_val); \
+		if (m_pRam) { m_pRam[_a & m_uRamMask] = (Uint8)_v; m_pRam[(_a ^ 1) & m_uRamMask] = (Uint8)(_v >> 8); } \
+	} while (0)
+
+#define GSU_BRANCH(_n, _cond) \
+	GSU_CASE(_n) \
+	{ \
+		GSU_FETCH(uTemp); \
+		if (_cond) \
+		{ \
+			uValue = (r15 + (Uint32)(Int32)(Int8)uTemp) & 0xFFFF; \
+			/* the delay slot; the prefix state stays */ \
+			GSU_FETCH(uOp); \
+			r15 = uValue; \
+			R[15] = (Uint16)r15; \
+			if (SNGSU_UNLIKELY(nLeft <= 0)) goto done; \
+			GSU_DISPATCH(); \
 		} \
-	} while (0)
+		GSU_NEXT_PREFIXED(); \
+	}
 
-#define GSU_WRITE_RAM(_addr, _val) \
+#if SNGSU_THREADED
+	GSU_DISPATCH();
+#else
+dispatch:
+	switch (_GsuOps[uState | uOp])
+	{
+#endif
+
+	GSU_CASE(STOP)
+		m_bGo = FALSE;
+		m_bIRQ = TRUE;
+		GSU_FLUSH();
+		// STOP ran once the cycles before it were less than the target, i.e. once
+		// the budget exceeded them: carry + x > stop cycles in master clocks
+		m_iStopOffset = ((nTarget - nLeft) << iClockShift) - iCarry;
+		uState = 0; s = 0; d = 0;
+		uOp = ReadBus(m_uPBR, r15);
+		r15 = (r15 + 1) & 0xFFFF;
+		goto done;
+
+	GSU_CASE(NOP)
+		GSU_NEXT();
+
+	GSU_CASE(CACHE)
+		if (m_uCBR != (r15 & 0xFFF0u))
+		{
+			FlushCache((Uint16)r15);
+			uLine = SNGSU_NONE;
+		}
+		GSU_NEXT();
+
+	GSU_CASE(LSR)
+		uTemp = GSU_RS;
+		uCY = uTemp & 1;
+		GSU_RESULT(uTemp >> 1);
+
+	GSU_CASE(ROL)
+		uTemp = (GSU_RS << 1) | uCY;
+		uCY = uTemp >> 16;
+		GSU_RESULT(uTemp);
+
+	GSU_BRANCH(BRA, TRUE)
+	GSU_BRANCH(BGE, !((vS ^ vOV) & 0x8000))
+	GSU_BRANCH(BLT,  ((vS ^ vOV) & 0x8000))
+	GSU_BRANCH(BNE, vZ != 0)
+	GSU_BRANCH(BEQ, vZ == 0)
+	GSU_BRANCH(BPL, !(vS & 0x8000))
+	GSU_BRANCH(BMI,  (vS & 0x8000))
+	GSU_BRANCH(BCC, !uCY)
+	GSU_BRANCH(BCS,  uCY)
+	GSU_BRANCH(BVC, !(vOV & 0x8000))
+	GSU_BRANCH(BVS,  (vOV & 0x8000))
+
+	// prefixes
+	GSU_CASE(TO)
+		d = uOp & 15;
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(WITH)
+		s = d = uOp & 15;
+		uState |= 4 << 8;
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(FROM)
+		s = uOp & 15;
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(ALT1)
+		uState = (uState & (4 << 8)) | (1 << 8);
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(ALT2)
+		uState = (uState & (4 << 8)) | (2 << 8);
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(ALT3)
+		uState = (uState & (4 << 8)) | (3 << 8);
+		GSU_NEXT_PREFIXED();
+
+	GSU_CASE(MOVE)
+		uTemp = uOp & 15;
+		R[uTemp] = (Uint16)GSU_RS;
+		GSU_NEXT_WROTE(uTemp);
+
+	GSU_CASE(MOVES)
+		uTemp = GSU_RN;
+		vOV = uTemp << 8;		// OV is bit 7
+		GSU_RESULT(uTemp);
+
+	// memory
+	GSU_CASE(STW)
+		GSU_WRITE_WORD(GSU_RAMADDR(GSU_RN), GSU_RS);
+		nLeft -= 2;
+		GSU_NEXT();
+
+	GSU_CASE(STB)
+		GSU_FLUSH();
+		if (m_pRam) m_pRam[GSU_RAMADDR(GSU_RN) & m_uRamMask] = (Uint8)GSU_RS;
+		nLeft -= 1;
+		GSU_NEXT();
+
+	GSU_CASE(LDW)
+		m_uRamAddr = (Uint16)GSU_RN;
+		GSU_READ_WORD(GSU_RAMADDR(GSU_RN), uValue);
+		R[d] = (Uint16)uValue;
+		nLeft -= 4;
+		GSU_NEXT_WROTE(d);
+
+	GSU_CASE(LDB)
+		m_uRamAddr = (Uint16)GSU_RN;
+		GSU_FLUSH();
+		R[d] = (Uint16)(m_pRam ? m_pRam[GSU_RAMADDR(GSU_RN) & m_uRamMask] : 0);
+		nLeft -= 3;
+		GSU_NEXT_WROTE(d);
+
+	GSU_CASE(SBK)
+		GSU_WRITE_WORD(GSU_RAMADDR(m_uRamAddr), GSU_RS);
+		nLeft -= 2;
+		GSU_NEXT();
+
+	GSU_CASE(LMS)
+		GSU_FETCH(uTemp);
+		uTemp <<= 1;
+		goto load_n;
+
+	GSU_CASE(LM)
+		GSU_FETCH(uTemp);
+		GSU_FETCH(uValue);
+		uTemp |= uValue << 8;
+	load_n:
+		m_uRamAddr = (Uint16)uTemp;
+		GSU_READ_WORD(GSU_RAMADDR(uTemp), uValue);
+		uTemp = uOp & 15;
+		R[uTemp] = (Uint16)uValue;
+		nLeft -= 4;
+		GSU_NEXT_WROTE(uTemp);
+
+	GSU_CASE(SMS)
+		GSU_FETCH(uTemp);
+		uTemp <<= 1;
+		goto store_n;
+
+	GSU_CASE(SM)
+		GSU_FETCH(uTemp);
+		GSU_FETCH(uValue);
+		uTemp |= uValue << 8;
+	store_n:
+		GSU_WRITE_WORD(GSU_RAMADDR(uTemp), GSU_RN);
+		nLeft -= 2;
+		GSU_NEXT();
+
+	GSU_CASE(IBT)
+		GSU_FETCH(uValue);
+		uTemp = uOp & 15;
+		R[uTemp] = (Uint16)(Int32)(Int8)uValue;
+		GSU_NEXT_WROTE(uTemp);
+
+	GSU_CASE(IWT)
+		GSU_FETCH(uTemp);
+		GSU_FETCH(uValue);
+		uValue = uTemp | (uValue << 8);
+		uTemp = uOp & 15;
+		R[uTemp] = (Uint16)uValue;
+		GSU_NEXT_WROTE(uTemp);
+
+	// flow
+	GSU_CASE(LOOP)
+		uValue = (R[12] - 1) & 0xFFFF;
+		R[12] = (Uint16)uValue;
+		GSU_SZ(uValue);
+		if (SNGSU_LIKELY(uValue != 0))
+		{
+			R[15] = R[13];
+			goto jump;
+		}
+		GSU_NEXT();
+
+	GSU_CASE(LINK)
+		R[11] = (Uint16)(r15 + (uOp & 15));
+		GSU_NEXT();
+
+	GSU_CASE(JMP)
+		R[15] = R[uOp & 15];
+		goto jump;
+
+	GSU_CASE(LJMP)
+		uTemp = GSU_RS;				// the address
+		uValue = GSU_RN & 0x7F;		// the bank
+		GSU_FETCH(uOp);				// the delay slot, from the old bank
+		m_uPBR = (Uint8)uValue;
+		FlushCache((Uint16)uTemp);
+		UpdateFetch();
+		uLine = SNGSU_NONE;
+		r15 = uTemp;
+		R[15] = (Uint16)r15;
+		uState = 0; s = 0; d = 0;
+		if (SNGSU_UNLIKELY(nLeft <= 0)) goto done;
+		GSU_DISPATCH();
+
+	// arithmetic
+	GSU_CASE(ADD)	GSU_ADD(GSU_RN, 0);
+	GSU_CASE(ADC)	GSU_ADD(GSU_RN, uCY);
+	GSU_CASE(ADDI)	GSU_ADD(uOp & 15, 0);
+	GSU_CASE(ADCI)	GSU_ADD(uOp & 15, uCY);
+	GSU_CASE(SUB)	GSU_SUB(GSU_RN, 0);
+	GSU_CASE(SBC)	GSU_SUB(GSU_RN, uCY ^ 1);
+	GSU_CASE(SUBI)	GSU_SUB(uOp & 15, 0);
+	GSU_CASE(CMP)
+		{
+			GSU_SUB_FLAGS(GSU_RN, 0)
+			GSU_SZ(_r);
+		}
+		GSU_NEXT();
+
+	GSU_CASE(MERGE)
+		uValue = (R[7] & 0xFF00u) | (R[8] >> 8);
+		R[d] = (Uint16)uValue;
+		vS  = (uValue & 0x8080) ? 0x8000 : 0;
+		vOV = (uValue & 0xC0C0) ? 0x8000 : 0;
+		uCY = (uValue & 0xE0E0) ? 1 : 0;
+		vZ  = (uValue & 0xF0F0) ? 0 : 1;
+		GSU_NEXT_WROTE(d);
+
+	GSU_CASE(AND)	GSU_RESULT(GSU_RS & GSU_RN);
+	GSU_CASE(BIC)	GSU_RESULT(GSU_RS & ~GSU_RN & 0xFFFF);
+	GSU_CASE(ANDI)	GSU_RESULT(GSU_RS & (uOp & 15));
+	GSU_CASE(BICI)	GSU_RESULT(GSU_RS & ~(uOp & 15) & 0xFFFF);
+	GSU_CASE(OR)	GSU_RESULT(GSU_RS | GSU_RN);
+	GSU_CASE(XOR)	GSU_RESULT(GSU_RS ^ GSU_RN);
+	GSU_CASE(ORI)	GSU_RESULT(GSU_RS | (uOp & 15));
+	GSU_CASE(XORI)	GSU_RESULT(GSU_RS ^ (uOp & 15));
+
+	// (the slow multiplier takes one more cycle, unless CFGR selects the fast one)
+#define GSU_MULT(_v) \
 	do { \
-		GSU_INVALIDATE_PLOT(); \
-		if (SNGSU_LIKELY(pRam != NULL)) pRam[(_addr) & uRamMask] = (Uint8)(_val); \
+		uValue = (Uint32)(_v); \
+		nLeft -= (m_uCFGR & 0x20) ? 0 : 1; \
+		GSU_RESULT(uValue); \
 	} while (0)
 
-#define GSU_WRITE_RAM_WORD(_addr, _val) \
+	GSU_CASE(MULT)		GSU_MULT((Int8)GSU_RS * (Int8)GSU_RN);
+	GSU_CASE(UMULT)		GSU_MULT((Uint8)GSU_RS * (Uint8)GSU_RN);
+	GSU_CASE(MULTI)		GSU_MULT((Int8)GSU_RS * (Int32)(uOp & 15));
+	GSU_CASE(UMULTI)	GSU_MULT((Uint8)GSU_RS * (uOp & 15));
+
+	GSU_CASE(LMULT)
+		uTemp = (Uint32)((Int32)(Int16)GSU_RS * (Int32)(Int16)R[6]);
+		R[4] = (Uint16)uTemp;
+		goto product;
+
+	GSU_CASE(FMULT)
+		uTemp = (Uint32)((Int32)(Int16)GSU_RS * (Int32)(Int16)R[6]);
+	product:
+		uCY = (uTemp >> 15) & 1;
+		nLeft -= (m_uCFGR & 0x20) ? 3 : 7;
+		GSU_RESULT(uTemp >> 16);
+
+	GSU_CASE(SWAP)
+		uTemp = GSU_RS;
+		GSU_RESULT(((uTemp >> 8) | (uTemp << 8)) & 0xFFFF);
+
+	GSU_CASE(NOT)	GSU_RESULT(~GSU_RS & 0xFFFF);
+	GSU_CASE(SEX)	GSU_RESULT((Uint32)(Int32)(Int8)GSU_RS & 0xFFFF);
+
+	GSU_CASE(ASR)
+		uTemp = GSU_RS;
+		uCY = uTemp & 1;
+		GSU_RESULT((uTemp >> 1) | (uTemp & 0x8000));
+
+	GSU_CASE(DIV2)
+		uTemp = GSU_RS;
+		uCY = uTemp & 1;
+		GSU_RESULT((uTemp == 0xFFFF) ? 0 : (uTemp >> 1) | (uTemp & 0x8000));
+
+	GSU_CASE(ROR)
+		uTemp = GSU_RS | (uCY << 16);
+		uCY = uTemp & 1;
+		GSU_RESULT(uTemp >> 1);
+
+	// (S is bit 7 for these two)
+	GSU_CASE(LOB)
+		uValue = GSU_RS & 0xFF;
+		goto byte_result;
+
+	GSU_CASE(HIB)
+		uValue = GSU_RS >> 8;
+	byte_result:
+		R[d] = (Uint16)uValue;
+		vZ = uValue;
+		vS = uValue << 8;
+		GSU_NEXT_WROTE(d);
+
+	GSU_CASE(INC)
+		uValue = (GSU_RN + 1) & 0xFFFF;
+		R[uOp & 15] = (Uint16)uValue;
+		GSU_SZ(uValue);
+		GSU_NEXT();
+
+	GSU_CASE(DEC)
+		uValue = (GSU_RN - 1) & 0xFFFF;
+		R[uOp & 15] = (Uint16)uValue;
+		GSU_SZ(uValue);
+		GSU_NEXT();
+
+	// rom data
+	GSU_CASE(RAMB)
+		m_uRAMBR = (Uint8)(GSU_RS & 1);
+		GSU_NEXT();
+
+	GSU_CASE(ROMB)
+		m_uROMBR = (Uint8)GSU_RS;
+		GSU_NEXT();
+
+	GSU_CASE(GETC)
+		if (m_uROMBR >= 0x70) GSU_FLUSH();
+		SetColor(ReadBus(m_uROMBR, R[14]));
+		nLeft -= 1;
+		GSU_NEXT();
+
+#define GSU_GETBYTE() \
 	do { \
-		GSU_INVALIDATE_PLOT(); \
-		if (SNGSU_LIKELY(pRam != NULL && uRamMask >= 1)) { \
-			Uint32 _wa = (_addr) & uRamMask; \
-			Uint8 *_wp = pRam + _wa; \
-			Uint16 _wv = (Uint16)(_val); \
-			_wp[0] = (Uint8)_wv; \
-			_wp[(_wa & 1u) ? -1 : 1] = (Uint8)(_wv >> 8); \
-		} else { \
-			WriteRamWord(_addr, (Uint16)(_val)); \
-		} \
+		if (m_uROMBR >= 0x70) GSU_FLUSH(); \
+		uTemp = ReadBus(m_uROMBR, R[14]); \
+		nLeft -= 1; \
 	} while (0)
 
-#define GSU_FETCH_BYTE(_out) \
-	do { \
-		if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLineBase)) { \
-			_out = pLine[r15 & 15u]; \
-			r15 = (Uint16)(r15 + 1); \
-			nCycles += 1; \
-		} else { \
-			Uint32 _fu = (Uint16)(r15 - uCBR); \
-			if (SNGSU_LIKELY(_fu < SNGSU_CACHE_SIZE)) { \
-				Uint32 _fidx = r15 & (SNGSU_CACHE_SIZE - 1); \
-				Uint32 _fln = _fidx >> 4; \
-				if (SNGSU_LIKELY((uCacheValid & (1u << _fln)) != 0)) { \
-					uLineBase = r15 & 0xFFF0u; \
-					pLine = pCache + (_fidx & ~15u); \
-					_out = pCache[_fidx]; \
-					r15 = (Uint16)(r15 + 1); \
-					nCycles += 1; \
-				} else { \
-					m_R[15] = (Uint16)r15; \
-					m_uCBR = (Uint16)uCBR; \
-					m_uCacheValid = uCacheValid; \
-					m_uPBR = (Uint8)uPBR; \
-					m_nCycles = nCycles; \
-					GSU_FLUSH_PLOT(); \
-					_out = FetchByteSlow(); \
-					r15 = m_R[15]; \
-					uCacheValid = m_uCacheValid; \
-					nCycles = m_nCycles; \
-					Uint16 _uFetchAddr = (Uint16)(r15 - 1); \
-					uLineBase = _uFetchAddr & 0xFFF0u; \
-					pLine = pCache + ((_uFetchAddr & (SNGSU_CACHE_SIZE - 1)) & ~15u); \
-					if ((Uint16)(_uFetchAddr - uCBR) >= SNGSU_CACHE_SIZE || !(uCacheValid & (1u << ((_uFetchAddr & (SNGSU_CACHE_SIZE - 1)) >> 4)))) \
-						uLineBase = 0xFFFFFFFFu; \
-				} \
-			} else if (SNGSU_LIKELY(pFetch != NULL)) { \
-				_out = pFetch[r15 & uFetchMask]; \
-				r15 = (Uint16)(r15 + 1); \
-				nCycles += nMemCycles; \
-			} else { \
-				m_R[15] = (Uint16)r15; \
-				m_uCBR = (Uint16)uCBR; \
-				m_uCacheValid = uCacheValid; \
-				m_uPBR = (Uint8)uPBR; \
-				m_nCycles = nCycles; \
-				GSU_FLUSH_PLOT(); \
-				_out = FetchByteSlow(); \
-				r15 = m_R[15]; \
-				uCacheValid = m_uCacheValid; \
-				nCycles = m_nCycles; \
-			} \
-		} \
-	} while (0)
+	GSU_CASE(GETB)
+		GSU_GETBYTE();
+		R[d] = (Uint16)uTemp;
+		GSU_NEXT_WROTE(d);
 
-#if defined(__GNUC__) || defined(__clang__)
-	static const void * const kGsuDispatch[256] = {
-		&&op_stop, &&op_nop, &&op_cache, &&op_lsr, &&op_rol,
-		&&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br, &&op_br,
-		&&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x,
-		&&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x, &&op_1x,
-		&&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x,
-		&&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x, &&op_2x,
-		&&op_st, &&op_st, &&op_st, &&op_st, &&op_st, &&op_st, &&op_st, &&op_st,
-		&&op_st, &&op_st, &&op_st, &&op_st, &&op_loop, &&op_alt, &&op_alt, &&op_alt,
-		&&op_ld, &&op_ld, &&op_ld, &&op_ld, &&op_ld, &&op_ld, &&op_ld, &&op_ld,
-		&&op_ld, &&op_ld, &&op_ld, &&op_ld, &&op_plot, &&op_swap, &&op_color, &&op_not,
-		&&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x,
-		&&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x, &&op_5x,
-		&&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x,
-		&&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x, &&op_6x,
-		&&op_merge, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and,
-		&&op_and, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and, &&op_and,
-		&&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x,
-		&&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x, &&op_8x,
-		&&op_sbk, &&op_link, &&op_link, &&op_link, &&op_link, &&op_sex, &&op_asr, &&op_ror,
-		&&op_jmp, &&op_jmp, &&op_jmp, &&op_jmp, &&op_jmp, &&op_jmp, &&op_lob, &&op_fmult,
-		&&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax,
-		&&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax, &&op_ax,
-		&&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx,
-		&&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx, &&op_bx,
-		&&op_hib, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or,
-		&&op_or, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or, &&op_or,
-		&&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc,
-		&&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_inc, &&op_getc,
-		&&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec,
-		&&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_dec, &&op_getb,
-		&&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx,
-		&&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx, &&op_fx,
-	};
+	GSU_CASE(GETBH)
+		GSU_GETBYTE();
+		R[d] = (Uint16)((GSU_RS & 0x00FF) | (uTemp << 8));
+		GSU_NEXT_WROTE(d);
 
-	#define GSU_NEXT_PREFIX() \
-		do { \
-			if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLineBase)) { \
-				uPipe = pLine[r15 & 15u]; \
-				r15 = (Uint16)(r15 + 1); \
-				nCycles += 1; \
-				if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done; \
-				goto *kGsuDispatch[uPipe]; \
-			} \
-			goto pipe_miss_prefix; \
-		} while (0)
+	GSU_CASE(GETBL)
+		GSU_GETBYTE();
+		R[d] = (Uint16)((GSU_RS & 0xFF00) | uTemp);
+		GSU_NEXT_WROTE(d);
 
-	#define GSU_NEXT_PLAIN() \
-		do { \
-			uAlt = 0; bB = 0; uSreg = 0; uDreg = 0; \
-			if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLineBase)) { \
-				uPipe = pLine[r15 & 15u]; \
-				r15 = (Uint16)(r15 + 1); \
-				nCycles += 1; \
-				if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done; \
-				goto *kGsuDispatch[uPipe]; \
-			} \
-			goto pipe_miss_prefix; \
-		} while (0)
+	GSU_CASE(GETBS)
+		GSU_GETBYTE();
+		R[d] = (Uint16)(Int32)(Int8)uTemp;
+		GSU_NEXT_WROTE(d);
 
-	#define GSU_NEXT_JUMP() \
-		do { \
-			uAlt = 0; bB = 0; uSreg = 0; uDreg = 0; \
-			if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLineBase)) { \
-				uPipe = pLine[r15 & 15u]; \
-				r15 = (Uint16)(r15 + 1); \
-				nCycles += 1; \
-				if (SNGSU_UNLIKELY(bJump)) { r15 = uJumpTarget; bJump = FALSE; } \
-				if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done; \
-				goto *kGsuDispatch[uPipe]; \
-			} \
-			goto pipe_miss_jump; \
-		} while (0)
+	// bitmap
+	GSU_CASE(COLOR)
+		SetColor(GSU_RS);
+		GSU_NEXT();
 
-	#define GSU_NEXT_JUMP_PREFIX() \
-		do { \
-			if (SNGSU_LIKELY((r15 & 0xFFF0u) == uLineBase)) { \
-				uPipe = pLine[r15 & 15u]; \
-				r15 = (Uint16)(r15 + 1); \
-				nCycles += 1; \
-				if (SNGSU_UNLIKELY(bJump)) { r15 = uJumpTarget; bJump = FALSE; } \
-				if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done; \
-				goto *kGsuDispatch[uPipe]; \
-			} \
-			goto pipe_miss_jump; \
-		} while (0)
+	GSU_CASE(CMODE)
+		GSU_FLUSH();
+		m_uPOR = (Uint8)(GSU_RS & 0x1F);
+		UpdatePlot();
+		GSU_NEXT();
 
-	#define GSU_RS() ((uSreg == 15) ? (Uint16)r15 : R[uSreg])
-
-	goto *kGsuDispatch[uPipe];
-
-op_stop:
-	GSU_FLUSH_PLOT();
-	m_bGo = FALSE;
-	m_bIRQ = TRUE;
-	uAlt = 0; bB = 0; uSreg = 0; uDreg = 0;
-	uPipe = ReadBus(uPBR, r15);
-	r15 = (Uint16)(r15 + 1);
-	m_nStopCycles = nCycles;
-	goto stopped;
-
-op_nop:
-	GSU_NEXT_PLAIN();
-
-op_cache:
-	if (uCBR != (r15 & 0xFFF0u))
-	{
-		uCBR = r15 & 0xFFF0u;
-		uCacheValid = 0;
-		uLineBase = 0xFFFFFFFFu;
-	}
-	GSU_NEXT_PLAIN();
-
-op_lsr:
-	{
-		Uint16 Rs = GSU_RS();
-		Uint16 r = (Uint16)(Rs >> 1);
-		bCY = (Rs & 1u) != 0;
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_rol:
-	{
-		Uint16 Rs = GSU_RS();
-		Uint16 r = (Uint16)((Rs << 1) | (bCY ? 1u : 0u));
-		bCY = (Rs & 0x8000u) != 0;
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_br:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint8 uOffByte;
-		GSU_FETCH_BYTE(uOffByte);
-		Int8 iOffset = (Int8)uOffByte;
-		Bool bTake;
-		switch (n)
+	GSU_CASE(PLOT)
 		{
-		case 0x5: bTake = TRUE; break;
-		case 0x6: bTake = (bS == bOV); break;
-		case 0x7: bTake = (bS != bOV); break;
-		case 0x8: bTake = !bZ; break;
-		case 0x9: bTake =  bZ; break;
-		case 0xA: bTake = !bS; break;
-		case 0xB: bTake =  bS; break;
-		case 0xC: bTake = !bCY; break;
-		case 0xD: bTake =  bCY; break;
-		case 0xE: bTake = !bOV; break;
-		default:  bTake =  bOV; break;
-		}
-		if (bTake) { uJumpTarget = (Uint16)(r15 + iOffset); bJump = TRUE; }
-	}
-	GSU_NEXT_JUMP_PREFIX();
-
-op_1x:
-	if (bB)
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		GSU_SET_REG(n, GSU_RS());
-		GSU_NEXT_JUMP();
-	}
-	uDreg = uPipe & 0x0Fu;
-	GSU_NEXT_PREFIX();
-
-op_2x:
-	uSreg = uDreg = uPipe & 0x0Fu;
-	bB = 1;
-	GSU_NEXT_PREFIX();
-
-op_st:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint32 uAddr = (uRAMBR << 16) | R[n];
-		Uint16 Rs = GSU_RS();
-		if (uAlt & 1u)
-		{
-			GSU_WRITE_RAM(uAddr, (Uint8)Rs);
-			nCycles += 1;
-		} else
-		{
-			GSU_WRITE_RAM_WORD(uAddr, Rs);
-			nCycles += 2;
-		}
-	}
-	GSU_NEXT_PLAIN();
-
-op_loop:
-	{
-		Uint16 r = (Uint16)(R[12] - 1);
-		R[12] = r;
-		bS = (r & 0x8000u) != 0;
-		if (r != 0)
-		{
-			bZ = 0;
-			uJumpTarget = R[13];
-			bJump = TRUE;
-			GSU_NEXT_JUMP();
-		}
-		bZ = 1;
-	}
-	GSU_NEXT_PLAIN();
-
-op_alt:
-	uAlt = (uPipe & 0x0Fu) - 0xCu;
-	GSU_NEXT_PREFIX();
-
-op_ld:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint32 uAddr = (uRAMBR << 16) | R[n];
-		uRamAddr = R[n];
-		if (uAlt & 1u)
-		{
-			Uint8 uVal;
-			GSU_READ_RAM(uAddr, uVal);
-			GSU_SET_REG(uDreg, uVal);
-			nCycles += 3;
-		} else
-		{
-			Uint16 uVal;
-			GSU_READ_RAM_WORD(uAddr, uVal);
-			GSU_SET_REG(uDreg, uVal);
-			nCycles += 4;
-		}
-	}
-	GSU_NEXT_JUMP();
-
-op_plot:
-	if (SNGSU_UNLIKELY(uAlt & 1u))
-	{
-		GSU_FLUSH_PLOT();
-		m_R[1] = R[1];
-		m_R[2] = R[2];
-		m_uPlotBase = uPlotBase;
-		m_uPlotBpp = uPlotBpp;
-		m_uPlotHeight = uPlotHeight;
-		m_nCycles = nCycles;
-		Uint16 r = ReadPixel();
-		nCycles = m_nCycles;
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-		GSU_NEXT_JUMP();
-	}
-	{
-		Uint32 x = R[1] & 0xFFu;
-		Uint32 y = R[2] & 0xFFu;
-		Uint32 uColor = uCOLR;
-		R[1]++;
-		nCycles += 1;
-		if (SNGSU_LIKELY(uPlotBpp == 4 && uRamMask >= 0x3Fu && pRam != NULL))
-		{
-			if ((uPOR & 0x02u) && ((x ^ y) & 1u)) uColor >>= 4;
-			uColor &= 0x0Fu;
-			if ((uPOR & 0x01u) || uColor != 0)
-			{
-				Uint32 uKey = (y << 5) | (x >> 3);
-				if (uKey != uPlotKey)
-				{
-					GSU_FLUSH_PLOT();
-					uPlotKey = uKey;
-					Uint32 uTile = _GsuTileIndex(uPlotHeight, x, y);
-					pPlotPtr = pRam + ((uPlotBase + (uTile << 5) + ((y & 7u) << 1)) & uRamMask);
-					pb0 = pPlotPtr[0x00]; pb1 = pPlotPtr[0x01];
-					pb2 = pPlotPtr[0x10]; pb3 = pPlotPtr[0x11];
-				}
-				Uint8 uBit = (Uint8)(0x80u >> (x & 7u));
-				Uint8 uInv = (Uint8)~uBit;
-				pb0 = (Uint8)((pb0 & uInv) | ((uColor & 0x01u) ? uBit : 0u));
-				pb1 = (Uint8)((pb1 & uInv) | ((uColor & 0x02u) ? uBit : 0u));
-				pb2 = (Uint8)((pb2 & uInv) | ((uColor & 0x04u) ? uBit : 0u));
-				pb3 = (Uint8)((pb3 & uInv) | ((uColor & 0x08u) ? uBit : 0u));
-				bPlotDirty = TRUE;
-			}
-		} else
-		{
+			Uint32 x = R[1] & 0xFF;
+			Uint32 y = R[2] & 0xFF;
+			Uint32 uColor = m_uCOLR;
 			Uint32 uTest;
-			if (uPlotBpp != 8)
+
+			R[1]++;
+			nLeft -= 1;
+
+			if (SNGSU_LIKELY(m_uPlotBpp != 8))
 			{
-				if ((uPOR & 0x02u) && ((x ^ y) & 1u)) uColor >>= 4;
-				uColor &= (uPlotBpp == 2) ? 0x03u : 0x0Fu;
+				// dither: odd pixels use the high nibble
+				if ((m_uPOR & 0x02) && ((x ^ y) & 1)) uColor >>= 4;
+				uColor &= (m_uPlotBpp == 2) ? 0x03 : 0x0F;
 				uTest = uColor;
 			} else
 			{
-				uTest = (uPOR & 0x08u) ? (uColor & 0x0Fu) : uColor;
+				uTest = (m_uPOR & 0x08) ? (uColor & 0x0F) : uColor;
 			}
-			if (((uPOR & 0x01u) || uTest != 0) && pRam != NULL)
+
+			// transparent: color 0 is not plotted
+			if ((uTest != 0 || (m_uPOR & 0x01)) && m_pRam)
 			{
-				GSU_INVALIDATE_PLOT();
-				Uint32 uTile = _GsuTileIndex(uPlotHeight, x, y);
-				Uint32 uAddr = (uPlotBase + uTile * (uPlotBpp << 3) + ((y & 7u) << 1)) & uRamMask;
-				Uint8 uBit = (Uint8)(0x80u >> (x & 7u));
-				Uint8 uInv = (Uint8)~uBit;
-				if (uRamMask >= 0x3Fu)
+				Uint32 uAddr = m_uPlotBase + m_PlotX[x >> 3] + m_PlotY[y];
+				Uint32 uShift = x & 7;
+				Uint32 uBit = 0x80u >> uShift;
+				Uint32 uKeep = ~(uBit * 0x01010101u);
+
+				if (uAddr != uRow)
 				{
-					Uint8 *p = pRam + uAddr;
-					p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01u) ? uBit : 0u));
-					p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02u) ? uBit : 0u));
-					if (uPlotBpp == 8)
-					{
-						p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04u) ? uBit : 0u));
-						p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08u) ? uBit : 0u));
-						p[0x20] = (Uint8)((p[0x20] & uInv) | ((uColor & 0x10u) ? uBit : 0u));
-						p[0x21] = (Uint8)((p[0x21] & uInv) | ((uColor & 0x20u) ? uBit : 0u));
-						p[0x30] = (Uint8)((p[0x30] & uInv) | ((uColor & 0x40u) ? uBit : 0u));
-						p[0x31] = (Uint8)((p[0x31] & uInv) | ((uColor & 0x80u) ? uBit : 0u));
-					}
-				} else
-				{
-					for (Uint32 uPlane = 0; uPlane < uPlotBpp; uPlane++)
-					{
-						Uint32 uByteAddr = uAddr + (uPlane >> 1) * 0x10u + (uPlane & 1u);
-						Uint8 uByte = ReadRam(uByteAddr);
-						WriteRam(uByteAddr, (Uint8)((uByte & uInv) | ((uColor & (1u << uPlane)) ? uBit : 0u)));
-					}
+					GSU_FLUSH();
+					uRow = uAddr;
 				}
+				uRowMask |= uBit;
+				uRowLow  = (uRowLow  & uKeep) | (_GsuSpread[uColor & 15] >> uShift);
+				uRowHigh = (uRowHigh & uKeep) | (_GsuSpread[uColor >> 4] >> uShift);
 			}
 		}
+		GSU_NEXT();
+
+	GSU_CASE(RPIX)
+		GSU_FLUSH();
+		nLeft -= 20;
+		GSU_RESULT(ReadPixel());
+
+#if !SNGSU_THREADED
 	}
-	GSU_NEXT_PLAIN();
-
-op_swap:
-	{
-		Uint16 Rs = GSU_RS();
-		Uint16 r = (Uint16)((Rs >> 8) | (Rs << 8));
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_color:
-	{
-		Uint16 Rs = GSU_RS();
-		if (uAlt & 1u)
-		{
-			GSU_INVALIDATE_PLOT();
-			uPOR = Rs & 0x1Fu;
-			m_uPOR = (Uint8)uPOR;
-			UpdatePlot();
-			uPlotBase = m_uPlotBase;
-			uPlotBpp = m_uPlotBpp;
-			uPlotHeight = m_uPlotHeight;
-		} else
-		{
-			Uint8 uData = (Uint8)Rs;
-			if (uPOR & 0x04u) uData = (Uint8)((uData & 0xF0u) | (uData >> 4));
-			uCOLR = (uPOR & 0x08u) ? ((uCOLR & 0xF0u) | (uData & 0x0Fu)) : uData;
-		}
-	}
-	GSU_NEXT_PLAIN();
-
-op_not:
-	{
-		Uint16 r = (Uint16)~GSU_RS();
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_5x:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 Rs = GSU_RS();
-		Uint32 uOp2 = (uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]);
-		Uint32 r = Rs + uOp2 + ((uAlt & 1u) && bCY ? 1u : 0u);
-		bOV = ((~(Rs ^ uOp2) & (uOp2 ^ r)) & 0x8000u) != 0;
-		bCY = r > 0xFFFFu;
-		GSU_SET_REG(uDreg, (Uint16)r);
-		GSU_SET_SZ((Uint16)r);
-	}
-	GSU_NEXT_JUMP();
-
-op_6x:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 Rs = GSU_RS();
-		Uint32 uOp2 = (uAlt == 2) ? n : ((n == 15) ? r15 : R[n]);
-		Int32 r = (Int32)Rs - (Int32)uOp2 - ((uAlt == 1) && !bCY ? 1 : 0);
-		bOV = (((Rs ^ uOp2) & (Rs ^ (Uint32)r)) & 0x8000u) != 0;
-		bCY = r >= 0;
-		GSU_SET_SZ((Uint16)r);
-		if (uAlt != 3) GSU_SET_REG(uDreg, (Uint16)r);
-	}
-	GSU_NEXT_JUMP();
-
-op_merge:
-	{
-		Uint16 r = (Uint16)((R[7] & 0xFF00u) | (R[8] >> 8));
-		GSU_SET_REG(uDreg, r);
-		bS  = (r & 0x8080u) != 0;
-		bOV = (r & 0xC0C0u) != 0;
-		bCY = (r & 0xE0E0u) != 0;
-		bZ  = (r & 0xF0F0u) != 0;
-	}
-	GSU_NEXT_JUMP();
-
-op_and:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 Rs = GSU_RS();
-		Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-		Uint16 r = (uAlt & 1u) ? (Uint16)(Rs & ~uOp2) : (Uint16)(Rs & uOp2);
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_8x:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 Rs = GSU_RS();
-		Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-		Uint16 r = (uAlt & 1u) ? (Uint16)((Uint8)Rs * (Uint8)uOp2) : (Uint16)((Int8)Rs * (Int8)uOp2);
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-		nCycles += uMultExtra;
-	}
-	GSU_NEXT_JUMP();
-
-op_sbk:
-	GSU_WRITE_RAM_WORD((uRAMBR << 16) | uRamAddr, GSU_RS());
-	nCycles += 2;
-	GSU_NEXT_PLAIN();
-
-op_link:
-	R[11] = (Uint16)(r15 + (uPipe & 0x0Fu));
-	GSU_NEXT_PLAIN();
-
-op_sex:
-	{
-		Uint16 r = (Uint16)(Int16)(Int8)GSU_RS();
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_asr:
-	{
-		Uint16 Rs = GSU_RS();
-		bCY = (Rs & 1u) != 0;
-		Uint16 r = ((uAlt & 1u) && Rs == 0xFFFFu) ? 0 : (Uint16)((Rs >> 1) | (Rs & 0x8000u));
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_ror:
-	{
-		Uint16 Rs = GSU_RS();
-		Uint16 r = (Uint16)((Rs >> 1) | (bCY ? 0x8000u : 0u));
-		bCY = (Rs & 1u) != 0;
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_jmp:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		if (uAlt & 1u)
-		{
-			Uint16 Rs = GSU_RS();
-			Uint8 uBank = (Uint8)(R[n] & 0x7Fu);
-			uAlt = 0; bB = 0; uSreg = 0; uDreg = 0;
-			GSU_FETCH_BYTE(uPipe);
-			uPBR = uBank;
-			m_uPBR = uBank;
-			uCBR = Rs & 0xFFF0u;
-			uCacheValid = 0;
-			uLineBase = 0xFFFFFFFFu;
-			UpdateFetch();
-			pFetch = m_pFetch;
-			uFetchMask = m_uFetchMask;
-			nMemCycles = m_nMemCycles;
-			r15 = Rs;
-			if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done;
-			goto *kGsuDispatch[uPipe];
-		}
-		uJumpTarget = R[n];
-		bJump = TRUE;
-	}
-	GSU_NEXT_JUMP();
-
-op_lob:
-	{
-		Uint16 r = (Uint16)(GSU_RS() & 0xFFu);
-		GSU_SET_REG(uDreg, r);
-		bS = (r & 0x80u) != 0;
-		bZ = (r == 0);
-	}
-	GSU_NEXT_JUMP();
-
-op_fmult:
-	{
-		Uint16 Rs = GSU_RS();
-		Int32 iProduct = (Int32)(Int16)Rs * (Int32)(Int16)R[6];
-		Uint16 uHi = (Uint16)((Uint32)iProduct >> 16);
-		if (uAlt & 1u) R[4] = (Uint16)iProduct;
-		GSU_SET_REG(uDreg, uHi);
-		bCY = (((Uint32)iProduct >> 15) & 1u) != 0;
-		GSU_SET_SZ(uHi);
-		nCycles += uFmultExtra;
-	}
-	GSU_NEXT_JUMP();
-
-op_ax:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint8 uImm;
-		GSU_FETCH_BYTE(uImm);
-		if (uAlt & 1u)
-		{
-			Uint16 uAddr = (Uint16)(uImm << 1);
-			Uint16 uVal;
-			uRamAddr = uAddr;
-			GSU_READ_RAM_WORD((uRAMBR << 16) | uAddr, uVal);
-			GSU_SET_REG(n, uVal);
-			nCycles += 4;
-		} else
-		if (uAlt & 2u)
-		{
-			Uint16 uAddr = (Uint16)(uImm << 1);
-			GSU_WRITE_RAM_WORD((uRAMBR << 16) | uAddr, (n == 15) ? (Uint16)r15 : R[n]);
-			nCycles += 2;
-		} else
-		{
-			GSU_SET_REG(n, (Uint16)(Int16)(Int8)uImm);
-		}
-	}
-	GSU_NEXT_JUMP();
-
-op_bx:
-	if (bB)
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 r = (n == 15) ? (Uint16)r15 : R[n];
-		GSU_SET_REG(uDreg, r);
-		bOV = (r & 0x80u) != 0;
-		GSU_SET_SZ(r);
-		GSU_NEXT_JUMP();
-	}
-	uSreg = uPipe & 0x0Fu;
-	GSU_NEXT_PREFIX();
-
-op_hib:
-	{
-		Uint16 r = (Uint16)(GSU_RS() >> 8);
-		GSU_SET_REG(uDreg, r);
-		bS = (r & 0x80u) != 0;
-		bZ = (r == 0);
-	}
-	GSU_NEXT_JUMP();
-
-op_or:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 Rs = GSU_RS();
-		Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-		Uint16 r = (uAlt & 1u) ? (Uint16)(Rs ^ uOp2) : (Uint16)(Rs | uOp2);
-		GSU_SET_REG(uDreg, r);
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_JUMP();
-
-op_inc:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 r = (Uint16)(R[n] + 1);
-		R[n] = r;
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_PLAIN();
-
-op_getc:
-	{
-		Uint16 Rs = GSU_RS();
-		switch (uAlt)
-		{
-		case 2: uRAMBR = Rs & 0x01u; break;
-		case 3: uROMBR = (Uint8)Rs; break;
-		default:
-			{
-				if (uROMBR >= 0x70) GSU_FLUSH_PLOT();
-				Uint8 uData = ReadBus(uROMBR, R[14]);
-				if (uPOR & 0x04u) uData = (Uint8)((uData & 0xF0u) | (uData >> 4));
-				uCOLR = (uPOR & 0x08u) ? ((uCOLR & 0xF0u) | (uData & 0x0Fu)) : uData;
-				nCycles += 1;
-			}
-			break;
-		}
-	}
-	GSU_NEXT_PLAIN();
-
-op_dec:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint16 r = (Uint16)(R[n] - 1);
-		R[n] = r;
-		GSU_SET_SZ(r);
-	}
-	GSU_NEXT_PLAIN();
-
-op_getb:
-	{
-		Uint16 Rs = GSU_RS();
-		if (uROMBR >= 0x70) GSU_FLUSH_PLOT();
-		Uint8 uByte = ReadBus(uROMBR, R[14]);
-		nCycles += 1;
-		switch (uAlt)
-		{
-		case 0: GSU_SET_REG(uDreg, uByte); break;
-		case 1: GSU_SET_REG(uDreg, (Uint16)((Rs & 0x00FFu) | (uByte << 8))); break;
-		case 2: GSU_SET_REG(uDreg, (Uint16)((Rs & 0xFF00u) | uByte)); break;
-		default: GSU_SET_REG(uDreg, (Uint16)(Int16)(Int8)uByte); break;
-		}
-	}
-	GSU_NEXT_JUMP();
-
-op_fx:
-	{
-		Uint32 n = uPipe & 0x0Fu;
-		Uint8 uLo, uHi;
-		GSU_FETCH_BYTE(uLo);
-		GSU_FETCH_BYTE(uHi);
-		Uint16 uWord = (Uint16)(uLo | ((Uint16)uHi << 8));
-		if (uAlt & 1u)
-		{
-			Uint16 uVal;
-			uRamAddr = uWord;
-			GSU_READ_RAM_WORD((uRAMBR << 16) | uWord, uVal);
-			GSU_SET_REG(n, uVal);
-			nCycles += 4;
-		} else
-		if (uAlt & 2u)
-		{
-			GSU_WRITE_RAM_WORD((uRAMBR << 16) | uWord, (n == 15) ? (Uint16)r15 : R[n]);
-			nCycles += 2;
-		} else
-		{
-			GSU_SET_REG(n, uWord);
-		}
-	}
-	GSU_NEXT_JUMP();
-
-#undef GSU_RS
-#undef GSU_NEXT_JUMP_PREFIX
-#undef GSU_NEXT_JUMP
-#undef GSU_NEXT_PLAIN
-#undef GSU_NEXT_PREFIX
-
-pipe_miss_prefix:
-	GSU_FETCH_BYTE(uPipe);
-	if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done;
-	goto *kGsuDispatch[uPipe];
-
-pipe_miss_jump:
-	GSU_FETCH_BYTE(uPipe);
-	if (SNGSU_UNLIKELY(bJump)) { r15 = uJumpTarget; bJump = FALSE; }
-	if (SNGSU_UNLIKELY(nCycles >= nTarget)) goto done;
-	goto *kGsuDispatch[uPipe];
-
-done:
-	GSU_FLUSH_PLOT();
-#else
-	do
-	{
-		Uint32 uOp = uPipe;
-		Uint32 n = uOp & 0x0Fu;
-		Uint32 s = uSreg;
-		Uint32 d = uDreg;
-		Uint16 Rs = (s == 15) ? (Uint16)r15 : R[s];
-		Bool bPrefix = FALSE;
-
-		switch (uOp >> 4)
-		{
-		case 0x0:
-			switch (n)
-			{
-			case 0x0: // STOP
-				GSU_FLUSH_PLOT();
-				m_bGo = FALSE;
-				m_bIRQ = TRUE;
-				uAlt = 0; bB = 0; uSreg = uDreg = 0;
-				uPipe = ReadBus(uPBR, r15);
-				r15 = (Uint16)(r15 + 1);
-				m_nStopCycles = nCycles;
-				goto stopped;
-			case 0x1: // NOP
-				break;
-			case 0x2: // CACHE
-				if (uCBR != (r15 & 0xFFF0u))
-				{
-					uCBR = r15 & 0xFFF0u;
-					uCacheValid = 0;
-					uLineBase = 0xFFFFFFFFu;
-				}
-				break;
-			case 0x3: // LSR
-				{
-					Uint16 r = (Uint16)(Rs >> 1);
-					bCY = (Rs & 1u) != 0;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			case 0x4: // ROL
-				{
-					Uint16 r = (Uint16)((Rs << 1) | (bCY ? 1u : 0u));
-					bCY = (Rs & 0x8000u) != 0;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			default: // branches
-				{
-					Uint8 uOffByte;
-					GSU_FETCH_BYTE(uOffByte);
-					Int8 iOffset = (Int8)uOffByte;
-					Bool bTake;
-					switch (n)
-					{
-					case 0x5: bTake = TRUE; break;
-					case 0x6: bTake = (bS == bOV); break;
-					case 0x7: bTake = (bS != bOV); break;
-					case 0x8: bTake = !bZ; break;
-					case 0x9: bTake =  bZ; break;
-					case 0xA: bTake = !bS; break;
-					case 0xB: bTake =  bS; break;
-					case 0xC: bTake = !bCY; break;
-					case 0xD: bTake =  bCY; break;
-					case 0xE: bTake = !bOV; break;
-					default:  bTake =  bOV; break;
-					}
-					if (bTake) { uJumpTarget = (Uint16)(r15 + iOffset); bJump = TRUE; }
-					bPrefix = TRUE;
-				}
-				break;
-			}
-			break;
-
-		case 0x1:
-			if (bB)
-			{
-				GSU_SET_REG(n, Rs);
-			} else
-			{
-				uDreg = n;
-				bPrefix = TRUE;
-			}
-			break;
-
-		case 0x2: // WITH Rn
-			uSreg = uDreg = n;
-			bB = 1;
-			bPrefix = TRUE;
-			break;
-
-		case 0x3:
-			if (n < 12)
-			{
-				Uint32 uAddr = (uRAMBR << 16) | R[n];
-				if (uAlt & 1u)
-				{
-					GSU_WRITE_RAM(uAddr, (Uint8)Rs);
-					nCycles += 1;
-				} else
-				{
-					GSU_WRITE_RAM_WORD(uAddr, Rs);
-					nCycles += 2;
-				}
-			} else
-			if (n == 12)
-			{
-				// LOOP
-				Uint16 r = (Uint16)(R[12] - 1);
-				R[12] = r;
-				GSU_SET_SZ(r);
-				if (r != 0) { uJumpTarget = R[13]; bJump = TRUE; }
-			} else
-			{
-				// ALT1 / ALT2 / ALT3
-				uAlt = n - 0xCu;
-				bPrefix = TRUE;
-			}
-			break;
-
-		case 0x4:
-			if (n < 12)
-			{
-				Uint32 uAddr = (uRAMBR << 16) | R[n];
-				uRamAddr = R[n];
-				if (uAlt & 1u)
-				{
-					Uint8 uVal;
-					GSU_READ_RAM(uAddr, uVal);
-					GSU_SET_REG(d, uVal);
-					nCycles += 3;
-				} else
-				{
-					Uint16 uVal;
-					GSU_READ_RAM_WORD(uAddr, uVal);
-					GSU_SET_REG(d, uVal);
-					nCycles += 4;
-				}
-			} else
-			switch (n)
-			{
-			case 0xC:
-				if (uAlt & 1u)
-				{
-					// RPIX
-					GSU_FLUSH_PLOT();
-					m_R[1] = R[1];
-					m_R[2] = R[2];
-					m_uPlotBase = uPlotBase;
-					m_uPlotBpp = uPlotBpp;
-					m_uPlotHeight = uPlotHeight;
-					m_nCycles = nCycles;
-					Uint16 r = ReadPixel();
-					nCycles = m_nCycles;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				} else
-				{
-					// PLOT
-					Uint32 x = R[1] & 0xFFu;
-					Uint32 y = R[2] & 0xFFu;
-					Uint32 uColor = uCOLR;
-					Uint32 uTest;
-
-					R[1]++;
-					nCycles += 1;
-
-					if (SNGSU_LIKELY(uPlotBpp == 4 && uRamMask >= 0x3Fu && pRam != NULL))
-					{
-						if ((uPOR & 0x02u) && ((x ^ y) & 1u)) uColor >>= 4;
-						uColor &= 0x0Fu;
-						if ((uPOR & 0x01u) || uColor != 0)
-						{
-							Uint32 uKey = (y << 5) | (x >> 3);
-							if (uKey != uPlotKey)
-							{
-								GSU_FLUSH_PLOT();
-								uPlotKey = uKey;
-								Uint32 uTile = _GsuTileIndex(uPlotHeight, x, y);
-								pPlotPtr = pRam + ((uPlotBase + (uTile << 5) + ((y & 7u) << 1)) & uRamMask);
-								pb0 = pPlotPtr[0x00]; pb1 = pPlotPtr[0x01];
-								pb2 = pPlotPtr[0x10]; pb3 = pPlotPtr[0x11];
-							}
-							Uint8 uBit = (Uint8)(0x80u >> (x & 7u));
-							Uint8 uInv = (Uint8)~uBit;
-							pb0 = (Uint8)((pb0 & uInv) | ((uColor & 0x01u) ? uBit : 0u));
-							pb1 = (Uint8)((pb1 & uInv) | ((uColor & 0x02u) ? uBit : 0u));
-							pb2 = (Uint8)((pb2 & uInv) | ((uColor & 0x04u) ? uBit : 0u));
-							pb3 = (Uint8)((pb3 & uInv) | ((uColor & 0x08u) ? uBit : 0u));
-							bPlotDirty = TRUE;
-						}
-					} else
-					{
-						if (uPlotBpp != 8)
-						{
-							if ((uPOR & 0x02u) && ((x ^ y) & 1u)) uColor >>= 4;
-							uColor &= (uPlotBpp == 2) ? 0x03u : 0x0Fu;
-							uTest = uColor;
-						} else
-						{
-							uTest = (uPOR & 0x08u) ? (uColor & 0x0Fu) : uColor;
-						}
-						if (((uPOR & 0x01u) || uTest != 0) && pRam != NULL)
-						{
-							GSU_INVALIDATE_PLOT();
-							Uint32 uTile = _GsuTileIndex(uPlotHeight, x, y);
-							Uint32 uAddr = (uPlotBase + uTile * (uPlotBpp << 3) + ((y & 7u) << 1)) & uRamMask;
-							Uint8 uBit = (Uint8)(0x80u >> (x & 7u));
-							Uint8 uInv = (Uint8)~uBit;
-							if (uRamMask >= 0x3Fu)
-							{
-								Uint8 *p = pRam + uAddr;
-								p[0x00] = (Uint8)((p[0x00] & uInv) | ((uColor & 0x01u) ? uBit : 0u));
-								p[0x01] = (Uint8)((p[0x01] & uInv) | ((uColor & 0x02u) ? uBit : 0u));
-								if (uPlotBpp == 8)
-								{
-									p[0x10] = (Uint8)((p[0x10] & uInv) | ((uColor & 0x04u) ? uBit : 0u));
-									p[0x11] = (Uint8)((p[0x11] & uInv) | ((uColor & 0x08u) ? uBit : 0u));
-									p[0x20] = (Uint8)((p[0x20] & uInv) | ((uColor & 0x10u) ? uBit : 0u));
-									p[0x21] = (Uint8)((p[0x21] & uInv) | ((uColor & 0x20u) ? uBit : 0u));
-									p[0x30] = (Uint8)((p[0x30] & uInv) | ((uColor & 0x40u) ? uBit : 0u));
-									p[0x31] = (Uint8)((p[0x31] & uInv) | ((uColor & 0x80u) ? uBit : 0u));
-								}
-							} else
-							{
-								for (Uint32 uPlane = 0; uPlane < uPlotBpp; uPlane++)
-								{
-									Uint32 uByteAddr = uAddr + (uPlane >> 1) * 0x10u + (uPlane & 1u);
-									Uint8 uByte = ReadRam(uByteAddr);
-									WriteRam(uByteAddr, (Uint8)((uByte & uInv) | ((uColor & (1u << uPlane)) ? uBit : 0u)));
-								}
-							}
-						}
-					}
-				}
-				break;
-			case 0xD: // SWAP
-				{
-					Uint16 r = (Uint16)((Rs >> 8) | (Rs << 8));
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			case 0xE:
-				if (uAlt & 1u)
-				{
-					GSU_INVALIDATE_PLOT();
-					uPOR = Rs & 0x1Fu;
-					m_uPOR = (Uint8)uPOR;
-					UpdatePlot();
-					uPlotBase = m_uPlotBase;
-					uPlotBpp = m_uPlotBpp;
-					uPlotHeight = m_uPlotHeight;
-				} else
-				{
-					Uint8 uData = (Uint8)Rs;
-					if (uPOR & 0x04u) uData = (Uint8)((uData & 0xF0u) | (uData >> 4));
-					uCOLR = (uPOR & 0x08u) ? ((uCOLR & 0xF0u) | (uData & 0x0Fu)) : uData;
-				}
-				break;
-			default: // NOT
-				{
-					Uint16 r = (Uint16)~Rs;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			}
-			break;
-
-		case 0x5: // ADD / ADC
-			{
-				Uint32 uOp2 = (uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]);
-				Uint32 r = Rs + uOp2 + ((uAlt & 1u) && bCY ? 1u : 0u);
-				bOV = ((~(Rs ^ uOp2) & (uOp2 ^ r)) & 0x8000u) != 0;
-				bCY = r > 0xFFFFu;
-				GSU_SET_REG(d, (Uint16)r);
-				GSU_SET_SZ((Uint16)r);
-			}
-			break;
-
-		case 0x6: // SUB / SBC / CMP
-			{
-				Uint32 uOp2 = (uAlt == 2) ? n : ((n == 15) ? r15 : R[n]);
-				Int32 r = (Int32)Rs - (Int32)uOp2 - ((uAlt == 1) && !bCY ? 1 : 0);
-				bOV = (((Rs ^ uOp2) & (Rs ^ (Uint32)r)) & 0x8000u) != 0;
-				bCY = r >= 0;
-				GSU_SET_SZ((Uint16)r);
-				if (uAlt != 3) GSU_SET_REG(d, (Uint16)r);
-			}
-			break;
-
-		case 0x7:
-			if (n == 0)
-			{
-				Uint16 r = (Uint16)((R[7] & 0xFF00u) | (R[8] >> 8));
-				GSU_SET_REG(d, r);
-				bS  = (r & 0x8080u) != 0;
-				bOV = (r & 0xC0C0u) != 0;
-				bCY = (r & 0xE0E0u) != 0;
-				bZ  = (r & 0xF0F0u) != 0;
-			} else
-			{
-				Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-				Uint16 r = (uAlt & 1u) ? (Uint16)(Rs & ~uOp2) : (Uint16)(Rs & uOp2);
-				GSU_SET_REG(d, r);
-				GSU_SET_SZ(r);
-			}
-			break;
-
-		case 0x8: // MULT / UMULT
-			{
-				Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-				Uint16 r = (uAlt & 1u) ? (Uint16)((Uint8)Rs * (Uint8)uOp2) : (Uint16)((Int8)Rs * (Int8)uOp2);
-				GSU_SET_REG(d, r);
-				GSU_SET_SZ(r);
-				nCycles += uMultExtra;
-			}
-			break;
-
-		case 0x9:
-			switch (n)
-			{
-			case 0x0: // SBK
-				GSU_WRITE_RAM_WORD((uRAMBR << 16) | uRamAddr, Rs);
-				nCycles += 2;
-				break;
-			case 0x1: case 0x2: case 0x3: case 0x4: // LINK #n
-				R[11] = (Uint16)(r15 + n);
-				break;
-			case 0x5: // SEX
-				{
-					Uint16 r = (Uint16)(Int16)(Int8)Rs;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			case 0x6: // ASR / DIV2
-				{
-					bCY = (Rs & 1u) != 0;
-					Uint16 r = ((uAlt & 1u) && Rs == 0xFFFFu) ? 0 : (Uint16)((Rs >> 1) | (Rs & 0x8000u));
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			case 0x7: // ROR
-				{
-					Uint16 r = (Uint16)((Rs >> 1) | (bCY ? 0x8000u : 0u));
-					bCY = (Rs & 1u) != 0;
-					GSU_SET_REG(d, r);
-					GSU_SET_SZ(r);
-				}
-				break;
-			case 0x8: case 0x9: case 0xA: case 0xB: case 0xC: case 0xD:
-				if (uAlt & 1u)
-				{
-					// LJMP
-					Uint8 uBank = (Uint8)(R[n] & 0x7Fu);
-					uAlt = 0; bB = 0; uSreg = uDreg = 0;
-					GSU_FETCH_BYTE(uPipe);
-					uPBR = uBank;
-					m_uPBR = uBank;
-					uCBR = Rs & 0xFFF0u;
-					uCacheValid = 0;
-					uLineBase = 0xFFFFFFFFu;
-					UpdateFetch();
-					pFetch = m_pFetch;
-					uFetchMask = m_uFetchMask;
-					nMemCycles = m_nMemCycles;
-					r15 = Rs;
-					continue;
-				} else
-				{
-					uJumpTarget = R[n];
-					bJump = TRUE;
-				}
-				break;
-			case 0xE: // LOB
-				{
-					Uint16 r = (Uint16)(Rs & 0xFFu);
-					GSU_SET_REG(d, r);
-					bS = (r & 0x80u) != 0;
-					bZ = (r == 0);
-				}
-				break;
-			default: // FMULT / LMULT
-				{
-					Int32 iProduct = (Int32)(Int16)Rs * (Int32)(Int16)R[6];
-					Uint16 uHi = (Uint16)((Uint32)iProduct >> 16);
-					if (uAlt & 1u) R[4] = (Uint16)iProduct;
-					GSU_SET_REG(d, uHi);
-					bCY = (((Uint32)iProduct >> 15) & 1u) != 0;
-					GSU_SET_SZ(uHi);
-					nCycles += uFmultExtra;
-				}
-				break;
-			}
-			break;
-
-		case 0xA:
-			{
-				Uint8 uImm;
-				GSU_FETCH_BYTE(uImm);
-				if (uAlt & 1u)
-				{
-					Uint16 uAddr = (Uint16)(uImm << 1);
-					Uint16 uVal;
-					uRamAddr = uAddr;
-					GSU_READ_RAM_WORD((uRAMBR << 16) | uAddr, uVal);
-					GSU_SET_REG(n, uVal);
-					nCycles += 4;
-				} else
-				if (uAlt & 2u)
-				{
-					Uint16 uAddr = (Uint16)(uImm << 1);
-					GSU_WRITE_RAM_WORD((uRAMBR << 16) | uAddr, (n == 15) ? (Uint16)r15 : R[n]);
-					nCycles += 2;
-				} else
-				{
-					GSU_SET_REG(n, (Uint16)(Int16)(Int8)uImm);
-				}
-			}
-			break;
-
-		case 0xB:
-			if (bB)
-			{
-				Uint16 r = (n == 15) ? (Uint16)r15 : R[n];
-				GSU_SET_REG(d, r);
-				bOV = (r & 0x80u) != 0;
-				GSU_SET_SZ(r);
-			} else
-			{
-				uSreg = n;
-				bPrefix = TRUE;
-			}
-			break;
-
-		case 0xC:
-			if (n == 0)
-			{
-				Uint16 r = (Uint16)(Rs >> 8);
-				GSU_SET_REG(d, r);
-				bS = (r & 0x80u) != 0;
-				bZ = (r == 0);
-			} else
-			{
-				Uint16 uOp2 = (Uint16)((uAlt & 2u) ? n : ((n == 15) ? r15 : R[n]));
-				Uint16 r = (uAlt & 1u) ? (Uint16)(Rs ^ uOp2) : (Uint16)(Rs | uOp2);
-				GSU_SET_REG(d, r);
-				GSU_SET_SZ(r);
-			}
-			break;
-
-		case 0xD:
-			if (n < 15)
-			{
-				Uint16 r = (Uint16)(R[n] + 1);
-				R[n] = r;
-				GSU_SET_SZ(r);
-			} else
-			{
-				switch (uAlt)
-				{
-				case 2: uRAMBR = Rs & 0x01u; break;
-				case 3: uROMBR = (Uint8)Rs; break;
-				default:
-					{
-						if (uROMBR >= 0x70) GSU_FLUSH_PLOT();
-						Uint8 uData = ReadBus(uROMBR, R[14]);
-						if (uPOR & 0x04u) uData = (Uint8)((uData & 0xF0u) | (uData >> 4));
-						uCOLR = (uPOR & 0x08u) ? ((uCOLR & 0xF0u) | (uData & 0x0Fu)) : uData;
-						nCycles += 1;
-					}
-					break;
-				}
-			}
-			break;
-
-		case 0xE:
-			if (n < 15)
-			{
-				Uint16 r = (Uint16)(R[n] - 1);
-				R[n] = r;
-				GSU_SET_SZ(r);
-			} else
-			{
-				if (uROMBR >= 0x70) GSU_FLUSH_PLOT();
-				Uint8 uByte = ReadBus(uROMBR, R[14]);
-				nCycles += 1;
-				switch (uAlt)
-				{
-				case 0: GSU_SET_REG(d, uByte); break;
-				case 1: GSU_SET_REG(d, (Uint16)((Rs & 0x00FFu) | (uByte << 8))); break;
-				case 2: GSU_SET_REG(d, (Uint16)((Rs & 0xFF00u) | uByte)); break;
-				default: GSU_SET_REG(d, (Uint16)(Int16)(Int8)uByte); break;
-				}
-			}
-			break;
-
-		default: // 0xF
-			{
-				Uint8 uLo, uHi;
-				GSU_FETCH_BYTE(uLo);
-				GSU_FETCH_BYTE(uHi);
-				Uint16 uWord = (Uint16)(uLo | ((Uint16)uHi << 8));
-				if (uAlt & 1u)
-				{
-					Uint16 uVal;
-					uRamAddr = uWord;
-					GSU_READ_RAM_WORD((uRAMBR << 16) | uWord, uVal);
-					GSU_SET_REG(n, uVal);
-					nCycles += 4;
-				} else
-				if (uAlt & 2u)
-				{
-					GSU_WRITE_RAM_WORD((uRAMBR << 16) | uWord, (n == 15) ? (Uint16)r15 : R[n]);
-					nCycles += 2;
-				} else
-				{
-					GSU_SET_REG(n, uWord);
-				}
-			}
-			break;
-		}
-
-		if (!bPrefix)
-		{
-			uAlt = 0; bB = 0; uSreg = uDreg = 0;
-		}
-
-		GSU_FETCH_BYTE(uPipe);
-
-		if (SNGSU_UNLIKELY(bJump))
-		{
-			r15 = uJumpTarget;
-			bJump = FALSE;
-		}
-	} while (nCycles < nTarget);
-
-	GSU_FLUSH_PLOT();
 #endif
 
-#undef GSU_FETCH_BYTE
-#undef GSU_WRITE_RAM_WORD
-#undef GSU_WRITE_RAM
-#undef GSU_READ_RAM_WORD
-#undef GSU_READ_RAM
-#undef GSU_SET_SZ
-#undef GSU_SET_REG
-#undef GSU_INVALIDATE_PLOT
-#undef GSU_FLUSH_PLOT
-
-stopped:
+	// the instruction wrote R15: fetch the delay slot, then go there
+jump:
+	uValue = R[15];
+	uState = 0; s = 0; d = 0;
+	GSU_FETCH(uOp);
+	r15 = uValue;
 	R[15] = (Uint16)r15;
-	memcpy(m_R, R, sizeof(R));
-	m_uPipe = (Uint8)uPipe;
-	m_uCBR = (Uint16)uCBR;
-	m_uCacheValid = uCacheValid;
-	m_bZ = bZ; m_bCY = bCY; m_bS = bS; m_bOV = bOV;
-	m_uAlt = (Uint8)uAlt; m_bB = bB; m_uSreg = (Uint8)uSreg; m_uDreg = (Uint8)uDreg;
-	m_uJumpTarget = (Uint16)uJumpTarget; m_bJump = bJump;
-	m_uPBR = (Uint8)uPBR; m_uROMBR = (Uint8)uROMBR; m_uRAMBR = (Uint8)uRAMBR;
-	m_uRamAddr = (Uint16)uRamAddr;
-	m_uPOR = (Uint8)uPOR; m_uCOLR = (Uint8)uCOLR;
+	if (SNGSU_UNLIKELY(nLeft <= 0)) goto done;
+	GSU_DISPATCH();
+
+done:
+	GSU_FLUSH();
+
+	m_R[15] = (Uint16)r15;
+	m_uPipe = (Uint8)uOp;
+	m_bZ = (vZ == 0); m_bCY = (uCY != 0); m_bS = (vS & 0x8000) != 0; m_bOV = (vOV & 0x8000) != 0;
+	m_uAlt = (Uint8)((uState >> 8) & 3); m_bB = (uState & (4 << 8)) != 0;
+	m_uSreg = (Uint8)s; m_uDreg = (Uint8)d;
+	m_bJump = FALSE;
 
 	if (m_bGo)
 	{
-		m_iBudget -= nCycles << iClockShift;
+		m_iBudget -= (nTarget - nLeft) << iClockShift;
 	} else
 	{
-		// STOP ran once the cycles before it were less than the target, i.e. once
-		// the budget exceeded them: carry + x > stop cycles in master clocks
-		m_iStopOffset = (m_nStopCycles << iClockShift) - iCarry;
 		m_iBudget = 0;
 	}
 	m_nCycles = 0;
-}
 
-void SNGsu::Step()
-{
-	// Inlined and registerized inside SNGsu::Run(); retained for binary header stability.
+#undef GSU_GETBYTE
+#undef GSU_MULT
+#undef GSU_BRANCH
+#undef GSU_WRITE_WORD
+#undef GSU_READ_WORD
+#undef GSU_SUB
+#undef GSU_SUB_FLAGS
+#undef GSU_ADD
+#undef GSU_RESULT
+#undef GSU_RAMADDR
+#undef GSU_SZ
+#undef GSU_RN
+#undef GSU_RS
+#undef GSU_NEXT_WROTE
+#undef GSU_NEXT
+#undef GSU_NEXT_PREFIXED
+#undef GSU_DISPATCH
+#undef GSU_CASE
+#undef GSU_FLUSH
+#undef GSU_FETCH
 }
 
 //
 // snes interface
 //
-
 Bool SNGsu::IsIO(Uint32 uAddr)
 {
 	uAddr &= 0xFFFF;
@@ -1917,19 +1082,6 @@ Uint8 SNGsu::ReadIO(Uint32 uAddr)
 	default:
 		return 0;
 	}
-}
-
-// while the SNES must not see yet that it has stopped
-Uint8 SNGsu::ReadIOBusy(Uint32 uAddr)
-{
-	Uint32 uReg = uAddr & 0xFF3F;
-	Bool bIRQ = m_bIRQ;
-	Uint8 uData;
-
-	m_bIRQ = FALSE;
-	uData  = ReadIO(uAddr);
-	m_bIRQ = bIRQ;
-	return (uReg == 0x3030) ? (uData | 0x20) : uData;
 }
 
 void SNGsu::WriteIO(Uint32 uAddr, Uint8 uData)
